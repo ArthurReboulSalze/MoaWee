@@ -38,7 +38,11 @@ Le client nomme soit un **modèle** de la liste `GET /v1/models`, soit un
 | Modèle | Usage |
 |---|---|
 | `plamo-3-translate` | traduction seulement, avec une consigne à son format |
-| `lfm3-1.7b`, `qwen3.5-2b`, `ministral-3-3b`, `gemma-4-e2b` | suivent une consigne libre : reformuler, résumer, discuter, traduire aussi |
+| `lfm3-1.7b`, `qwen3.5-2b` | suivent une consigne libre : reformuler, résumer, discuter, traduire aussi |
+
+Ministral 3 3B et Gemma 4 E2B sont sur la machine mais pas proposés : avec la
+transcription et la voix, le premier dépasse la mémoire et le second les pousse
+dans le swap.
 
 **Un seul modèle de texte tient en mémoire.** Demander l'autre le charge à la
 place du premier : la première réponse après un changement prend le temps du

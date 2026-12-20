@@ -54,11 +54,11 @@ ALIAS = {
 # Modèles de texte, sous le nom donné aux programmes. Le traducteur ne fait que traduire ;
 # les modèles de discussion suivent une consigne, et savent aussi traduire.
 MODELE_TRADUCTION = "plamo-3-translate"
+# Seulement ceux qui tiennent en mémoire avec la transcription et la voix : Ministral 3 3B
+# y a été tué faute de mémoire, Gemma 4 E2B les poussait dans le swap (20/12/2026).
 MODELES_DISCUSSION = {  # nom -> fichier dans ~/chat/models
     "lfm3-1.7b": "LFM3-1.7B-QAD-Q4_0.gguf",
     "qwen3.5-2b": "Qwen3.5-2B-Q4_0.gguf",
-    "ministral-3-3b": "Ministral-3-3B-Instruct-2512-Q4_0.gguf",
-    "gemma-4-e2b": "gemma-4-E2B_q4_0-it.gguf",
 }
 # Sur la machine (MOAWEE_PILOTE=1), la passerelle charge elle-même le modèle de texte
 # demandé et décharge l'autre : la mémoire n'en tient qu'un à la fois.

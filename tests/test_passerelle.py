@@ -122,8 +122,7 @@ class Passerelle(unittest.TestCase):
     def test_modeles(self):
         _, corps = self.demander("GET", "/v1/models")
         noms = [m["id"] for m in json.loads(corps)["data"]]
-        self.assertEqual(noms, ["transcription", "voix", "plamo-3-translate", "lfm3-1.7b", "qwen3.5-2b",
-                                "ministral-3-3b", "gemma-4-e2b"])
+        self.assertEqual(noms, ["transcription", "voix", "plamo-3-translate", "lfm3-1.7b", "qwen3.5-2b"])
 
     def test_page_web_refusee_sauf_origine_permise(self):
         corps = {"messages": [{"role": "user", "content": "x"}]}
@@ -247,10 +246,15 @@ class Passerelle(unittest.TestCase):
 
     def test_modele_absent_de_la_machine(self):
         commandes, dossier = self.piloter("traduction")
-        (dossier / "models" / "gemma-4-E2B_q4_0-it.gguf").unlink()
+        (dossier / "models" / "Qwen3.5-2B-Q4_0.gguf").unlink()
+        self.erreur(self.demander_modele("qwen3.5-2b"), 404, "model_not_found")
+        self.assertEqual(commandes, [])
+        self.assertNotIn("qwen3.5-2b", self.demander("GET", "/v1/models")[1].decode())
+
+    def test_modele_trop_gros_refuse(self):
+        commandes, _ = self.piloter("traduction")
         self.erreur(self.demander_modele("gemma-4-e2b"), 404, "model_not_found")
         self.assertEqual(commandes, [])
-        self.assertNotIn("gemma-4-e2b", self.demander("GET", "/v1/models")[1].decode())
 
     def test_dictee_puis_consigne_charge_la_discussion(self):
         commandes, _ = self.piloter("traduction")
