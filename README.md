@@ -34,6 +34,15 @@ Les modèles, les environnements Python, `llama.cpp` et les fichiers `.env` ne
 sont pas dans le dépôt. `voixctl`, `plamoctl`, `chatctl` et `transcriptionctl`
 sont des liens vers `serviceictl`.
 
+## Points connus
+
+- Le panneau s'appelle encore « Quat'Pi » à l'écran.
+- Le panneau n'a pas de mot de passe : tout appareil du réseau peut allumer
+  ou éteindre les services.
+- `systemd/transcription.service` annonce `127.0.0.1` dans sa description,
+  alors que le service écoute sur tout le réseau local.
+- `systemd/panneau.service` contient le chemin `/home/orangepi` en dur.
+
 ## Licences des modèles
 
 PLaMo est sous licence PLaMo Community (usage personnel et non commercial

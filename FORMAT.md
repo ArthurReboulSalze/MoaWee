@@ -42,6 +42,10 @@ quel programme, même s'il n'a qu'une case « modèle ». Les noms que certains
 programmes envoient d'office (`whisper-1`, `tts-1`) sont acceptés comme
 `transcription` et `voix`.
 
+Avec `traduction:xx`, le texte traduit est le dernier message `user`. Les
+messages `system` sont ignorés : le modèle de traduction ne suit pas de
+consigne.
+
 ## Le flux
 
 Toujours le même support : `text/event-stream` (SSE), une ligne
@@ -51,7 +55,7 @@ Toujours le même support : `text/event-stream` (SSE), une ligne
 |---|---|
 | `chat/completions` | morceaux OpenAI, puis `data: [DONE]` |
 | `audio/transcriptions` | `transcript.text.delta`, puis `transcript.text.done` |
-| `audio/speech` | `speech.audio.delta` (audio en base64), puis fin du flux |
+| `audio/speech` | `speech.audio.delta` (audio en base64), puis `speech.audio.done` |
 
 ## `/v1/pipeline` : tout en un appel
 
@@ -65,9 +69,13 @@ Handy continue de fonctionner sans modification.
 | `language` | langue parlée (`fr`) | oui |
 | `clean` | enlever hésitations et répétitions | oui |
 | `prompt` | consigne pour le modèle de discussion | oui |
-| `translate_to` | traduire le résultat | oui |
-| `speak` | lire le résultat à voix haute (`true`, ou un nom de voix) | non |
+| `translate_to` | traduire le résultat, après `prompt` s'il est donné | oui, voir la note |
+| `speak` | lire le résultat à voix haute (`true`, ou un nom de voix) ; sans nom, la voix suit la langue du résultat | non |
 | `stream` | recevoir chaque étape dès qu'elle est prête | non |
+
+Note : aujourd'hui, `prompt` et `translate_to` ensemble font un seul appel au
+modèle de discussion, qui traduit lui-même. Le modèle de traduction ne sert
+que si `translate_to` est seul.
 
 **En une fois** : `{"text", "result", "timing"}`, plus
 `"audio": {"format", "data"}` (base64) si `speak` est demandé.
@@ -110,6 +118,10 @@ Proposition : 1 tout de suite, 2 une fois les routes ci-dessus en place.
 
 ## Règles communes
 
+- **Audio reçu** : wav, ogg/opus, flac ou mp3 ; 16 kHz mono évite une
+  conversion.
+- **Audio rendu** : `wav` (défaut actuel) ou `opus`. Le défaut d'OpenAI est
+  `mp3` : la machine sait l'écrire, mais le service ne le propose pas encore.
 - **Erreurs** : `{"error": {"message", "type", "code"}}` et un code HTTP juste.
   Une étape qui échoue n'est jamais passée sous silence.
 - **Clé** : `Authorization: Bearer <clé>`, facultative. Sans clé configurée,
