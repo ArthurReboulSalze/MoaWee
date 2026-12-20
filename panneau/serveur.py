@@ -211,14 +211,37 @@ class Handler(BaseHTTPRequestHandler):
         pass
 
 
+class Serveur(ThreadingHTTPServer):
+    """Sert en HTTPS quand un contexte est donné. La poignée de main TLS se fait dans le fil
+    de chaque connexion : un client qui ne l'achève pas ne bloque que lui, pas le serveur."""
+    daemon_threads = True
+    contexte = None
+
+    def finish_request(self, request, client_address):
+        if not self.contexte:
+            return super().finish_request(request, client_address)
+        request.settimeout(10)
+        try:
+            connexion = self.contexte.wrap_socket(request, server_side=True)
+        except OSError:  # pas du TLS, certificat refusé par le client, ou connexion abandonnée
+            return
+        try:
+            connexion.settimeout(None)
+            super().finish_request(connexion, client_address)
+        finally:
+            connexion.close()
+
+    def handle_error(self, request, client_address):  # un client parti en route n'est pas une panne
+        pass
+
+
 if __name__ == "__main__":
-    serveur = ThreadingHTTPServer(("0.0.0.0", PORT), Handler)
+    serveur = Serveur(("0.0.0.0", PORT), Handler)
     schema = "http"
     if (TLS / "panneau.crt").exists() and (TLS / "panneau.key").exists():
-        contexte = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-        contexte.minimum_version = ssl.TLSVersion.TLSv1_2
-        contexte.load_cert_chain(TLS / "panneau.crt", TLS / "panneau.key")
-        serveur.socket = contexte.wrap_socket(serveur.socket, server_side=True)
+        serveur.contexte = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        serveur.contexte.minimum_version = ssl.TLSVersion.TLSv1_2
+        serveur.contexte.load_cert_chain(TLS / "panneau.crt", TLS / "panneau.key")
         schema = "https"
     print(f"panneau web : {schema}://0.0.0.0:{PORT}", flush=True)
     serveur.serve_forever()
