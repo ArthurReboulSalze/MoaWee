@@ -6,6 +6,9 @@ venv/
 __pycache__/
 # Réglages propres à une machine, secrets éventuels
 *.env
+# Certificats et cles du panneau, propres a chaque machine
+tls/
+*.key
 # Audio de test et enregistrements
 *.wav
 *.ogg

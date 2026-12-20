@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Quat'Pi — Orange Pi</title>
+<title>MoaWee</title>
 <style>
   :root { --fond:#14181d; --carte:#1d232a; --bord:#2c343d; --texte:#e6edf3; --doucement:#8b98a5;
           --vert:#3fb68b; --rouge:#e5534b; --ambre:#d29922; --lat:230px; }
@@ -89,8 +89,8 @@
 <body>
 <aside>
   <div class="marque">
-    <span class="logo">Q4</span>
-    <span class="titre">Quat'Pi<small>quatre IA, une boîte</small></span>
+    <span class="logo">MW</span>
+    <span class="titre">MoaWee<small>écouter · traduire · discuter · parler</small></span>
   </div>
   <button id="bouton" onclick="plier()" title="Replier / déplier la barre">
     <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">
@@ -163,7 +163,7 @@
   <div class="chat-haut"><b>Discussion</b><span class="det" id="chatdet" style="margin:0"></span></div>
   <div class="chat" id="chat"></div>
   <div class="compositeur">
-    <input id="saisie" type="text" placeholder="Écrire à Quat'Pi…" onkeydown="if(event.key==='Enter')envoyer()">
+    <input id="saisie" type="text" placeholder="Écrire à MoaWee…" onkeydown="if(event.key==='Enter')envoyer()">
     <div class="ligne">
       <button id="voixbtn" class="icône off" onclick="voixBascule()" title="Voix : éteinte">
         <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">
@@ -417,7 +417,7 @@ async function microDebut() {
       ? await navigator.mediaDevices.getUserMedia({ audio: true })
       : ancien
         ? await new Promise((ok, ko) => ancien.call(navigator, { audio: true }, ok, ko))
-        : (() => { throw new Error("contexte non sécurisé : ouvre la page en localhost (tunnel ssh) ou ajoute cette origine aux flags « insecure origins » du navigateur"); })();
+        : (() => { throw new Error("micro indisponible : ouvre le panneau en https://orangepizero3w.local:8890"); })();
   } catch (err) {
     return toast("micro refusé : " + err.message, true);
   }
@@ -598,7 +598,8 @@ async function joueFile() {
 }
 async function parlerStream(texte, langue) {
   try {
-    const r = await fetch("http://" + location.hostname + ":8880/v1/speak/stream",
+    // Par le panneau : une page en HTTPS ne peut pas appeler le port 8880 en clair.
+    const r = await fetch("/api/parler/stream",
       { method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ text: texte, lang: langue || "" }) });
     const rd = r.body.getReader();

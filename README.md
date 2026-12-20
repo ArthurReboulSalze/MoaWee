@@ -10,7 +10,8 @@ Un petit serveur qui réunit quatre modèles d'IA sur une seule machine légère
 | Parler (texte → voix) | `voix` | 8880 | Piper, voix `jessica` |
 
 S'y ajoutent `pipeline` (8884), la passerelle qui donne accès à tout par une
-seule adresse, et `panneau` (8890), l'interface web.
+seule adresse, et `panneau` (8890), l'interface web, en
+`https://orangepizero3w.local:8890`.
 
 MoaWee ne dépend d'aucun programme. Handy (version modifiée) est son premier
 client ; tout programme qui sait parler à l'API d'OpenAI doit pouvoir devenir
@@ -57,9 +58,23 @@ Pas encore fait. Copier `pipeline/passerelle.py`, `voix/server.py` (MP3) et
 Pour revenir en arrière, remettre les trois anciens fichiers et relancer les
 mêmes commandes.
 
+## Panneau en HTTPS
+
+Le micro du navigateur n'est permis que sur une page sécurisée : le panneau est
+donc servi en HTTPS, avec un certificat signé par une autorité propre à ce PC.
+
+- `outils/certificats.py` crée l'autorité une fois (`~/.moawee/ca`, sa clé ne
+  quitte pas le PC) et le certificat du panneau. Elle ne peut signer que pour
+  `orangepizero3w.local` et `192.168.1.40`.
+- Le certificat et sa clé vont dans `~/panneau/tls/` sur la machine (hors dépôt).
+- Sur chaque appareil qui ouvre le panneau, l'autorité est ajoutée aux
+  certificats de confiance. Windows, pour le compte courant :
+  `certutil -user -addstore Root %USERPROFILE%\.moawee\ca\ca.crt`.
+- Le certificat du panneau expire le 24/03/2029 : relancer le script avec les
+  mêmes noms, recopier les deux fichiers, puis redémarrer `panneau`.
+
 ## Points connus
 
-- Le panneau s'appelle encore « Quat'Pi » à l'écran.
 - Le panneau n'a pas de mot de passe : tout appareil du réseau peut allumer
   ou éteindre les services.
 - `systemd/transcription.service` annonce `127.0.0.1` dans sa description,

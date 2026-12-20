@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
-"""Panneau web de l'Orange Pi : etat des services, actions, memoire.
+"""Panneau web de MoaWee : etat des services, actions, memoire, discussion, traduction.
 
-Aucune dependance : stdlib uniquement. Sert index.html et /api/etat, /api/action.
-Ecoute sur 0.0.0.0:8890 (reseau local) ; a garder pour plus tard si besoin.
+Aucune dependance : stdlib uniquement. Sert index.html et /api/*, sur 0.0.0.0:8890.
+En HTTPS si tls/panneau.crt et tls/panneau.key existent (voir outils/certificats.py) :
+le micro du navigateur n'est permis que sur une page securisee.
 """
 import json
+import ssl
 import subprocess
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -15,6 +17,7 @@ BIN = HOME / ".local/bin"
 SERVICES = {"voix": "voixctl", "plamo": "plamoctl", "chat": "chatctl", "transcription": "transcriptionctl"}
 PORT = 8890
 MAX_BODY = 10_000
+TLS = HOME / "panneau" / "tls"
 
 
 def meminfo():
@@ -84,13 +87,27 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(corps)
 
     def relais(self, chemin):
-        """Relais vers les services locaux : chat 8883, transcription 8882, voix 8880."""
+        """Relais vers les services locaux : chat 8883, transcription 8882, voix 8880, traduction 8881."""
         try:
             longueur = int(self.headers.get("Content-Length", "0"))
             corps = self.rfile.read(longueur) if longueur else b""
         except ValueError:
             return self.envoyer(400, {"error": "corps invalide"})
         try:
+            if chemin == "/api/parler/stream":  # voix phrase par phrase, relayee telle quelle
+                req = urllib.request.Request("http://127.0.0.1:8880/v1/speak/stream",
+                                             data=corps, headers={"Content-Type": "application/json"})
+                with urllib.request.urlopen(req, timeout=300) as r:
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/octet-stream")
+                    self.end_headers()
+                    while True:
+                        bloc = r.read1(8192)
+                        if not bloc:
+                            break
+                        self.wfile.write(bloc)
+                        self.wfile.flush()
+                return
             if chemin == "/api/chat/stream":
                 req = urllib.request.Request("http://127.0.0.1:8883/v1/chat/completions",
                                              data=corps, headers={"Content-Type": "application/json"})
@@ -147,8 +164,17 @@ class Handler(BaseHTTPRequestHandler):
             return self.envoyer(200, (HOME / "panneau" / "index.html").read_bytes(), "text/html; charset=utf-8")
         self.envoyer(404, {"error": "chemin inconnu"})
 
+    def autre_site(self):
+        """Une page d'un autre site ne doit pas piloter les services."""
+        origine = self.headers.get("Origin")
+        return bool(origine) and origine not in (f"https://{self.headers.get('Host')}",
+                                                 f"http://{self.headers.get('Host')}")
+
     def do_POST(self):
-        if self.path in ("/api/chat", "/api/chat/stream", "/api/entendre", "/api/parler", "/api/traduire"):
+        if self.autre_site():
+            return self.envoyer(403, {"error": "origine refusee"})
+        if self.path in ("/api/chat", "/api/chat/stream", "/api/entendre", "/api/parler", "/api/parler/stream",
+                         "/api/traduire"):
             return self.relais(self.path)
         if self.path == "/api/garder":
             longueur = int(self.headers.get("Content-Length", "0"))
@@ -182,5 +208,13 @@ class Handler(BaseHTTPRequestHandler):
 
 
 if __name__ == "__main__":
-    print(f"panneau web : 0.0.0.0:{PORT}", flush=True)
-    ThreadingHTTPServer(("0.0.0.0", PORT), Handler).serve_forever()
+    serveur = ThreadingHTTPServer(("0.0.0.0", PORT), Handler)
+    schema = "http"
+    if (TLS / "panneau.crt").exists() and (TLS / "panneau.key").exists():
+        contexte = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        contexte.minimum_version = ssl.TLSVersion.TLSv1_2
+        contexte.load_cert_chain(TLS / "panneau.crt", TLS / "panneau.key")
+        serveur.socket = contexte.wrap_socket(serveur.socket, server_side=True)
+        schema = "https"
+    print(f"panneau web : {schema}://0.0.0.0:{PORT}", flush=True)
+    serveur.serve_forever()
