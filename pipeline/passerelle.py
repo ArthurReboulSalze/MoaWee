@@ -223,6 +223,8 @@ def role_de(modele, attendu):
 
 def langue_traduction(langue):
     langue = langue.strip().lower()
+    if not langue:
+        raise Erreur(400, "missing_language", "langue cible absente : choisir un modèle comme « traduction:en »")
     if langue not in LANGUES_TRADUCTION:
         raise Erreur(400, "unsupported_language", f"traduction impossible vers « {langue} »")
     return langue

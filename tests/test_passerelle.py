@@ -175,10 +175,19 @@ class Passerelle(unittest.TestCase):
         self.assertEqual((demande["chat_template_kwargs"], demande["temperature"]), ({"target_lang": "en"}, 0))
 
     def test_traduction_langue_inconnue_ou_absente(self):
-        for modele in ("traduction:xx", "traduction"):
+        for modele, code in (("traduction:xx", "unsupported_language"), ("traduction", "missing_language")):
             self.erreur(self.json("/v1/chat/completions", {
-                "model": modele, "messages": [{"role": "user", "content": "x"}]}), 400, "unsupported_language")
+                "model": modele, "messages": [{"role": "user", "content": "x"}]}), 400, code)
         self.assertEqual(RECU, [])
+
+    def test_consigne_plamo_ecrite_a_la_main(self):
+        consigne = ("<|plamo:tag|>dataset<|plamo:msg|>translation<|plamo:tag|>input<|plamo:msg|>Bonjour"
+                    "<|plamo:tag|>output<|plamo:key|>lang<|plamo:val|>en<|plamo:msg|>")
+        reponse, _ = self.json("/v1/chat/completions", {
+            "model": "plamo-3-translate", "messages": [{"role": "user", "content": consigne}]})
+        self.assertEqual(reponse.status, 200)
+        self.assertEqual(RECU[0][2]["messages"], [{"role": "user", "content": consigne}])
+        self.assertEqual(RECU[0][2]["chat_template_kwargs"], {})
 
     # --- voix
 

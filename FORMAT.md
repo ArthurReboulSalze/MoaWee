@@ -52,6 +52,14 @@ messages `system` sont ignorés : le modèle de traduction ne suit pas de
 consigne. Une langue qu'il ne connaît pas est refusée : sans ce contrôle, il
 rendrait le texte d'origine sans le dire.
 
+Le modèle de traduction attend un format bien à lui (PFML3). Deux façons de
+lui parler, au choix :
+
+- **Simple** : `traduction:en` et le texte seul ; le serveur écrit le format.
+- **À la main** : `traduction` (ou `plamo-3-translate`) et un seul message
+  `user` qui contient la consigne PFML3 complète, langue comprise. C'est ce
+  qu'envoie Handy avec un prompt PLaMo.
+
 ## Le flux
 
 Toujours le même support : `text/event-stream` (SSE), une ligne
