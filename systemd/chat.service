@@ -11,3 +11,6 @@ Restart=on-failure
 RestartSec=10
 # Si la memoire manque, c'est ce service que le noyau coupe en premier, pas Hermes.
 OOMScoreAdjust=500
+# Plafond : un modèle qui déborde est arrêté seul, au lieu de figer la machine
+# (le plus gros, Ministral, monte à environ 2,9 Go en se chargeant).
+MemoryMax=3300M

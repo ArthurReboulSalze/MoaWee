@@ -41,7 +41,15 @@ La machine n'a pas la mémoire pour garder le traducteur et un modèle de
 discussion ensemble. La passerelle charge celui qu'on lui demande et décharge
 l'autre. Un gros modèle (Ministral, Gemma) se charge seul : la transcription et
 la voix s'arrêtent, puis reviennent à la première demande qui en a besoin. Le
-choix du modèle de la vue Discussion du panneau passe par là aussi. Au démarrage, seul le traducteur est chargé ; `chat.service` n'a pas
+choix du modèle de la vue Discussion du panneau passe par là aussi.
+
+Avant chaque chargement, la passerelle lit la mémoire libre de la machine et la
+fiche du modèle (`CATALOGUE` dans `pipeline/passerelle.py`, mémoire mesurée au
+pic du chargement). Si le modèle ne tient pas avec la transcription et la voix,
+elle les décharge d'abord ; s'il ne tient toujours pas, elle refuse avec
+l'erreur `insufficient_memory` au lieu de figer la machine. En dernier recours,
+les services de modèles ont un plafond de mémoire (`MemoryMax`) : celui qui
+déborde est arrêté seul. Au démarrage, seul le traducteur est chargé ; `chat.service` n'a pas
 de démarrage automatique, et allumer l'un à la main éteint l'autre.
 
 ## Brancher un programme

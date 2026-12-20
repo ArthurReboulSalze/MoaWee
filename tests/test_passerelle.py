@@ -124,8 +124,11 @@ class Passerelle(unittest.TestCase):
         noms = [m["id"] for m in json.loads(corps)["data"]]
         self.assertEqual(noms, ["transcription", "voix", "plamo-3-translate", "lfm3-1.7b", "qwen3.5-2b",
                                 "ministral-3-3b", "gemma-4-e2b"])
-        lourds = [m["id"] for m in json.loads(corps)["data"] if m.get("lourd")]
+        donnees = json.loads(corps)["data"]
+        lourds = [m["id"] for m in donnees if m.get("lourd")]
         self.assertEqual(lourds, ["ministral-3-3b", "gemma-4-e2b"])
+        self.assertEqual({m["id"]: m.get("role") for m in donnees if "role" in m}["plamo-3-translate"], "traduction")
+        self.assertTrue(all("memoire_mo" in m for m in donnees if m["id"] not in ("transcription", "voix")))
 
     def test_page_web_refusee_sauf_origine_permise(self):
         corps = {"messages": [{"role": "user", "content": "x"}]}
@@ -219,9 +222,13 @@ class Passerelle(unittest.TestCase):
         for fichier in passerelle.MODELES_DISCUSSION.values():
             (dossier / "models" / fichier).touch()
         (dossier / "chat.env").write_text("MODELE=LFM3-1.7B-QAD-Q4_0.gguf\n", encoding="utf-8")
-        avant = passerelle.systemctl, passerelle.CHAT
-        self.addCleanup(lambda: setattr(passerelle, "systemctl", avant[0]) or setattr(passerelle, "CHAT", avant[1]))
+        avant = passerelle.systemctl, passerelle.CHAT, passerelle.memoire_libre
+        self.addCleanup(lambda: setattr(passerelle, "systemctl", avant[0]) or setattr(passerelle, "CHAT", avant[1])
+                        or setattr(passerelle, "memoire_libre", avant[2]))
         passerelle.PILOTE, passerelle.systemctl, passerelle.CHAT = True, systemctl, dossier
+        # Libre sur l'Orange Pi avec PLaMo, la transcription et la voix chargés (20/12/2026).
+        self.libre = 2200
+        passerelle.memoire_libre = lambda: self.libre
         return commandes, dossier
 
     def demander_modele(self, modele):
@@ -256,6 +263,20 @@ class Passerelle(unittest.TestCase):
         self.erreur(self.demander_modele("qwen3.5-2b"), 404, "model_not_found")
         self.assertEqual(commandes, [])
         self.assertNotIn("qwen3.5-2b", self.demander("GET", "/v1/models")[1].decode())
+
+    def test_pas_assez_de_memoire_meme_seul(self):
+        commandes, _ = self.piloter("traduction")
+        self.libre = 100  # quelque chose d'autre occupe la machine
+        self.erreur(self.demander_modele("gemma-4-e2b"), 503, "insufficient_memory")
+        self.assertEqual(commandes, [])
+        self.assertEqual(self.demander_modele("traduction:en")[0].status, 200)  # le chargé sert encore
+
+    def test_un_leger_charge_seul_si_la_memoire_manque(self):
+        commandes, _ = self.piloter("traduction")
+        self.libre = 600  # avec PLaMo rendu, 1 350 Mo : LFM3 ne tient pas avec la dictée
+        self.assertEqual(self.demander_modele("lfm3-1.7b")[0].status, 200)  # déjà le modèle choisi
+        self.assertEqual(commandes, ["stop plamo.service", "stop transcription.service", "stop voix.service",
+                                     "start chat.service"])
 
     def test_gros_modele_charge_seul(self):
         commandes, dossier = self.piloter("traduction")

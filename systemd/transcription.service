@@ -6,6 +6,8 @@ EnvironmentFile=-%h/transcription/modele.env
 ExecStart=%h/transcription/venv/bin/python %h/transcription/server.py
 Restart=on-failure
 RestartSec=10
+# Plafond : la transcription occupe environ 420 Mo ; au-delà, elle est arrêtée seule.
+MemoryMax=1000M
 
 [Install]
 WantedBy=default.target

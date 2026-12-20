@@ -52,18 +52,51 @@ ALIAS = {
     "gpt-4o-mini-transcribe": "transcription",
     "tts-1": "voix", "tts-1-hd": "voix", "gpt-4o-mini-tts": "voix",
 }
-# Modèles de texte, sous le nom donné aux programmes. Le traducteur ne fait que traduire ;
-# les modèles de discussion suivent une consigne, et savent aussi traduire.
+# Fiche des modèles de texte, sous le nom donné aux programmes. Le traducteur ne fait que
+# traduire ; les modèles de discussion suivent une consigne, et savent aussi traduire.
+# « pic_mo » : la mémoire qu'il lui faut, au pic du chargement (mesuré le 20/12/2026 sur
+# l'Orange Pi : PLaMo 720 Mo chargé ; Ministral tué à 1,8 Go pendant son chargement, puis
+# chargé seul). Les modèles chargés en entier (« --load-mode none ») montent à environ
+# 1,5 fois leur fichier ; Gemma, lu en mmap, à la taille de son fichier.
 MODELE_TRADUCTION = "plamo-3-translate"
-MODELES_DISCUSSION = {  # nom -> fichier dans ~/chat/models
-    "lfm3-1.7b": "LFM3-1.7B-QAD-Q4_0.gguf",
-    "qwen3.5-2b": "Qwen3.5-2B-Q4_0.gguf",
-    "ministral-3-3b": "Ministral-3-3B-Instruct-2512-Q4_0.gguf",
-    "gemma-4-e2b": "gemma-4-E2B_q4_0-it.gguf",
+CATALOGUE = {
+    MODELE_TRADUCTION: {"role": "traduction", "fichier": None, "pic_mo": 750},
+    "lfm3-1.7b": {"role": "discussion", "fichier": "LFM3-1.7B-QAD-Q4_0.gguf", "pic_mo": 1500},
+    "qwen3.5-2b": {"role": "discussion", "fichier": "Qwen3.5-2B-Q4_0.gguf", "pic_mo": 1750},
+    "ministral-3-3b": {"role": "discussion", "fichier": "Ministral-3-3B-Instruct-2512-Q4_0.gguf", "pic_mo": 2950},
+    "gemma-4-e2b": {"role": "discussion", "fichier": "gemma-4-E2B_q4_0-it.gguf", "pic_mo": 3200},
 }
-# Trop gros pour tenir avec la transcription et la voix (Ministral y a été tué faute de
-# mémoire, Gemma les poussait dans le swap, 20/12/2026) : chargés seuls, pour discuter.
-LOURDS = {"ministral-3-3b", "gemma-4-e2b"}
+MODELES_DISCUSSION = {nom: m["fichier"] for nom, m in CATALOGUE.items() if m["role"] == "discussion"}
+# La transcription et la voix, chargées en même temps que le texte (voix : plusieurs langues).
+COMBO_MO = {"transcription": 450, "voix": 350}
+RESERVE_MO = 700  # système, Hermès et un peu de cache, qui ne se libèrent pas
+MARGE_MO = 300    # gardée libre au chargement, pour ne pas finir dans le swap
+
+
+def memoire_totale():
+    try:
+        for ligne in Path("/proc/meminfo").read_text().splitlines():
+            if ligne.startswith("MemTotal:"):
+                return int(ligne.split()[1]) // 1024
+    except OSError:
+        pass
+    return 3847  # l'Orange Pi Zero 3W, pour les essais hors de la machine
+
+
+def memoire_libre():
+    """Mémoire que le système peut donner tout de suite, sans swap (MemAvailable)."""
+    for ligne in Path("/proc/meminfo").read_text().splitlines():
+        if ligne.startswith("MemAvailable:"):
+            return int(ligne.split()[1]) // 1024
+    raise OSError("MemAvailable absent")
+
+
+def est_lourd(nom):
+    """Ne tient pas avec la transcription et la voix : se charge seul, pour discuter."""
+    return CATALOGUE[nom]["pic_mo"] + sum(COMBO_MO.values()) + RESERVE_MO > memoire_totale()
+
+
+LOURDS = {nom for nom in CATALOGUE if est_lourd(nom)}
 MODELE_PAR_DEFAUT = "lfm3-1.7b"  # « discussion » sans nom ne charge jamais un gros modèle
 # Sur la machine (MOAWEE_PILOTE=1), la passerelle charge elle-même les modèles :
 # - un seul modèle de texte à la fois, le traducteur ou un modèle de discussion ;
@@ -282,6 +315,42 @@ def liberer_pour_un_gros_modele():
             ETAT.notify_all()
 
 
+def nom_du_fichier(fichier):
+    return next((nom for nom, m in CATALOGUE.items() if m["fichier"] == fichier), None)
+
+
+def pic_de(role, fichier):
+    """Mémoire qu'il faut pour charger ce modèle ; un fichier hors fiche compte comme le plus gros."""
+    if role == "traduction":
+        return CATALOGUE[MODELE_TRADUCTION]["pic_mo"]
+    nom = nom_du_fichier(fichier)
+    return CATALOGUE[nom]["pic_mo"] if nom else max(m["pic_mo"] for m in CATALOGUE.values())
+
+
+def occupe(role):
+    """Mémoire que rendrait l'arrêt de ce service, d'après la fiche."""
+    if role in COMBO_MO:
+        return COMBO_MO[role] if pret(role) else 0
+    if not pret(role):
+        return 0
+    return pic_de(role, fichier_discussion()) if role == "discussion" else CATALOGUE[MODELE_TRADUCTION]["pic_mo"]
+
+
+def place_pour(role, fichier):
+    """« avec » la transcription et la voix, « seul » sans elles, ou une erreur claire
+    plutôt que de saturer la mémoire et figer la machine."""
+    autre = "discussion" if role == "traduction" else "traduction"
+    besoin = pic_de(role, fichier) + MARGE_MO
+    libre = memoire_libre() + occupe(autre) + (occupe(role) if role == "discussion" else 0)
+    manque_combo = sum(mo for service, mo in COMBO_MO.items() if not pret(service))
+    if besoin + manque_combo <= libre:
+        return "avec"
+    if besoin <= libre + sum(occupe(service) for service in COMBO_MO):
+        return "seul"
+    raise Erreur(503, "insufficient_memory",
+                 f"pas assez de mémoire pour ce modèle : il lui faut {besoin} Mo, {libre} Mo libérables")
+
+
 def preparer(role, fichier=None):
     """Charge le modèle de texte demandé et décharge ce qui ne tient pas avec lui.
     À appeler sous VERROU_TEXTE."""
@@ -292,12 +361,11 @@ def preparer(role, fichier=None):
         fichier = MODELES_DISCUSSION[MODELE_PAR_DEFAUT]
     autre = "discussion" if role == "traduction" else "traduction"
     changer = bool(fichier) and fichier != fichier_discussion()
-    lourd = role == "discussion" and (fichier or fichier_discussion()) in lourds
     try:
         if changer and not CHAT.joinpath("models", fichier).is_file():
             raise Erreur(404, "model_not_found", "ce modèle n'est pas sur la machine")
         if changer or not pret(role):
-            if lourd:
+            if place_pour(role, fichier or fichier_discussion()) == "seul":
                 liberer_pour_un_gros_modele()
             else:
                 systemctl("stop", UNITES[autre])
@@ -666,9 +734,14 @@ class Handler(BaseHTTPRequestHandler):
         noms = ["transcription", "voix", MODELE_TRADUCTION]
         noms += [nom for nom, fichier in MODELES_DISCUSSION.items()
                  if not PILOTE or CHAT.joinpath("models", fichier).is_file()]
+        def fiche(nom):
+            if nom not in CATALOGUE:
+                return {}
+            return {"role": CATALOGUE[nom]["role"], "memoire_mo": CATALOGUE[nom]["pic_mo"],
+                    **({"lourd": True} if nom in LOURDS else {})}
         self.envoyer(200, {"object": "list", "data": [
-            dict({"id": nom, "object": "model", "created": 0, "owned_by": "moawee"},
-                 **({"lourd": True} if nom in LOURDS else {})) for nom in noms]})
+            dict({"id": nom, "object": "model", "created": 0, "owned_by": "moawee"}, **fiche(nom))
+            for nom in noms]})
 
     def ecouter(self):
         champs = self.formulaire()

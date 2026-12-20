@@ -41,6 +41,9 @@ Le client nomme soit un **modèle** de la liste `GET /v1/models`, soit un
 | `lfm3-1.7b`, `qwen3.5-2b` | suivent une consigne libre : reformuler, résumer, discuter, traduire aussi |
 | `ministral-3-3b`, `gemma-4-e2b` | gros modèles de discussion, marqués `"lourd": true` dans la liste |
 
+Chaque modèle de texte porte dans la liste son `role` (`traduction` ou
+`discussion`) et `memoire_mo`, la mémoire qu'il lui faut au chargement.
+
 Un modèle **lourd** ne tient pas avec la transcription et la voix : il se charge
 seul, et les arrête le temps de servir. La première demande de transcription ou
 de voix le décharge et les recharge (une vingtaine de secondes). Il convient à
