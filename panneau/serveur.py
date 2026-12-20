@@ -5,8 +5,10 @@ Aucune dependance : stdlib uniquement. Sert index.html et /api/*, sur 0.0.0.0:88
 En HTTPS si tls/panneau.crt et tls/panneau.key existent (voir outils/certificats.py) :
 le micro du navigateur n'est permis que sur une page securisee.
 """
+import base64
 import json
 import ssl
+import struct
 import subprocess
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -19,6 +21,8 @@ PORT = 8890
 MAX_BODY = 10_000
 TLS = HOME / "panneau" / "tls"
 PASSERELLE = "http://127.0.0.1:8884/v1/chat/completions"
+ECOUTE = "http://127.0.0.1:8884/v1/audio/transcriptions"
+VOIX = "http://127.0.0.1:8884/v1/audio/speech"
 
 
 def meminfo():
@@ -88,26 +92,33 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(corps)
 
     def relais(self, chemin):
-        """Relais vers les services locaux : chat 8883, transcription 8882, voix 8880, traduction 8881."""
+        """Relais vers la passerelle (8884), qui charge le modèle demandé."""
         try:
             longueur = int(self.headers.get("Content-Length", "0"))
             corps = self.rfile.read(longueur) if longueur else b""
         except ValueError:
             return self.envoyer(400, {"error": "corps invalide"})
         try:
-            if chemin == "/api/parler/stream":  # voix phrase par phrase, relayee telle quelle
-                req = urllib.request.Request("http://127.0.0.1:8880/v1/speak/stream",
-                                             data=corps, headers={"Content-Type": "application/json"})
+            # Tout passe par la passerelle : elle recharge la transcription et la voix si un
+            # gros modèle de discussion les a remplacées.
+            if chemin == "/api/parler/stream":  # voix phrase par phrase : un fichier Ogg par phrase,
+                donnees = json.loads(corps)       # préfixé par sa taille sur 4 octets
+                req = urllib.request.Request(VOIX, data=json.dumps({
+                    "input": str(donnees.get("text", "")), "lang": str(donnees.get("lang", "")),
+                    "response_format": "opus", "stream_format": "sse"}).encode(),
+                    headers={"Content-Type": "application/json"})
                 with urllib.request.urlopen(req, timeout=300) as r:
                     self.send_response(200)
                     self.send_header("Content-Type", "application/octet-stream")
                     self.end_headers()
-                    while True:
-                        bloc = r.read1(8192)
-                        if not bloc:
-                            break
-                        self.wfile.write(bloc)
-                        self.wfile.flush()
+                    for ligne in r:
+                        if not ligne.startswith(b"data:"):
+                            continue
+                        evenement = json.loads(ligne[5:])
+                        if evenement.get("type") == "speech.audio.delta":
+                            audio = base64.b64decode(evenement["audio"])
+                            self.wfile.write(struct.pack(">I", len(audio)) + audio)
+                            self.wfile.flush()
                 return
             # Discussion et traduction passent par la passerelle : elle charge le modèle
             # demandé et décharge l'autre, la mémoire n'en tenant qu'un.
@@ -146,12 +157,18 @@ class Handler(BaseHTTPRequestHandler):
                     reponse = json.loads(r.read())
                 return self.envoyer(200, {"reponse": reponse["choices"][0]["message"]["content"]})
             if chemin == "/api/entendre":
-                req = urllib.request.Request("http://127.0.0.1:8882/v1/audio/transcriptions?language=fr",
-                                             data=corps, headers={"Content-Type": "audio/wav"})
+                bord = "moawee-panneau"
+                formulaire = (f"--{bord}\r\nContent-Disposition: form-data; name=\"language\"\r\n\r\nfr\r\n"
+                              f"--{bord}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"micro.wav\"\r\n"
+                              "Content-Type: audio/wav\r\n\r\n").encode() + corps + f"\r\n--{bord}--\r\n".encode()
+                req = urllib.request.Request(ECOUTE, data=formulaire,
+                                             headers={"Content-Type": f"multipart/form-data; boundary={bord}"})
                 with urllib.request.urlopen(req, timeout=300) as r:
                     return self.envoyer(200, json.loads(r.read()))
-            req = urllib.request.Request("http://127.0.0.1:8880/v1/audio/speech",
-                                         data=corps, headers={"Content-Type": "application/json"})
+            donnees = json.loads(corps)  # /api/parler : la voix d'un texte entier, en wav
+            donnees["response_format"] = "wav"
+            req = urllib.request.Request(VOIX, data=json.dumps(donnees).encode(),
+                                         headers={"Content-Type": "application/json"})
             with urllib.request.urlopen(req, timeout=300) as r:
                 self.envoyer(200, r.read(), "audio/wav")
         except Exception as erreur:  # service éteint, délai, etc.

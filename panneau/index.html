@@ -145,16 +145,16 @@
     </div>
     <div class="carte">
       <h3>Discussion</h3>
-      <div class="det">Modèle actuel : <b id="modele">…</b></div>
+      <div class="det">En mémoire : <b id="modele">…</b></div>
       <div class="ligne">
-        <select id="choixmodele">
-          <option value="lfm">LFM3 1.7B</option>
-          <option value="qwen">Qwen3.5 2B</option>
-          <option value="ministral">Ministral 3 3B</option>
-          <option value="gemma">Gemma 4 E2B</option>
+        <select id="choixmodele" onchange="choisirModeleChat()" title="Modèle de la vue Discussion, chargé à la première question">
+          <option value="lfm3-1.7b">LFM3 1.7B</option>
+          <option value="qwen3.5-2b">Qwen3.5 2B</option>
+          <option value="ministral-3-3b">Ministral 3 3B (gros)</option>
+          <option value="gemma-4-e2b">Gemma 4 E2B (gros)</option>
         </select>
-        <button onclick="choisir('chat','choixmodele')">Choisir</button>
       </div>
+      <div class="det" style="margin-bottom:0">Un gros modèle se charge seul : la dictée et la voix s'arrêtent le temps de discuter. Le micro ou la voix les rechargent à sa place.</div>
     </div>
   </div>
 </section>
@@ -266,7 +266,13 @@
 
 <script>
 const NOMS = {voix:"Voix", plamo:"Traduction", chat:"Discussion", transcription:"Transcription"};
-const MODELES = {"LFM3":"lfm","Qwen3.5":"qwen","Ministral":"ministral","gemma":"gemma"};
+// Modèle de la vue Discussion : la passerelle le charge à la première question.
+let modeleChat = localStorage.getItem("modeleChat") || "lfm3-1.7b";
+function choisirModeleChat() {
+  modeleChat = document.getElementById("choixmodele").value;
+  localStorage.setItem("modeleChat", modeleChat);
+  toast("Discussion : " + document.getElementById("choixmodele").selectedOptions[0].text + ", chargé à la prochaine question");
+}
 const historique = [];
 
 function plier() { document.body.classList.toggle("plie"); }
@@ -310,12 +316,11 @@ async function rafraichir() {
     `${e.memoire.dispo} Mo libres · ${new Date().toLocaleTimeString("fr-FR")}`;
   document.getElementById("voix").textContent = e.voix;
   document.getElementById("choixvoix").value = e.voix;
-  const cle = Object.keys(MODELES).find(k => e.modele.startsWith(k)) || "qwen";
-  document.getElementById("modele").textContent = e.modele;
-  document.getElementById("choixmodele").value = MODELES[cle];
+  document.getElementById("modele").textContent = e.services.chat.actif ? e.modele : "aucun modèle de discussion";
+  document.getElementById("choixmodele").value = modeleChat;
 
   document.getElementById("chatdet").textContent =
-    `modèle : ${e.modele} · voix : ${e.voix} · mémoire : ${e.memoire.dispo} Mo libres`;
+    `modèle : ${document.getElementById("choixmodele").selectedOptions[0].text} · voix : ${e.voix} · mémoire : ${e.memoire.dispo} Mo libres`;
   document.getElementById("services").innerHTML = Object.entries(e.services).map(([nom, s]) => `
     <div class="carte">
       <h3><span class="point ${s.actif ? "ok" : ""}"></span>${NOMS[nom]}</h3>
@@ -632,7 +637,7 @@ async function envoyer(depuisMicro = false) {
     try {
       const r = await (await fetch("/api/chat", { method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ messages: historiqueChat, max_tokens: 400 }) })).json();
+        body: JSON.stringify({ model: modeleChat, messages: historiqueChat, max_tokens: 400 }) })).json();
       attente.textContent = r.reponse;
       historiqueChat.push({ role: "assistant", content: r.reponse });
       if (voixActive) dire(r.reponse);
@@ -647,7 +652,7 @@ async function envoyer(depuisMicro = false) {
   try {
     const r = await fetch("/api/chat/stream", { method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ messages: historiqueChat, max_tokens: 400, stream: true }) });
+      body: JSON.stringify({ model: modeleChat, messages: historiqueChat, max_tokens: 400, stream: true }) });
     const rd = r.body.getReader();
     const dec = new TextDecoder();
     for (;;) {

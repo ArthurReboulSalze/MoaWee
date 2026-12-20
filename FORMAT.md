@@ -39,12 +39,16 @@ Le client nomme soit un **modèle** de la liste `GET /v1/models`, soit un
 |---|---|
 | `plamo-3-translate` | traduction seulement, avec une consigne à son format |
 | `lfm3-1.7b`, `qwen3.5-2b` | suivent une consigne libre : reformuler, résumer, discuter, traduire aussi |
+| `ministral-3-3b`, `gemma-4-e2b` | gros modèles de discussion, marqués `"lourd": true` dans la liste |
 
-Ministral 3 3B et Gemma 4 E2B sont sur la machine mais pas proposés : avec la
-transcription et la voix, le premier dépasse la mémoire et le second les pousse
-dans le swap.
+Un modèle **lourd** ne tient pas avec la transcription et la voix : il se charge
+seul, et les arrête le temps de servir. La première demande de transcription ou
+de voix le décharge et les recharge (une vingtaine de secondes). Il convient à
+une discussion seule, pas au post-traitement d'une dictée : Handy ne les propose
+pas.
 
-**Un seul modèle de texte tient en mémoire.** Demander l'autre le charge à la
+**Un seul modèle de texte tient en mémoire**, et un modèle lourd n'y tient
+qu'avec le système. Demander l'autre le charge à la
 place du premier : la première réponse après un changement prend le temps du
 chargement (quelques secondes à quelques dizaines selon la taille), les
 suivantes sont immédiates. Les demandes de texte passent une par une.

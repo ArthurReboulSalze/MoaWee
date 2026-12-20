@@ -21,6 +21,7 @@ import socket
 import subprocess
 import threading
 import time
+from contextlib import contextmanager
 import urllib.error
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
@@ -54,19 +55,30 @@ ALIAS = {
 # Modèles de texte, sous le nom donné aux programmes. Le traducteur ne fait que traduire ;
 # les modèles de discussion suivent une consigne, et savent aussi traduire.
 MODELE_TRADUCTION = "plamo-3-translate"
-# Seulement ceux qui tiennent en mémoire avec la transcription et la voix : Ministral 3 3B
-# y a été tué faute de mémoire, Gemma 4 E2B les poussait dans le swap (20/12/2026).
 MODELES_DISCUSSION = {  # nom -> fichier dans ~/chat/models
     "lfm3-1.7b": "LFM3-1.7B-QAD-Q4_0.gguf",
     "qwen3.5-2b": "Qwen3.5-2B-Q4_0.gguf",
+    "ministral-3-3b": "Ministral-3-3B-Instruct-2512-Q4_0.gguf",
+    "gemma-4-e2b": "gemma-4-E2B_q4_0-it.gguf",
 }
-# Sur la machine (MOAWEE_PILOTE=1), la passerelle charge elle-même le modèle de texte
-# demandé et décharge l'autre : la mémoire n'en tient qu'un à la fois.
+# Trop gros pour tenir avec la transcription et la voix (Ministral y a été tué faute de
+# mémoire, Gemma les poussait dans le swap, 20/12/2026) : chargés seuls, pour discuter.
+LOURDS = {"ministral-3-3b", "gemma-4-e2b"}
+MODELE_PAR_DEFAUT = "lfm3-1.7b"  # « discussion » sans nom ne charge jamais un gros modèle
+# Sur la machine (MOAWEE_PILOTE=1), la passerelle charge elle-même les modèles :
+# - un seul modèle de texte à la fois, le traducteur ou un modèle de discussion ;
+# - un gros modèle seul : la transcription et la voix s'arrêtent, et reviennent à la
+#   première demande qui en a besoin, à la place du gros modèle.
 PILOTE = os.environ.get("MOAWEE_PILOTE") == "1"
-UNITES = {"traduction": "plamo.service", "discussion": "chat.service"}
+UNITES = {"traduction": "plamo.service", "discussion": "chat.service",
+          "transcription": "transcription.service", "voix": "voix.service"}
 CHAT = Path.home() / "chat"  # chat.env (modèle de discussion choisi) et models/
-DELAI_CHARGEMENT = 120
-VERROU_TEXTE = threading.RLock()  # un seul modèle de texte en mémoire : une demande à la fois
+DELAI_CHARGEMENT = 180
+VERROU_TEXTE = threading.RLock()  # les changements de modèle, et les demandes de texte, une à une
+# Demandes en cours sur la transcription et la voix : un gros modèle attend qu'elles finissent.
+EN_COURS = {"transcription": 0, "voix": 0}
+ETAT = threading.Condition()
+BASCULE = False  # un gros modèle est en train de prendre la place de la dictée et de la voix
 VOIX_OPENAI = {"alloy", "ash", "ballad", "cedar", "coral", "echo", "fable", "marin", "nova",
                "onyx", "sage", "shimmer", "verse"}
 # Langues de PLaMo 3 Translate. Hors de cette liste, il rend le texte d'origine sans erreur.
@@ -134,6 +146,11 @@ def lire(role, reponse):
 
 
 def transcrire(audio, langue, clean):
+    with utiliser("transcription"):
+        return _transcrire(audio, langue, clean)
+
+
+def _transcrire(audio, langue, clean):
     parametres = {}
     if langue and langue != "auto":  # sans langue, le service prend la sienne
         parametres["language"] = langue
@@ -145,6 +162,11 @@ def transcrire(audio, langue, clean):
 
 
 def synthetiser(texte, fmt, voix="", langue="", vitesse=1.0):
+    with utiliser("voix"):
+        return _synthetiser(texte, fmt, voix, langue, vitesse)
+
+
+def _synthetiser(texte, fmt, voix, langue, vitesse):
     corps = {"input": texte, "response_format": fmt, "speed": vitesse}
     if voix:
         corps["voice"] = voix
@@ -185,29 +207,111 @@ def fichier_discussion():
         return ""
 
 
+def lourd_charge():
+    """Un gros modèle de discussion occupe la mémoire."""
+    lourds = {MODELES_DISCUSSION[nom] for nom in LOURDS}
+    return fichier_discussion() in lourds and pret("discussion")
+
+
+def attendre(role):
+    limite = time.monotonic() + DELAI_CHARGEMENT
+    while not pret(role):
+        if time.monotonic() > limite:
+            raise Erreur(503, "model_loading", f"{role} : modèle trop long à charger")
+        time.sleep(0.5)
+
+
+def panne_systeme(role, erreur):
+    return Erreur(503, "service_unavailable", f"{role} : impossible de charger le modèle ({erreur})")
+
+
+@contextmanager
+def utiliser(role):
+    """Garde la transcription ou la voix en mémoire le temps d'une demande, en les
+    rechargeant à la place d'un gros modèle si besoin."""
+    if not PILOTE:
+        yield
+        return
+    while True:
+        with ETAT:
+            while BASCULE:
+                ETAT.wait()
+            EN_COURS[role] += 1
+        if pret(role):
+            break
+        with ETAT:
+            EN_COURS[role] -= 1
+            ETAT.notify_all()
+        with VERROU_TEXTE:  # attend la fin d'une réponse du gros modèle
+            ramener(role)
+    try:
+        yield
+    finally:
+        with ETAT:
+            EN_COURS[role] -= 1
+            ETAT.notify_all()
+
+
+def ramener(role):
+    """Recharge la transcription et la voix, à la place d'un gros modèle. Sous VERROU_TEXTE."""
+    if pret(role):
+        return
+    try:
+        if lourd_charge():
+            systemctl("stop", UNITES["discussion"])
+        for autre in ("transcription", "voix"):
+            systemctl("start", UNITES[autre])
+    except (subprocess.SubprocessError, OSError) as erreur:
+        raise panne_systeme(role, erreur) from None
+    attendre(role)
+
+
+def liberer_pour_un_gros_modele():
+    """Arrête le traducteur, la transcription et la voix, une fois leurs demandes finies."""
+    global BASCULE
+    with ETAT:
+        BASCULE = True
+        while any(EN_COURS.values()):
+            ETAT.wait()
+    try:
+        for role in ("traduction", "transcription", "voix"):
+            systemctl("stop", UNITES[role])
+    finally:
+        with ETAT:
+            BASCULE = False
+            ETAT.notify_all()
+
+
 def preparer(role, fichier=None):
-    """Charge le modèle de texte demandé et décharge l'autre. À appeler sous VERROU_TEXTE."""
+    """Charge le modèle de texte demandé et décharge ce qui ne tient pas avec lui.
+    À appeler sous VERROU_TEXTE."""
     if not PILOTE:
         return
+    lourds = {MODELES_DISCUSSION[nom] for nom in LOURDS}
+    if role == "discussion" and not fichier and fichier_discussion() in lourds:
+        fichier = MODELES_DISCUSSION[MODELE_PAR_DEFAUT]
     autre = "discussion" if role == "traduction" else "traduction"
     changer = bool(fichier) and fichier != fichier_discussion()
+    lourd = role == "discussion" and (fichier or fichier_discussion()) in lourds
     try:
-        if changer:
-            if not CHAT.joinpath("models", fichier).is_file():
-                raise Erreur(404, "model_not_found", "ce modèle n'est pas sur la machine")
-            CHAT.joinpath("chat.env").write_text(f"MODELE={fichier}\n", encoding="utf-8")
+        if changer and not CHAT.joinpath("models", fichier).is_file():
+            raise Erreur(404, "model_not_found", "ce modèle n'est pas sur la machine")
         if changer or not pret(role):
-            systemctl("stop", UNITES[autre])
+            if lourd:
+                liberer_pour_un_gros_modele()
+            else:
+                systemctl("stop", UNITES[autre])
+                if not pret("transcription") or not pret("voix"):  # après un gros modèle
+                    for retour in ("transcription", "voix"):
+                        systemctl("start", UNITES[retour])
+            if changer:
+                CHAT.joinpath("chat.env").write_text(f"MODELE={fichier}\n", encoding="utf-8")
             systemctl("restart" if changer else "start", UNITES[role])
-            limite = time.monotonic() + DELAI_CHARGEMENT
-            while not pret(role):
-                if time.monotonic() > limite:
-                    raise Erreur(503, "model_loading", f"{role} : modèle trop long à charger")
-                time.sleep(0.5)
+            attendre(role)
         elif pret(autre):  # allumé à la main : le décharger rend sa mémoire
             systemctl("stop", UNITES[autre])
     except (subprocess.SubprocessError, OSError) as erreur:
-        raise Erreur(503, "service_unavailable", f"{role} : impossible de charger le modèle ({erreur})") from None
+        raise panne_systeme(role, erreur) from None
 
 
 def generer(role, demande, sur_morceau=None):
@@ -558,11 +662,13 @@ class Handler(BaseHTTPRequestHandler):
 
     def modeles(self):
         # Les modèles réels. Les rôles (« discussion », « traduction:en »…) restent acceptés.
+        # « lourd » : chargé seul, il arrête la transcription et la voix le temps de servir.
         noms = ["transcription", "voix", MODELE_TRADUCTION]
         noms += [nom for nom, fichier in MODELES_DISCUSSION.items()
                  if not PILOTE or CHAT.joinpath("models", fichier).is_file()]
         self.envoyer(200, {"object": "list", "data": [
-            {"id": nom, "object": "model", "created": 0, "owned_by": "moawee"} for nom in noms]})
+            dict({"id": nom, "object": "model", "created": 0, "owned_by": "moawee"},
+                 **({"lourd": True} if nom in LOURDS else {})) for nom in noms]})
 
     def ecouter(self):
         champs = self.formulaire()

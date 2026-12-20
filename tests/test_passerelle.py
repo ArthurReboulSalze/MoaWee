@@ -122,7 +122,10 @@ class Passerelle(unittest.TestCase):
     def test_modeles(self):
         _, corps = self.demander("GET", "/v1/models")
         noms = [m["id"] for m in json.loads(corps)["data"]]
-        self.assertEqual(noms, ["transcription", "voix", "plamo-3-translate", "lfm3-1.7b", "qwen3.5-2b"])
+        self.assertEqual(noms, ["transcription", "voix", "plamo-3-translate", "lfm3-1.7b", "qwen3.5-2b",
+                                "ministral-3-3b", "gemma-4-e2b"])
+        lourds = [m["id"] for m in json.loads(corps)["data"] if m.get("lourd")]
+        self.assertEqual(lourds, ["ministral-3-3b", "gemma-4-e2b"])
 
     def test_page_web_refusee_sauf_origine_permise(self):
         corps = {"messages": [{"role": "user", "content": "x"}]}
@@ -196,10 +199,13 @@ class Passerelle(unittest.TestCase):
 
     # --- un seul modèle de texte en mémoire
 
-    def piloter(self, *charges):
-        """Fait croire à la passerelle qu'elle tourne sur la machine, avec ces modèles chargés."""
+    def piloter(self, *charges, dictee=True):
+        """Fait croire à la passerelle qu'elle tourne sur la machine, avec ces modèles chargés
+        (et la transcription et la voix, sauf dictee=False)."""
         CHARGES.clear()
         CHARGES.update(charges)
+        if dictee:
+            CHARGES.update({"transcription", "voix"})
         commandes = []
         roles = {unite: role for role, unite in passerelle.UNITES.items()}
 
@@ -251,10 +257,36 @@ class Passerelle(unittest.TestCase):
         self.assertEqual(commandes, [])
         self.assertNotIn("qwen3.5-2b", self.demander("GET", "/v1/models")[1].decode())
 
-    def test_modele_trop_gros_refuse(self):
-        commandes, _ = self.piloter("traduction")
-        self.erreur(self.demander_modele("gemma-4-e2b"), 404, "model_not_found")
-        self.assertEqual(commandes, [])
+    def test_gros_modele_charge_seul(self):
+        commandes, dossier = self.piloter("traduction")
+        self.assertEqual(self.demander_modele("gemma-4-e2b")[0].status, 200)
+        self.assertEqual(commandes, ["stop plamo.service", "stop transcription.service", "stop voix.service",
+                                     "restart chat.service"])
+        self.assertEqual(CHARGES, {"discussion"})
+        self.assertEqual((dossier / "chat.env").read_text(encoding="utf-8"), "MODELE=gemma-4-E2B_q4_0-it.gguf\n")
+
+    def test_la_dictee_revient_a_la_place_du_gros_modele(self):
+        commandes, dossier = self.piloter("discussion", dictee=False)
+        (dossier / "chat.env").write_text("MODELE=gemma-4-E2B_q4_0-it.gguf\n", encoding="utf-8")
+        _, corps = self.form("/v1/pipeline", file=b"x", language="fr")
+        self.assertEqual(json.loads(corps)["text"], "Bonjour. Il fait beau.")
+        self.assertEqual(commandes, ["stop chat.service", "start transcription.service", "start voix.service"])
+        self.assertEqual(CHARGES, {"transcription", "voix"})
+
+    def test_discussion_sans_nom_ne_charge_pas_un_gros_modele(self):
+        commandes, dossier = self.piloter("traduction", dictee=False)
+        (dossier / "chat.env").write_text("MODELE=gemma-4-E2B_q4_0-it.gguf\n", encoding="utf-8")
+        self.assertEqual(self.demander_modele("discussion")[0].status, 200)
+        self.assertEqual(commandes, ["stop plamo.service", "start transcription.service", "start voix.service",
+                                     "restart chat.service"])
+        self.assertEqual((dossier / "chat.env").read_text(encoding="utf-8"), "MODELE=LFM3-1.7B-QAD-Q4_0.gguf\n")
+
+    def test_un_leger_apres_un_gros_ramene_la_dictee(self):
+        commandes, dossier = self.piloter("discussion", dictee=False)
+        (dossier / "chat.env").write_text("MODELE=gemma-4-E2B_q4_0-it.gguf\n", encoding="utf-8")
+        self.assertEqual(self.demander_modele("traduction:en")[0].status, 200)
+        self.assertEqual(commandes, ["stop chat.service", "start transcription.service", "start voix.service",
+                                     "start plamo.service"])
 
     def test_dictee_puis_consigne_charge_la_discussion(self):
         commandes, _ = self.piloter("traduction")
