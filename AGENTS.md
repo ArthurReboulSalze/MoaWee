@@ -8,6 +8,8 @@ mettre ici qui ne serve qu'à Handy.
 - La machine est en service. Lire son état est permis. Déployer, redémarrer ou
   éteindre un service, changer de modèle : seulement sur demande.
 - Pas de cinquième modèle en mémoire : la machine n'a que 4 Go.
+- Lancer `python -m unittest discover tests` après toute modification de la
+  passerelle.
 - Python : bibliothèque standard pour `pipeline` et `panneau` (Python 3.9 sur
   la machine).
 - Jamais de mot de passe, clé, enregistrement vocal ni modèle dans le dépôt.

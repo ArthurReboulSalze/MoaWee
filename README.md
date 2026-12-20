@@ -9,8 +9,8 @@ Un petit serveur qui réunit quatre modèles d'IA sur une seule machine légère
 | Discuter | `chat` | 8883 (local) | LFM3 1.7B |
 | Parler (texte → voix) | `voix` | 8880 | Piper, voix `jessica` |
 
-S'y ajoutent `pipeline` (8884), qui enchaîne plusieurs modèles en un seul appel,
-et `panneau` (8890), l'interface web.
+S'y ajoutent `pipeline` (8884), la passerelle qui donne accès à tout par une
+seule adresse, et `panneau` (8890), l'interface web.
 
 MoaWee ne dépend d'aucun programme. Handy (version modifiée) est son premier
 client ; tout programme qui sait parler à l'API d'OpenAI doit pouvoir devenir
@@ -33,6 +33,29 @@ Les dossiers reprennent ceux du compte `orangepi` sur la machine.
 Les modèles, les environnements Python, `llama.cpp` et les fichiers `.env` ne
 sont pas dans le dépôt. `voixctl`, `plamoctl`, `chatctl` et `transcriptionctl`
 sont des liens vers `serviceictl`.
+
+## Brancher un programme
+
+Dans un programme compatible avec l'API d'OpenAI : adresse
+`http://orangepizero3w.local:8884/v1`, n'importe quelle clé, et un modèle parmi
+`transcription`, `discussion`, `voix` ou `traduction:en`.
+
+## Tester
+
+    python -m unittest discover tests
+
+Les tests utilisent de faux services : ni modèle ni machine nécessaires.
+
+## Installer la passerelle sur la machine
+
+Pas encore fait. Copier `pipeline/passerelle.py`, `voix/server.py` (MP3) et
+`systemd/pipeline.service` à leur place, puis :
+
+    systemctl --user daemon-reload
+    systemctl --user restart voix pipeline
+
+Pour revenir en arrière, remettre les trois anciens fichiers et relancer les
+mêmes commandes.
 
 ## Points connus
 

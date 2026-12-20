@@ -5,7 +5,7 @@ Voix choisie par la variable VOIX (jessica, pierre, siwis, tom) ou par langue vi
 champ `lang`/`voice` (VOIX_LANG : en, es, de, it, nl, pl, vi, zh, ja, ko, ar), ou kokoro.
 
 GET  /health            -> {"status": "ok", "voix": ...}
-POST /v1/audio/speech   -> audio. Corps JSON : {"input": "texte", "response_format": "wav"|"ogg"|"opus",
+POST /v1/audio/speech   -> audio. Corps JSON : {"input": "texte", "response_format": "wav"|"mp3"|"ogg"|"opus",
                            "speed": 1.0}.
 POST /v1/speak/stream   -> flux : phrases découpées côté serveur, une par chunk Ogg/Opus,
                            chaque chunk préfixé par son taille en 4 octets (grandes premières),
@@ -46,6 +46,7 @@ VOIX_LANG = {"fr": "jessica", "en": "en-us", "es": "es-es", "de": "de-de", "it":
 PORT = int(os.environ.get("VOIX_PORT", "8880"))
 MAX_BODY = 100_000
 FORMATS = {"wav": ("WAV", "PCM_16", "audio/wav"),
+           "mp3": ("MP3", "MPEG_LAYER_III", "audio/mpeg"),
            "ogg": ("OGG", "OPUS", "audio/ogg"),
            "opus": ("OGG", "OPUS", "audio/ogg")}
 

@@ -1,7 +1,8 @@
 # Format d'échange de MoaWee
 
-**Version 0, proposition.** La colonne « Aujourd'hui » dit ce qui existe ; le
-reste est à construire.
+**Version 1.** Réalisée par `pipeline/passerelle.py` et testée depuis le PC avec
+les vrais modèles le 20/12/2026. **Pas encore installée sur la machine**, qui
+utilise toujours l'ancien `pipeline.py`.
 
 ## Principe
 
@@ -15,13 +16,16 @@ reste est à construire.
 
 ## Les routes
 
-| Route | Rôle | En une fois | En flux | Aujourd'hui |
-|---|---|---|---|---|
-| `GET /v1/models` | lister les modèles | JSON | – | par service, pas de liste commune |
-| `POST /v1/audio/transcriptions` | voix → texte | JSON `{"text"}` | `stream=true` | 8882, sans flux |
-| `POST /v1/chat/completions` | discuter, traduire | JSON | `stream: true` | 8883 et 8881, local seulement |
-| `POST /v1/audio/speech` | texte → voix | fichier audio | `stream_format: "sse"` | 8880, sans flux |
-| `POST /v1/pipeline` | tout enchaîner | JSON | `stream=true` | 8884, sans flux ni voix |
+| Route | Rôle | En une fois | En flux |
+|---|---|---|---|
+| `GET /v1/models` | lister les modèles | JSON | – |
+| `POST /v1/audio/transcriptions` | voix → texte | JSON `{"text"}`, ou texte brut avec `response_format=text` | `stream=true` |
+| `POST /v1/chat/completions` | discuter, traduire | JSON | `stream: true` |
+| `POST /v1/audio/speech` | texte → voix | fichier audio | `stream_format: "sse"` |
+| `POST /v1/pipeline` | tout enchaîner | JSON | `stream=true` |
+
+Le modèle de transcription rend son texte d'un coup : son flux ne contient
+qu'un seul morceau. Sans `language`, il suppose du français.
 
 `POST /v1/speak/stream` (8880), le flux de voix actuel, est un format maison.
 Il reste en service pour le panneau tant que celui-ci l'utilise.
@@ -39,12 +43,14 @@ Le client nomme un **rôle** ; la machine choisit le modèle qui le remplit.
 
 La langue dans le nom (`traduction:en`) permet de traduire depuis n'importe
 quel programme, même s'il n'a qu'une case « modèle ». Les noms que certains
-programmes envoient d'office (`whisper-1`, `tts-1`) sont acceptés comme
-`transcription` et `voix`.
+programmes envoient d'office (`whisper-1`, `tts-1`…) sont acceptés comme
+`transcription` et `voix`, et les voix d'OpenAI (`alloy`…) donnent la voix par
+défaut. Tout autre nom inconnu est refusé.
 
 Avec `traduction:xx`, le texte traduit est le dernier message `user`. Les
 messages `system` sont ignorés : le modèle de traduction ne suit pas de
-consigne.
+consigne. Une langue qu'il ne connaît pas est refusée : sans ce contrôle, il
+rendrait le texte d'origine sans le dire.
 
 ## Le flux
 
@@ -62,23 +68,21 @@ Toujours le même support : `text/event-stream` (SSE), une ligne
 Entrée en `multipart/form-data`. Les champs actuels ne changent pas, donc
 Handy continue de fonctionner sans modification.
 
-| Champ | Sens | Aujourd'hui |
-|---|---|---|
-| `file` | audio à transcrire | oui |
-| `text` | texte de départ, à la place de `file` | non |
-| `language` | langue parlée (`fr`) | oui |
-| `clean` | enlever hésitations et répétitions | oui |
-| `prompt` | consigne pour le modèle de discussion | oui |
-| `translate_to` | traduire le résultat, après `prompt` s'il est donné | oui, voir la note |
-| `speak` | lire le résultat à voix haute (`true`, ou un nom de voix) ; sans nom, la voix suit la langue du résultat | non |
-| `stream` | recevoir chaque étape dès qu'elle est prête | non |
-
-Note : aujourd'hui, `prompt` et `translate_to` ensemble font un seul appel au
-modèle de discussion, qui traduit lui-même. Le modèle de traduction ne sert
-que si `translate_to` est seul.
+| Champ | Sens |
+|---|---|
+| `file` | audio à transcrire |
+| `text` | texte de départ, à la place de `file` |
+| `language` | langue parlée (`fr`) |
+| `clean` | enlever hésitations et répétitions |
+| `prompt` | consigne pour le modèle de discussion |
+| `translate_to` | traduire le résultat, après `prompt` s'il est donné ; toujours avec le modèle de traduction |
+| `speak` | lire le résultat à voix haute (`true`, ou un nom de voix) ; sans nom, la voix suit la langue du résultat |
+| `stream` | recevoir chaque étape dès qu'elle est prête |
 
 **En une fois** : `{"text", "result", "timing"}`, plus
-`"audio": {"format", "data"}` (base64) si `speak` est demandé.
+`"audio": {"format", "data"}` (base64) si `speak` est demandé, et `"truncated": true` si
+un modèle a atteint sa longueur maximale. Si une étape échoue, la réponse
+contient `error`, mais aussi `text` et `result` s'ils étaient déjà prêts.
 
 **En flux**, dans l'ordre, seulement pour les étapes demandées :
 
@@ -100,7 +104,7 @@ Exemples :
 
 ## Envoyer la voix pendant qu'on parle
 
-Pas encore tranché. Aujourd'hui Handy envoie des tranches de 2 s au plus, comme
+Pas encore tranché. Handy envoie des tranches de 2 s au plus, comme
 autant de dictées séparées. Chaque tranche perd son contexte : sur quatre
 enregistrements du 20/12/2026, trois avaient des phrases coupées ou des mots
 répétés, absents quand le même audio est envoyé en entier.
@@ -114,19 +118,19 @@ Deux pistes :
    `conversation.item.input_audio_transcription.completed`). C'est le serveur
    qui coupe, donc tous les clients en profitent.
 
-Proposition : 1 tout de suite, 2 une fois les routes ci-dessus en place.
+Proposition : 1 tout de suite dans Handy, 2 ensuite dans la passerelle.
 
 ## Règles communes
 
 - **Audio reçu** : wav, ogg/opus, flac ou mp3 ; 16 kHz mono évite une
   conversion.
-- **Audio rendu** : `wav` (défaut actuel) ou `opus`. Le défaut d'OpenAI est
-  `mp3` : la machine sait l'écrire, mais le service ne le propose pas encore.
+- **Audio rendu** : `mp3` (défaut, comme OpenAI), `wav` ou `opus`.
 - **Erreurs** : `{"error": {"message", "type", "code"}}` et un code HTTP juste.
   Une étape qui échoue n'est jamais passée sous silence.
-- **Clé** : `Authorization: Bearer <clé>`, facultative. Sans clé configurée,
-  l'accès reste libre sur le réseau local, comme aujourd'hui.
+- **Clé** : `Authorization: Bearer <clé>`, à choisir avec `MOAWEE_CLE`. Sans
+  elle, l'accès reste libre sur le réseau local. Handy n'envoie pas encore de
+  clé : en mettre une l'empêcherait de se connecter.
 - **Pages web** : les requêtes avec un en-tête `Origin` sont refusées, sauf
-  celles des adresses autorisées (le panneau).
+  celles des adresses listées dans `MOAWEE_ORIGINES`.
 - **File d'attente** : un calcul à la fois par modèle ; les autres attendent.
 - **Compatibilité** : on ajoute des champs, on n'en change pas le sens.
