@@ -1,0 +1,120 @@
+#!/usr/bin/env bash
+# Commande commune des services IA : appelée sous le nom voixctl, plamoctl, chatctl ou transcriptionctl.
+#   on           allume maintenant (refusé si le service est désactivé)
+#   off          éteint pour l'instant (revient au prochain démarrage)
+#   redemarrer   éteint puis rallume
+#   activer      allume maintenant ET à chaque démarrage de la machine
+#   desactiver   éteint et reste éteint, même après un redémarrage, jusqu'à "activer"
+#   status       état actuel, mémoire, démarrage automatique
+#   choisir jessica|pierre|siwis|tom|kokoro|audio8   (voixctl) change de voix
+#   modele q4|q8                              (transcriptionctl) change de modèle
+#   choisir lfm|qwen|ministral|gemma          (chatctl) change de modèle de discussion
+# Traduction et discussion peuvent tourner ensemble (mémoire suffisante, voir AGENTS_pi.md).
+set -u
+export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
+
+CMD=$(basename "$0")
+case "$CMD" in
+    voixctl)          NOM="Voix";            UNIT="voix.service";          PORT=8880 ;;
+    plamoctl)         NOM="Traduction";      UNIT="plamo.service";         PORT=8881 ;;
+    chatctl)          NOM="Discussion";      UNIT="chat.service";          PORT=8883 ;;
+    transcriptionctl) NOM="Voix vers texte"; UNIT="transcription.service"; PORT=8882 ;;
+    panneauctl)      NOM="Panneau web";      UNIT="panneau.service";       PORT=8890 ;;
+    *) echo "nom de commande inconnu : $CMD"; exit 2 ;;
+esac
+
+detail() {
+    case "$CMD" in
+        voixctl)
+            voix=$(sed -n 's/^VOIX=//p' "$HOME/voix/voix.env" 2>/dev/null)
+            voix=${voix:-jessica}
+            if [ "$voix" = kokoro ]; then echo "Kokoro"; elif [ "$voix" = audio8 ]; then echo "Audio8 0.6B"; else echo "Piper $voix"; fi ;;
+        plamoctl) echo "Plamo" ;;
+        chatctl)
+            case "$(sed -n 's/^MODELE=//p' "$HOME/chat/chat.env" 2>/dev/null)" in
+                LFM*) echo "LFM3 1.7B" ;;
+                Ministral*) echo "Ministral 3 3B" ;;
+                gemma*) echo "Gemma 4 E2B" ;;
+                *) echo "Qwen3.5 2B" ;;
+            esac ;;
+        transcriptionctl) echo "Cohere" ;;
+        panneauctl) echo "web" ;;
+    esac
+}
+
+attendre() {
+    for _ in $(seq 90); do
+        curl -fs --noproxy '*' "http://127.0.0.1:$PORT/health" >/dev/null && { echo "$NOM : prêt"; return 0; }
+        sleep 1
+    done
+    echo "$NOM ne répond pas, voir : journalctl --user -u ${UNIT%.service}"
+    return 1
+}
+
+active_au_demarrage() { systemctl --user -q is-enabled "$UNIT"; }
+en_marche() { systemctl --user -q is-active "$UNIT"; }
+
+refuser_si_desactive() {
+    if ! active_au_demarrage; then
+        echo "$NOM est désactivé. Pour le réactiver : $CMD activer"
+        exit 1
+    fi
+}
+
+case "${1:-}" in
+    on)
+        refuser_si_desactive
+        systemctl --user start "$UNIT" && attendre ;;
+    off)
+        systemctl --user stop "$UNIT" && echo "$NOM : éteint jusqu'au prochain démarrage" ;;
+    redemarrer)
+        refuser_si_desactive
+        systemctl --user restart "$UNIT" && attendre ;;
+    activer)
+        systemctl --user enable --now "$UNIT" && attendre ;;
+    desactiver)
+        systemctl --user disable --now "$UNIT" && echo "$NOM : désactivé, il ne redémarrera pas tant que tu ne l'actives pas" ;;
+    status)
+        etat="éteint"; mem=""
+        if en_marche; then
+            etat="en marche"
+            pid=$(systemctl --user show -p MainPID --value "$UNIT")
+            [ "$pid" != 0 ] && mem=", $(awk '/VmRSS/{printf "%d Mo", $2/1024}' "/proc/$pid/status")"
+        fi
+        if active_au_demarrage; then auto="oui"; else auto="NON (désactivé)"; fi
+        echo "$NOM ($(detail)) : $etat$mem · au démarrage : $auto" ;;
+    choisir)
+        if [ "$CMD" = chatctl ]; then
+            case "${2:-}" in
+                lfm)       m=LFM3-1.7B-QAD-Q4_0.gguf ;;
+                qwen)      m=Qwen3.5-2B-Q4_0.gguf ;;
+                ministral) m=Ministral-3-3B-Instruct-2512-Q4_0.gguf ;;
+                gemma)     m=gemma-4-E2B_q4_0-it.gguf ;;
+                *) echo "Usage: chatctl choisir {lfm|qwen|ministral|gemma}"; exit 2 ;;
+            esac
+            [ -f "$HOME/chat/models/$m" ] || { echo "Modèle absent : $m"; exit 1; }
+            echo "MODELE=$m" > "$HOME/chat/chat.env"
+            echo "Modèle choisi : $(detail)"
+            if en_marche; then systemctl --user restart "$UNIT" && attendre; else echo "(il servira au prochain allumage)"; fi
+            exit
+        fi
+        [ "$CMD" = voixctl ] || { echo "choix : voixctl ou chatctl seulement"; exit 2; }
+        case "${2:-}" in
+            jessica|pierre|siwis|tom|kokoro|audio8) ;;
+            *) echo "Usage: voixctl choisir {jessica|pierre|siwis|tom|kokoro|audio8}"; exit 2 ;;
+        esac
+        echo "VOIX=$2" > "$HOME/voix/voix.env"
+        echo "Voix choisie : $(detail)"
+        if en_marche; then systemctl --user restart "$UNIT" && attendre; else echo "(elle servira au prochain allumage)"; fi ;;
+    modele)
+        [ "$CMD" = transcriptionctl ] || { echo "choix de modèle : transcriptionctl seulement"; exit 2; }
+        case "${2:-}" in
+            q4) q=Q4_K_M ;;
+            q8) q=Q8_0 ;;
+            *) echo "Usage: transcriptionctl modele {q4|q8}"; exit 2 ;;
+        esac
+        echo "TRANSCRIBE_MODEL=cohere-transcribe-2.0-nano-$q.gguf" > "$HOME/transcription/modele.env"
+        echo "Modèle $q choisi"
+        if en_marche; then systemctl --user restart "$UNIT" && attendre; fi ;;
+    *) echo "Usage: $CMD {on|off|redemarrer|activer|desactiver|status}"; exit 2 ;;
+esac

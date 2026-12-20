@@ -1,0 +1,779 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Quat'Pi — Orange Pi</title>
+<style>
+  :root { --fond:#14181d; --carte:#1d232a; --bord:#2c343d; --texte:#e6edf3; --doucement:#8b98a5;
+          --vert:#3fb68b; --rouge:#e5534b; --ambre:#d29922; --lat:230px; }
+  * { box-sizing:border-box; margin:0; }
+  body { background:var(--fond); color:var(--texte); font:15px/1.45 system-ui, sans-serif; }
+  aside { position:fixed; inset:0 auto 0 0; width:var(--lat); background:#10141a; border-right:1px solid var(--bord);
+          display:flex; flex-direction:column; padding:14px 12px; gap:14px; transition:width .18s; overflow:hidden; }
+  body.plie aside { width:58px; }
+  body.plie .titre, body.plie .options, body.plie nav span, body.plie .pied { display:none; }
+  .marque { display:flex; align-items:center; gap:10px; }
+  .logo { width:30px; height:30px; flex:none; border-radius:8px; background:var(--vert); color:#0c1014;
+          display:grid; place-items:center; font-weight:800; font-size:15px; }
+  .titre { font-weight:700; font-size:17px; white-space:nowrap; }
+  .titre small { display:block; font-weight:400; font-size:11px; color:var(--doucement); }
+  #bouton { background:none; border:1px solid var(--bord); border-radius:7px; color:var(--doucement);
+            cursor:pointer; font-size:14px; padding:3px 8px; align-self:flex-start; }
+  nav { display:flex; flex-direction:column; gap:4px; }
+  nav button { display:flex; align-items:center; gap:10px; background:none; border:none; color:var(--doucement);
+               padding:8px 10px; border-radius:8px; cursor:pointer; font-size:14px; text-align:left; white-space:nowrap; }
+  nav button.actif { background:var(--carte); color:var(--texte); }
+  nav button:hover { color:var(--texte); }
+  .options { display:flex; flex-direction:column; gap:8px; border-top:1px solid var(--bord); padding-top:12px; }
+  .options button { width:100%; }
+  .switch { display:flex; align-items:center; gap:8px; font-size:12.5px; color:var(--doucement); cursor:pointer; }
+  .switch input { accent-color:var(--vert); width:15px; height:15px; flex:none; }
+  .pied { margin-top:auto; font-size:11.5px; color:var(--doucement); border-top:1px solid var(--bord); padding-top:10px; }
+  main { margin-left:var(--lat); padding:22px 26px; transition:margin-left .18s; }
+  body.plie main { margin-left:58px; }
+  h2.section { font-size:12px; text-transform:uppercase; letter-spacing:.07em; color:var(--doucement); margin:0 0 10px; }
+  .grille { display:grid; grid-template-columns:repeat(auto-fit,minmax(250px,1fr)); gap:14px; }
+  .carte { background:var(--carte); border:1px solid var(--bord); border-radius:10px; padding:14px; min-width:0; }
+  .carte h3 { font-size:15px; display:flex; align-items:center; gap:8px; }
+  .point { width:9px; height:9px; border-radius:50%; background:var(--rouge); flex:none; }
+  .point.ok { background:var(--vert); }
+  .det { color:var(--doucement); font-size:12.5px; margin:6px 0 10px; min-height:18px; }
+  .boutons { display:flex; flex-wrap:wrap; gap:6px; }
+  button { background:#262d35; color:var(--texte); border:1px solid var(--bord); border-radius:7px;
+           padding:5px 10px; font-size:13px; cursor:pointer; }
+  button:hover:not(:disabled) { border-color:var(--vert); }
+  button:disabled { opacity:.45; cursor:default; }
+  select { background:#262d35; color:var(--texte); border:1px solid var(--bord); border-radius:7px;
+           padding:5px; font-size:13px; flex:1; min-width:0; }
+  .ligne { display:flex; gap:8px; align-items:center; margin-top:4px; }
+  .barre { height:8px; background:#0e1114; border-radius:4px; overflow:hidden; margin-top:8px; }
+  .barre > div { height:100%; background:var(--vert); transition:width .4s, background .4s; }
+  .gros { font-size:26px; font-weight:700; }
+  .gros small { font-size:13px; color:var(--doucement); font-weight:400; }
+  svg.courbe { width:100%; height:56px; margin-top:8px; }
+  .chat { display:flex; flex-direction:column; gap:14px; max-height:55vh; overflow-y:auto; min-height:120px; }
+  .bulle { max-width:80%; padding:8px 12px; border-radius:12px; font-size:14px; white-space:pre-wrap; }
+  .bulle.moi { align-self:flex-end; background:#2c343d; border-bottom-right-radius:4px; }
+  .bulle.lui { align-self:flex-start; background:#1a2b25; border:1px solid #2c4a3e; border-bottom-left-radius:4px; }
+  .bulle.err { align-self:center; background:none; color:var(--rouge); font-size:12.5px; }
+  #vue-discussion { display:flex; flex-direction:column; height:calc(100vh - 44px); }
+  #vue-discussion[hidden] { display:none; }
+  .chat-haut { display:flex; gap:12px; align-items:baseline; margin-bottom:8px; }
+  .chat-haut b { font-size:16px; }
+  #vue-discussion .chat { flex:1; max-height:none; min-height:0; padding:6px 2px; }
+  #vue-discussion .bulle { max-width:75%; font-size:14.5px; line-height:1.5; padding:0 4px; }
+  #vue-discussion .bulle.moi { background:#262d35; border-radius:14px; padding:10px 14px; }
+  .compositeur { background:var(--carte); border:1px solid var(--bord); border-radius:14px;
+                 padding:10px 12px; margin-top:10px; }
+  .compositeur input { width:100%; background:none; border:none; color:var(--texte);
+                       font-size:14.5px; outline:none; }
+  .compositeur .ligne { margin-top:8px; }
+  .niv { height:6px; background:#22302b; border-radius:3px; overflow:hidden; margin-top:8px; display:none; }
+  .niv i { display:block; height:100%; width:0; background:linear-gradient(90deg, var(--vert), #7de2a8); transition:width .06s linear; }
+  .icône { width:36px; height:30px; padding:0; display:grid; place-items:center; }
+  .icône svg { display:block; }
+  .icône.on { color:var(--vert); border-color:var(--vert); background:#1a2b25; }
+  .icône.off { color:var(--doucement); }
+  .icône .barre-slash { stroke:var(--rouge); display:none; }
+  .icône.off .barre-slash { display:block; }
+  .icône.off .ondes { display:none; }
+  #vue-discussion .bulle.lui { background:none; border:none; padding:2px 4px; }
+  #toasts { position:fixed; bottom:18px; right:18px; display:flex; flex-direction:column; gap:8px; z-index:9; }
+  .toast { background:#262d35; border:1px solid var(--bord); border-left:3px solid var(--vert);
+           border-radius:8px; padding:8px 14px; font-size:13.5px; max-width:60vw; animation:apparait .2s ease-out; }
+  .toast.erreur { border-left-color:var(--rouge); }
+  @keyframes apparait { from { opacity:0; transform:translateY(6px); } }
+</style>
+</head>
+<body>
+<aside>
+  <div class="marque">
+    <span class="logo">Q4</span>
+    <span class="titre">Quat'Pi<small>quatre IA, une boîte</small></span>
+  </div>
+  <button id="bouton" onclick="plier()" title="Replier / déplier la barre">
+    <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">
+      <rect x="1.6" y="2.6" width="12.8" height="10.8" rx="2.6" fill="none" stroke="currentColor" stroke-width="1.4"/>
+      <line x1="6.2" y1="2.6" x2="6.2" y2="13.4" stroke="currentColor" stroke-width="1.4"/>
+    </svg>
+  </button>
+  <nav>
+    <button data-vue="services" class="actif" onclick="vue('services')">▤ <span>Services</span></button>
+    <button data-vue="discussion" onclick="vue('discussion')">💬 <span>Discussion</span></button>
+    <button data-vue="traduction" onclick="vue('traduction')">🌍 <span>Traduction</span></button>
+    <button data-vue="moniteur" onclick="vue('moniteur')">◉ <span>Moniteur</span></button>
+  </nav>
+  <div class="options">
+    <button onclick="tout('on')">Tout charger</button>
+    <button onclick="tout('off')">Tout décharger</button>
+  </div>
+  <div class="pied" id="pilule">…</div>
+</aside>
+
+<main>
+<section id="vue-services">
+  <h2 class="section">Services</h2>
+  <div class="grille" id="services"></div>
+  <h2 class="section" style="margin-top:20px">Moteurs</h2>
+  <div class="grille">
+    <div class="carte">
+      <h3>Voix</h3>
+      <div class="det">Synthèse actuelle : <b id="voix">…</b></div>
+      <div class="ligne">
+        <select id="choixvoix">
+          <option value="jessica">Piper — Jessica (fr)</option>
+          <option value="pierre">Piper — Pierre (fr)</option>
+          <option value="siwis">Piper — Siwis (fr)</option>
+          <option value="tom">Piper — Tom (fr)</option>
+          <option value="en-us">Piper — Lessac (en)</option>
+          <option value="es-es">Piper — Carlfm (es)</option>
+          <option value="de-de">Piper — Thorsten (de)</option>
+          <option value="it-it">Piper — Riccardo (it)</option>
+          <option value="nl-be">Piper — Flemishguy (nl)</option>
+          <option value="pl-pl">Piper — Darkman (pl)</option>
+          <option value="vi-vn">Piper — Vais1000 (vi)</option>
+          <option value="zh-cn">Piper — Chaowen (zh)</option>
+          <option value="ja-jp">Piper — Hi-Fi Captain (ja)</option>
+          <option value="ko-kr">Piper — Kss (ko)</option>
+          <option value="ar-jo">Piper — Clartts (ar)</option>
+          <option value="kokoro">Kokoro</option>
+          <option value="audio8">Audio8 0.6B (lent, clonage)</option>
+        </select>
+        <button onclick="choisir('voix','choixvoix')">Choisir</button>
+      </div>
+    </div>
+    <div class="carte">
+      <h3>Discussion</h3>
+      <div class="det">Modèle actuel : <b id="modele">…</b></div>
+      <div class="ligne">
+        <select id="choixmodele">
+          <option value="lfm">LFM3 1.7B</option>
+          <option value="qwen">Qwen3.5 2B</option>
+          <option value="ministral">Ministral 3 3B</option>
+          <option value="gemma">Gemma 4 E2B</option>
+        </select>
+        <button onclick="choisir('chat','choixmodele')">Choisir</button>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section id="vue-discussion" hidden>
+  <div class="chat-haut"><b>Discussion</b><span class="det" id="chatdet" style="margin:0"></span></div>
+  <div class="chat" id="chat"></div>
+  <div class="compositeur">
+    <input id="saisie" type="text" placeholder="Écrire à Quat'Pi…" onkeydown="if(event.key==='Enter')envoyer()">
+    <div class="ligne">
+      <button id="voixbtn" class="icône off" onclick="voixBascule()" title="Voix : éteinte">
+        <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">
+          <path d="M2.5 6v4h3l3.5 3V3l-3.5 3z" fill="none" stroke="currentColor" stroke-width="1.4"/>
+          <path class="ondes" d="M11 5.5a3.5 3.5 0 0 1 0 5M12.8 3.8a6 6 0 0 1 0 8.4" fill="none" stroke="currentColor" stroke-width="1.4"/>
+          <line class="barre-slash" x1="2.5" y1="13.5" x2="13.5" y2="2.5" stroke-width="1.4"/>
+        </svg>
+      </button>
+      <label class="switch" title="Réponse affichée et lue au fur et à mesure ; décoché = échange standard en une fois">
+        <input type="checkbox" id="flux" checked> flux
+      </label>
+      <span style="flex:1"></span>
+      <button id="mic" class="icône" onpointerdown="microPress('saisie')" onpointerup="microRelache()"
+        title="Micro : clic court = verrou ouvert, appui tenu = écoute et s'arrête en relâchant">
+        <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">
+          <rect x="5.5" y="1.5" width="5" height="8" rx="2.5" fill="none" stroke="currentColor" stroke-width="1.4"/>
+          <path d="M3.5 7.5a4.5 4.5 0 0 0 9 0M8 12v2.5" fill="none" stroke="currentColor" stroke-width="1.4"/>
+          <line class="barre-slash" x1="2.5" y1="13.5" x2="13.5" y2="2.5" stroke-width="1.4"/>
+        </svg>
+      </button>
+      <button onclick="envoyer()">Envoyer</button>
+    </div>
+    <div id="niv" class="niv"><i></i></div>
+  </div>
+</section>
+
+<section id="vue-traduction" hidden>
+  <div class="chat-haut"><b>Traduction</b><span class="det" id="tradet" style="margin:0">PLaMo, même contrat que Handy · la voix ne part qu'à l'appui sur « Traduire »</span></div>
+  <div class="carte" style="max-width:760px">
+    <textarea id="tradsaisie" rows="6" placeholder="Texte à traduire…"
+      style="width:100%;background:none;border:1px solid var(--bord);border-radius:8px;color:var(--texte);font:inherit;padding:8px;outline:none;resize:vertical"
+      oninput="tradSurSaisie()"></textarea>
+    <div class="ligne" style="margin-top:8px">
+      <select id="tradlangue" title="Langue cible">
+        <option value="en">Anglais</option>
+        <option value="es">Espagnol</option>
+        <option value="de">Allemand</option>
+        <option value="it">Italien</option>
+        <option value="nl">Néerlandais</option>
+        <option value="pl">Polonais</option>
+        <option value="vi">Vietnamien</option>
+        <option value="zh">Chinois</option>
+        <option value="ja">Japonais</option>
+        <option value="ko">Coréen</option>
+        <option value="ar">Arabe</option>
+      </select>
+      <label class="switch" title="Traduit phrase par phrase pendant que tu écris ; décoché = tout d'un coup">
+        <input type="checkbox" id="tradvolée" checked> à la volée
+      </label>
+      <button id="tradvoixbtn" class="icône off" onclick="tradVoixBascule()" title="Voix : éteinte">
+        <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">
+          <path d="M2.5 6v4h3l3.5 3V3l-3.5 3z" fill="none" stroke="currentColor" stroke-width="1.4"/>
+          <path class="ondes" d="M11 5.5a3.5 3.5 0 0 1 0 5M12.8 3.8a6 6 0 0 1 0 8.4" fill="none" stroke="currentColor" stroke-width="1.4"/>
+          <line class="barre-slash" x1="2.5" y1="13.5" x2="13.5" y2="2.5" stroke-width="1.4"/>
+        </svg>
+      </button>
+      <button id="mictrad" class="icône" onpointerdown="microPress('tradsaisie')" onpointerup="microRelache()"
+        title="Micro : clic court = verrou ouvert, appui tenu = écoute et s'arrête en relâchant">
+        <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">
+          <rect x="5.5" y="1.5" width="5" height="8" rx="2.5" fill="none" stroke="currentColor" stroke-width="1.4"/>
+          <path d="M3.5 7.5a4.5 4.5 0 0 0 9 0M8 12v2.5" fill="none" stroke="currentColor" stroke-width="1.4"/>
+          <line class="barre-slash" x1="2.5" y1="13.5" x2="13.5" y2="2.5" stroke-width="1.4"/>
+        </svg>
+      </button>
+      <button onclick="tradEnvoyer()" title="Traduire et parler">
+        <svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true" style="vertical-align:-2px">
+          <path d="M2.5 6v4h3l3.5 3V3l-3.5 3z" fill="none" stroke="currentColor" stroke-width="1.4"/>
+          <path d="M11 5.5a3.5 3.5 0 0 1 0 5M12.8 3.8a6 6 0 0 1 0 8.4" fill="none" stroke="currentColor" stroke-width="1.4"/>
+        </svg>
+        Traduire et parler
+      </button>
+    </div>
+    <div class="chat" id="tradsortie" style="margin-top:10px;max-height:30vh"></div>
+  </div>
+</section>
+
+<section id="vue-moniteur" hidden>
+  <h2 class="section">Moniteur</h2>
+  <div class="grille">
+    <div class="carte">
+      <h3>Mémoire</h3>
+      <div class="gros" id="memgros">…</div>
+      <div class="det" id="memdet">…</div>
+      <svg class="courbe" id="courbe" viewBox="0 0 300 56" preserveAspectRatio="none"></svg>
+      <div class="det" id="swapdet" style="margin-top:6px"></div>
+    </div>
+    <div class="carte">
+      <h3>Services en mémoire</h3>
+      <div id="rssdet" class="det" style="min-height:0"></div>
+    </div>
+    <div class="carte">
+      <h3>Système</h3>
+      <div class="det" id="sysdet" style="min-height:0"></div>
+    </div>
+  </div>
+</section>
+</main>
+
+<div id="toasts"></div>
+
+<script>
+const NOMS = {voix:"Voix", plamo:"Traduction", chat:"Discussion", transcription:"Transcription"};
+const MODELES = {"LFM3":"lfm","Qwen3.5":"qwen","Ministral":"ministral","gemma":"gemma"};
+const historique = [];
+
+function plier() { document.body.classList.toggle("plie"); }
+
+function vue(nom) {
+  document.querySelectorAll("nav button").forEach(b => b.classList.toggle("actif", b.dataset.vue === nom));
+  document.getElementById("vue-services").hidden = nom !== "services";
+  document.getElementById("vue-discussion").hidden = nom !== "discussion";
+  document.getElementById("vue-traduction").hidden = nom !== "traduction";
+  document.getElementById("vue-moniteur").hidden = nom !== "moniteur";
+}
+
+function toast(texte, erreur) {
+  const t = document.createElement("div");
+  t.className = "toast" + (erreur ? " erreur" : "");
+  t.textContent = texte;
+  document.getElementById("toasts").append(t);
+  setTimeout(() => t.remove(), 6000);
+}
+
+function courbe(points) {
+  if (points.length < 2) return "";
+  const max = Math.max(100, ...points);
+  return points.map((p, i) =>
+    `${(i * 300 / (points.length - 1)).toFixed(1)},${(56 - 52 * p / max).toFixed(1)}`).join(" ");
+}
+
+async function rafraichir() {
+  let e;
+  try {
+    e = await (await fetch("/api/etat")).json();
+  } catch (err) {
+    document.getElementById("pilule").textContent = "serveur injoignable";
+    return;
+  }
+  const util = e.memoire.total - e.memoire.dispo;
+  const pct = Math.round(100 * util / e.memoire.total);
+  historique.push(pct);
+  if (historique.length > 120) historique.shift();
+  document.getElementById("pilule").textContent =
+    `${e.memoire.dispo} Mo libres · ${new Date().toLocaleTimeString("fr-FR")}`;
+  document.getElementById("voix").textContent = e.voix;
+  document.getElementById("choixvoix").value = e.voix;
+  const cle = Object.keys(MODELES).find(k => e.modele.startsWith(k)) || "qwen";
+  document.getElementById("modele").textContent = e.modele;
+  document.getElementById("choixmodele").value = MODELES[cle];
+
+  document.getElementById("chatdet").textContent =
+    `modèle : ${e.modele} · voix : ${e.voix} · mémoire : ${e.memoire.dispo} Mo libres`;
+  document.getElementById("services").innerHTML = Object.entries(e.services).map(([nom, s]) => `
+    <div class="carte">
+      <h3><span class="point ${s.actif ? "ok" : ""}"></span>${NOMS[nom]}</h3>
+      <div class="det">${s.actif ? "en marche" : s.auto ? "éteint" : "désactivé"}${s.rss ? ` · ${s.rss} Mo` : ""} · démarrage : ${s.auto ? "oui" : "non"}</div>
+      <div class="boutons">
+        <button ${s.actif ? "disabled" : ""} onclick="agir('${nom}','on')">Allumer</button>
+        <button ${s.actif ? "" : "disabled"} onclick="agir('${nom}','off')">Éteindre</button>
+        <button onclick="agir('${nom}','redemarrer')">Redémarrer</button>
+        <button ${s.auto ? "disabled" : ""} onclick="agir('${nom}','activer')">Activer</button>
+        <button ${s.auto ? "" : "disabled"} onclick="agir('${nom}','desactiver')">Désactiver</button>
+      </div>
+    </div>`).join("");
+  document.getElementById("memgros").innerHTML = `${pct} <small>% de ${e.memoire.total} Mo</small>`;
+  document.getElementById("memdet").textContent = `${util} Mo utilisées · ${e.memoire.dispo} Mo libres`;
+  document.getElementById("courbe").innerHTML =
+    `<polyline points="${courbe(historique)}" fill="none" stroke="var(--vert)" stroke-width="2"/>`;
+  document.getElementById("swapdet").textContent =
+    `swap : ${e.memoire.swap_util} / ${e.memoire.swap_total} Mo`;
+  document.getElementById("rssdet").innerHTML = Object.entries(e.services)
+    .filter(([, s]) => s.rss)
+    .map(([nom, s]) => `${NOMS[nom]} : ${s.rss} Mo`).join("<br>") || "aucun service en marche";
+  const s = e.systeme;
+  document.getElementById("sysdet").innerHTML =
+    `température : ${s.temp === null ? "?" : s.temp + " °C"}<br>charge : ${s.charge.map(c => c.toFixed(2)).join(" / ")}<br>` +
+    `allumé depuis : ${Math.floor(s.uptime / 3600)} h ${Math.floor(s.uptime % 3600 / 60)} min`;
+}
+
+async function agir(service, action) {
+  if (action === "desactiver" && !confirm(`${NOMS[service]} restera éteint même après redémarrage. Continuer ?`)) return;
+  document.querySelectorAll("main button, .options button").forEach(b => b.disabled = true);
+  try {
+    const r = await (await fetch("/api/action", {method:"POST",
+      headers:{"Content-Type":"application/json"}, body:JSON.stringify({service, action})})).json();
+    toast(r.sortie || (r.ok ? `${NOMS[service]} : fait` : "échec"), !r.ok);
+  } catch (err) {
+    toast("serveur injoignable : " + err, true);
+  } finally {
+    document.querySelectorAll("main button, .options button").forEach(b => b.disabled = false);
+    rafraichir();
+  }
+}
+
+async function choisir(service, select) {
+  document.querySelectorAll("main button, .options button").forEach(b => b.disabled = true);
+  try {
+    const r = await (await fetch("/api/action", {method:"POST",
+      headers:{"Content-Type":"application/json"},
+      body:JSON.stringify({service, choisir:document.getElementById(select).value})})).json();
+    toast(r.sortie || (r.ok ? "choix appliqué" : "échec"), !r.ok);
+  } catch (err) {
+    toast("serveur injoignable : " + err, true);
+  } finally {
+    document.querySelectorAll("main button, .options button").forEach(b => b.disabled = false);
+    rafraichir();
+  }
+}
+
+async function tout(action) {
+  const r = await (await fetch("/api/action", {method:"POST",
+    headers:{"Content-Type":"application/json"}, body:JSON.stringify({service:"tout", action})})).json();
+  toast(r.sortie || (r.ok ? "fait" : "échec"), !r.ok);
+  rafraichir();
+}
+
+
+
+const historiqueChat = [];
+let microEnmarche = false, fluxMicro = null, contexteMicro = null, noeudMicro = null, blocsMicro = [], workletPret = false;
+let voixActive = false;
+
+function bulle(texte, classe) {
+  const d = document.createElement("div");
+  d.className = "bulle " + classe;
+  d.textContent = texte;
+  document.getElementById("chat").append(d);
+  d.scrollIntoView({ block: "end" });
+  return d;
+}
+
+function wavDe(blocs, taux) {
+  const total = blocs.reduce((n, b) => n + b.length, 0);
+  const donnees = new Int16Array(total);
+  let i = 0;
+  for (const b of blocs) for (const v of b) donnees[i++] = Math.max(-1, Math.min(1, v)) * 32767;
+  const tete = new DataView(new ArrayBuffer(44));
+  const ecrire = (o, s) => { for (let k = 0; k < s.length; k++) tete.setUint8(o + k, s.charCodeAt(k)); };
+  ecrire(0, "RIFF"); tete.setUint32(4, 36 + donnees.length * 2, true); ecrire(8, "WAVE");
+  ecrire(12, "fmt "); tete.setUint32(16, 16, true); tete.setUint16(20, 1, true); tete.setUint16(22, 1, true);
+  tete.setUint32(24, taux, true); tete.setUint32(28, taux * 2, true); tete.setUint16(32, 2, true); tete.setUint16(34, 16, true);
+  ecrire(36, "data"); tete.setUint32(40, donnees.length * 2, true);
+  return new Blob([tete.buffer, donnees], { type: "audio/wav" });
+}
+
+async function microDebut() {
+  if (microEnmarche) return;
+  try {
+    const ancien = navigator.getUserMedia || navigator.webkitGetUserMedia;
+    fluxMicro = navigator.mediaDevices
+      ? await navigator.mediaDevices.getUserMedia({ audio: true })
+      : ancien
+        ? await new Promise((ok, ko) => ancien.call(navigator, { audio: true }, ok, ko))
+        : (() => { throw new Error("contexte non sécurisé : ouvre la page en localhost (tunnel ssh) ou ajoute cette origine aux flags « insecure origins » du navigateur"); })();
+  } catch (err) {
+    return toast("micro refusé : " + err.message, true);
+  }
+  contexteMicro = new AudioContext();
+  if (contexteMicro.state !== "running") await contexteMicro.resume();
+  blocsMicro = [];
+  let travail = false;
+  try {
+    if (!workletPret) {
+      const code = 'class Capture extends AudioWorkletProcessor{process(entrees){for(const c of entrees)if(c&&c.length)this.port.postMessage(new Float32Array(c));return true;}}registerProcessor("capture",Capture);';
+      await contexteMicro.audioWorklet.addModule(URL.createObjectURL(new Blob([code], { type: "text/javascript" })));
+      workletPret = true;
+    }
+    noeudMicro = new AudioWorkletNode(contexteMicro, "capture");
+    noeudMicro.port.onmessage = e => {
+      const b = e.data;
+      blocsMicro.push(b);
+      let m = 0;
+      for (let i = 0; i < b.length; i += 64) { const a = Math.abs(b[i]); if (a > m) m = a; }
+      nivMaj(m);
+    };
+    contexteMicro.createMediaStreamSource(fluxMicro).connect(noeudMicro);
+    const muet = contexteMicro.createGain();
+    muet.gain.value = 0;
+    noeudMicro.connect(muet);
+    muet.connect(contexteMicro.destination);
+    travail = true;
+  } catch (err) {
+    // repli : ScriptProcessor si l'AudioWorklet échoue
+    noeudMicro = contexteMicro.createScriptProcessor(4096, 1, 1);
+    noeudMicro.onaudioprocess = e => {
+      const b = new Float32Array(e.inputBuffer.getChannelData(0));
+      blocsMicro.push(b);
+      let m = 0;
+      for (let i = 0; i < b.length; i += 64) { const a = Math.abs(b[i]); if (a > m) m = a; }
+      nivMaj(m);
+    };
+    contexteMicro.createMediaStreamSource(fluxMicro).connect(noeudMicro);
+    noeudMicro.connect(contexteMicro.destination);
+    travail = true;
+  }
+  microEnmarche = true;
+  boutonsMicro().forEach(b => b.classList.add("on"));
+  boutonsMicro().forEach(b => b.title = "Micro : écoute… (clic court pour verrouiller, appui tenu pour relâcher)");
+  document.getElementById("niv").style.display = "block";
+}
+
+// Micro : clic court = verrou (écoute continue jusqu'au prochain clic) ; appui tenu = écoute
+// et s'arrête au relâchement. La transcription tombe dans la vue qui a pressé le bouton.
+let microCible = "saisie", microPress = 0, microVerrou = false;
+function microPress(cible) {
+  microCible = cible;
+  microPress = performance.now();
+  if (!microEnmarche) microDebut();
+}
+function microRelache() {
+  const tenu = performance.now() - microPress;
+  if (tenu < 300) { microVerrou = !microVerrou; if (!microVerrou) microFin(); }
+  else microFin();
+}
+function boutonsMicro() { return document.querySelectorAll("#mic, #mictrad"); }
+
+let nivDernier = 0;
+function nivMaj(m) {
+  nivDernier = Math.max(nivDernier * 0.85, m);
+  document.querySelector("#niv i").style.width = Math.min(100, nivDernier * 500) + "%";
+}
+
+function boutonMicro() { return document.getElementById("mic"); }  // conservé : utilisé par les tests manuels
+
+async function envoyerWav(wav, tentative = 0) {
+  const MAX_RETRIES = 1;
+  try {
+    const reponse = await fetch("/api/entendre", { method: "POST", body: wav, headers: { "Content-Type": "audio/wav" } });
+    const brut = await reponse.text();
+    let donnees;
+    try { donnees = JSON.parse(brut); }
+    catch (e) { throw new Error("réponse non JSON (HTTP " + reponse.status + ") : " + brut.slice(0, 300)); }
+    if (!reponse.ok) {
+      const message = donnees.error || donnees.detail || "erreur HTTP " + reponse.status;
+      if (reponse.status >= 500 && tentative < MAX_RETRIES) {
+        await new Promise(ok => setTimeout(ok, 500));
+        return envoyerWav(wav, tentative + 1);
+      }
+      throw new Error(message);
+    }
+    const texte = donnees.texte || donnees.text || "";
+    if (typeof texte !== "string" || !texte.trim()) throw new Error("STT sans texte : " + JSON.stringify(donnees).slice(0, 200));
+    return texte.trim();
+  } catch (erreur) {
+    if (tentative < MAX_RETRIES && !erreur.message.startsWith("STT sans texte")) {
+      await new Promise(ok => setTimeout(ok, 500));
+      return envoyerWav(wav, tentative + 1);
+    }
+    throw erreur;
+  }
+}
+
+async function microFin() {
+  if (!microEnmarche) {
+    for (let i = 0; i < 20 && !microEnmarche; i++) await new Promise(r => setTimeout(r, 100));
+    if (!microEnmarche) return;
+  }
+  microEnmarche = false;
+  const piste0 = fluxMicro.getAudioTracks()[0];
+  const diagnostic = `blocs ${blocsMicro.length}, contexte ${contexteMicro.state}, piste ${piste0 ? piste0.label + " " + piste0.readyState + (piste0.muted ? " muette" : "") : "aucune"}`;
+  fluxMicro.getTracks().forEach(t => t.stop());
+  noeudMicro.disconnect();
+  boutonsMicro().forEach(b => { b.classList.remove("on"); b.title = "Micro : clic court = verrou, appui tenu = parle et s'arrête en relâchant"; });
+  document.getElementById("niv").style.display = "none";
+  nivDernier = 0;
+  let max = 0;
+  for (const b of blocsMicro) for (const v of b) { const a = Math.abs(v); if (a > max) max = a; }
+  if (max > 0 && max < 0.5) {
+    const g = Math.min(10, 0.7 / max);
+    for (const b of blocsMicro) for (let i = 0; i < b.length; i++) b[i] *= g;
+  }
+  const wav = wavDe(blocsMicro, contexteMicro.sampleRate);
+  blocsMicro = [];
+  if (max < 0.002) {
+    return toast("signal trop faible (" + max.toFixed(3) + ") — " + diagnostic, true);
+  }
+  try {
+    const texte = await envoyerWav(wav);
+    const cible = document.getElementById(microCible);
+    cible.value = (cible.value ? cible.value + " " : "") + texte;
+    cible.focus();
+    if (microCible === "tradsaisie") tradSurSaisie();  // pré-traduit la phrase transcrite
+  } catch (erreur) {
+    fetch("/api/garder", { method: "POST", body: wav }).catch(() => {});
+    toast("erreur transcription : " + erreur.message, true);
+  }
+}
+
+async function voixBascule() {
+  voixActive = !voixActive;
+  const b = document.getElementById("voixbtn");
+  b.classList.toggle("on", voixActive);
+  b.classList.toggle("off", !voixActive);
+  b.title = "Voix : " + (voixActive ? "allumée" : "éteinte");
+}
+
+async function dire(texte) {
+  try {
+    const r = await fetch("/api/parler", { method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ input: texte, response_format: "wav" }) });
+    if (!r.ok) throw new Error(await r.text());
+    new Audio(URL.createObjectURL(await r.blob())).play();
+  } catch (err) {
+    toast("voix injoignable : " + err, true);
+  }
+}
+
+// Voix en flux : file de chunks Ogg, lus un par un ; chaque chunk préfixé par sa taille (4 octets).
+const fileVoix = [];
+let voixEnCours = false, t0Chat = 0, tPremierSon = 0;
+function joindre(a, b) { const c = new Uint8Array(a.length + b.length); c.set(a); c.set(b, a.length); return c; }
+async function joueFile() {
+  if (voixEnCours) return;
+  voixEnCours = true;
+  try {
+    while (fileVoix.length) {
+      const a = new Audio(URL.createObjectURL(fileVoix.shift()));
+      if (!tPremierSon) {
+        tPremierSon = performance.now();
+        console.info("premier son :", Math.round(tPremierSon - t0Chat), "ms après le premier mot");
+      }
+      // play() se résout au DÉMARRAGE de la lecture, pas à sa fin : sans attendre
+      // « ended », tous les chunks partaient en même temps (voix empilées).
+      await new Promise(fin => { a.onended = fin; a.onerror = fin; a.play().catch(fin); });
+      URL.revokeObjectURL(a.src);
+    }
+  } finally {
+    voixEnCours = false;
+    if (fileVoix.length) joueFile();  // chunk arrivé entre le dernier test et la remise à false
+  }
+}
+async function parlerStream(texte, langue) {
+  try {
+    const r = await fetch("http://" + location.hostname + ":8880/v1/speak/stream",
+      { method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ text: texte, lang: langue || "" }) });
+    const rd = r.body.getReader();
+    let tampon = new Uint8Array(0);
+    for (;;) {
+      const { done, value } = await rd.read();
+      if (done) break;
+      tampon = joindre(tampon, value);
+      while (tampon.length >= 4) {
+        const n = ((tampon[0] << 24) | (tampon[1] << 16) | (tampon[2] << 8) | tampon[3]) >>> 0;
+        if (tampon.length < 4 + n) break;
+        fileVoix.push(new Blob([tampon.slice(4, 4 + n)], { type: "audio/ogg" }));
+        tampon = tampon.slice(4 + n);
+        joueFile();
+      }
+    }
+  } catch (e) { console.warn("flux voix :", e); }
+}
+
+async function envoyer(depuisMicro = false) {
+  const saisie = document.getElementById("saisie");
+  const texte = saisie.value.trim();
+  if (!texte) return;
+  if (!depuisMicro) bulle(texte, "moi");
+  saisie.value = "";
+  historiqueChat.push({ role: "user", content: texte });
+  const attente = bulle("…", "lui");
+  if (!document.getElementById("flux").checked) {
+    // échange standard, sans streaming : une seule réponse, puis la voix entière
+    try {
+      const r = await (await fetch("/api/chat", { method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ messages: historiqueChat, max_tokens: 400 }) })).json();
+      attente.textContent = r.reponse;
+      historiqueChat.push({ role: "assistant", content: r.reponse });
+      if (voixActive) dire(r.reponse);
+    } catch (err) {
+      attente.className = "bulle err";
+      attente.textContent = "discussion injoignable ou éteinte : " + err;
+    }
+    return;
+  }
+  let brut = "", tamponLignes = "";
+  t0Chat = 0; tPremierSon = 0;
+  try {
+    const r = await fetch("/api/chat/stream", { method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ messages: historiqueChat, max_tokens: 400, stream: true }) });
+    const rd = r.body.getReader();
+    const dec = new TextDecoder();
+    for (;;) {
+      const { done, value } = await rd.read();
+      if (done) break;
+      tamponLignes += dec.decode(value, { stream: true });
+      let fin;
+      while ((fin = tamponLignes.indexOf("\n")) >= 0) {
+        const ligne = tamponLignes.slice(0, fin).trim();
+        tamponLignes = tamponLignes.slice(fin + 1);
+        if (!ligne.startsWith("data:")) continue;
+        const charge = ligne.slice(5).trim();
+        if (charge === "[DONE]") continue;
+        let delta;
+        try { delta = JSON.parse(charge).choices[0].delta.content; } catch { continue; }
+        if (!delta) continue;
+        if (!t0Chat) t0Chat = performance.now();
+        brut += delta;
+        attente.textContent = brut;
+        // phrase complète = audio qui part tout de suite, pendant que le reste se génère
+        for (;;) {
+          const m = brut.match(/[^.!?…\n]*[.!?…\n]+/);
+          if (!m) break;
+          const phrase = m[0].trim();
+          brut = brut.slice(m[0].length);
+          if (voixActive && phrase) parlerStream(phrase);
+        }
+      }
+    }
+    attente.textContent = brut || "(réponse vide)";
+    historiqueChat.push({ role: "assistant", content: brut });
+    if (voixActive && brut.trim()) parlerStream(brut.trim());
+  } catch (err) {
+    attente.className = "bulle err";
+    attente.textContent = "discussion injoignable ou éteinte : " + err;
+  }
+}
+
+// --- Vue Traduction : PLaMo (même appel que le pipeline de Handy), pré-traduction
+// pendant la frappe, voix déclenchée seulement à l'appui sur « Traduire et parler ».
+let tradVoix = false;
+const cacheTrad = new Map();   // phrase + langue -> promesse de traduction (pré-travail)
+let tradTimer = 0;
+
+function tradVoixBascule() {
+  tradVoix = !tradVoix;
+  const b = document.getElementById("tradvoixbtn");
+  b.classList.toggle("on", tradVoix);
+  b.classList.toggle("off", !tradVoix);
+  b.title = "Voix : " + (tradVoix ? "allumée" : "éteinte");
+}
+
+async function traduireTexte(texte) {
+  const langue = document.getElementById("tradlangue").value;
+  const r = await (await fetch("/api/traduire", { method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ text: texte, langue }) })).json();
+  if (r.error) throw new Error(r.error);
+  return r.result;
+}
+
+function traduirePhrase(p) {  // mémoïsé : la pré-traduction pendant la frappe sert au renvoi
+  const cle = p + "\u0000" + document.getElementById("tradlangue").value;
+  if (!cacheTrad.has(cle)) {
+    // en cas d'échec, la promesse est retirée du cache : la prochaine tentative refetch
+    const prom = traduireTexte(p).catch(e => { cacheTrad.delete(cle); throw e; });
+    cacheTrad.set(cle, prom);
+  }
+  return cacheTrad.get(cle);
+}
+
+const phrasesDe = t => t.match(/[^.!?…\n]*[.!?…\n]+/g) || [];
+
+function tradSurSaisie() {  // pré-traduit les phrases complètes pendant que tu écris
+  clearTimeout(tradTimer);
+  tradTimer = setTimeout(async () => {
+    for (const p of phrasesDe(document.getElementById("tradsaisie").value))
+      await traduirePhrase(p).catch(() => {});
+  }, 500);
+}
+
+let tradEnCours = false;
+async function tradEnvoyer() {
+  if (tradEnCours) return;  // pas de double-clic : deux boucles parleraient en parallèle
+  tradEnCours = true;
+  const texte = document.getElementById("tradsaisie").value.trim();
+  if (!texte) { tradEnCours = false; return; }
+  const sortie = document.getElementById("tradsortie");
+  sortie.innerHTML = "";
+  const d = document.createElement("div");
+  d.className = "bulle lui";
+  sortie.append(d);
+  t0Chat = performance.now(); tPremierSon = 0;
+  try {
+    let traduit = "";
+    if (document.getElementById("tradvolée").checked) {
+      const phrases = phrasesDe(texte);
+      const reste = texte.slice(phrases.reduce((n, p) => n + p.length, 0));
+      for (const p of phrases) {           // déjà traduites pour la plupart : quasi immédiat
+        let t;
+        try { t = await traduirePhrase(p); }
+        catch (e) { d.textContent = traduit + "… (traduction interrompue : " + e.message + ")"; break; }
+        traduit += t + " ";
+        d.textContent = traduit;
+        if (tradVoix) parlerStream(t, langue);     // la voix part phrase par phrase, dans la langue cible
+      }
+      if (reste.trim()) {
+        const t = await traduireTexte(reste);
+        traduit += t;
+        d.textContent = traduit;
+        if (tradVoix) parlerStream(t, langue);
+      }
+    } else {
+      const t = await traduireTexte(texte);
+      d.textContent = t;
+      if (tradVoix) parlerStream(t, langue);
+    }
+  } catch (err) {
+    d.className = "bulle err";
+    d.textContent = "traduction injoignable (PLaMo éteint ?) : " + err;
+  } finally {
+    tradEnCours = false;
+  }
+}
+
+rafraichir();
+setInterval(rafraichir, 5000);
+</script>
+</body>
+</html>

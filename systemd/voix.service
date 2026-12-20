@@ -1,0 +1,12 @@
+[Unit]
+Description=Voix (Piper ou Kokoro) gardee en memoire, 0.0.0.0:8880 (LAN)
+
+[Service]
+Environment=VOIX=jessica
+EnvironmentFile=-%h/voix/voix.env
+ExecStart=%h/voix/demarrer.sh
+Restart=on-failure
+RestartSec=10
+
+[Install]
+WantedBy=default.target

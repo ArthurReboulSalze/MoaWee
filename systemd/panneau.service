@@ -1,0 +1,9 @@
+[Unit]
+Description=Panneau web de l'Orange Pi (etat des services, memoire)
+
+[Service]
+ExecStart=/usr/bin/python3 /home/orangepi/panneau/serveur.py
+Restart=on-failure
+
+[Install]
+WantedBy=default.target

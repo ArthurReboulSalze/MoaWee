@@ -1,0 +1,13 @@
+# Modèles et environnements : trop lourds, à redéposer sur la machine
+models/
+*.gguf
+*.onnx
+venv/
+__pycache__/
+# Réglages propres à une machine, secrets éventuels
+*.env
+# Audio de test et enregistrements
+*.wav
+*.ogg
+essais/
+test-modeles-*.txt

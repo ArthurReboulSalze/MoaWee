@@ -1,0 +1,120 @@
+#!/usr/bin/env python3
+"""Service de transcription (Cohere Transcribe 2.0 Nano), modèle gardé en mémoire, ouvert au LAN.
+
+GET  /health                    -> {"status": "ok", "model": ...}
+GET  /v1/models                 -> {"data": [{"id": ...}]} (format llama.cpp, pour Handy)
+POST /v1/audio/transcriptions   -> {"text": ...}
+     multipart/form-data (champs "file", "language", "clean"), ou corps audio brut avec ?language=fr.
+     Formats : wav, ogg/opus, flac, mp3.
+     "clean" (1/true) : nettoyage natif du modele (fillers, repetitions, faux demarrs).
+"""
+import io
+import json
+import os
+import threading
+import time
+from email.parser import BytesParser
+from email.policy import HTTP
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
+
+import numpy as np
+import soundfile as sf
+import soxr
+import transcribe_cpp
+
+MODEL = Path(__file__).resolve().parent / "models" / os.environ.get(
+    "TRANSCRIBE_MODEL", "cohere-transcribe-2.0-nano-Q4_K_M.gguf")
+LANGUAGE = os.environ.get("TRANSCRIBE_LANGUAGE", "fr")
+PORT = int(os.environ.get("TRANSCRIBE_PORT", "8882"))
+THREADS = int(os.environ.get("TRANSCRIBE_THREADS", "4"))  # 4 : meilleur quand les trois services travaillent ensemble
+MAX_BODY = 30_000_000
+SESSION = None
+LOCK = threading.Lock()  # une seule transcription à la fois
+
+
+def decode(data):
+    audio, rate = sf.read(io.BytesIO(data), dtype="float32", always_2d=True)
+    audio = audio.mean(axis=1)
+    if rate != 16000:
+        audio = soxr.resample(audio, rate, 16000)
+    return np.ascontiguousarray(audio, dtype=np.float32)
+
+
+def transcribe(pcm, language, clean=False):
+    with LOCK:
+        return SESSION.run(pcm, language=language,
+                           transcript_style="clean" if clean else "default").text.strip()
+
+
+class Handler(BaseHTTPRequestHandler):
+    timeout = 60
+
+    def reply(self, code, body):
+        data = json.dumps(body, ensure_ascii=False).encode()
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def do_GET(self):
+        if self.path == "/health":
+            self.reply(200, {"status": "ok", "model": MODEL.name})
+        elif self.path == "/v1/models":
+            modeles = sorted(p.name for p in MODEL.parent.glob("*.gguf"))
+            self.reply(200, {"data": [{"id": nom, "object": "model", "owned_by": "transcription"}
+                                      for nom in modeles]})
+        else:
+            self.reply(404, {"error": "chemin inconnu"})
+
+    def do_POST(self):
+        url = urlsplit(self.path)
+        if url.path != "/v1/audio/transcriptions":
+            return self.reply(404, {"error": "chemin inconnu"})
+        if self.headers.get("Origin"):  # refuser les envois venant d'une page web
+            return self.reply(403, {"error": "origine refusee"})
+        try:
+            length = int(self.headers.get("Content-Length", "0"))
+            if not 0 < length <= MAX_BODY:
+                return self.reply(413, {"error": "corps vide ou trop long"})
+            body = self.rfile.read(length)
+            requete = parse_qs(url.query)
+            language = requete.get("language", [LANGUAGE])[0]
+            clean = requete.get("clean", ["0"])[0].lower() in ("1", "true", "oui")
+            content_type = self.headers.get("Content-Type", "")
+            if content_type.startswith("multipart/form-data"):
+                message = BytesParser(policy=HTTP).parsebytes(
+                    b"Content-Type: " + content_type.encode() + b"\r\n\r\n" + body)
+                fields = {part.get_param("name", header="content-disposition"): part.get_payload(decode=True)
+                          for part in message.iter_parts()}
+                body = fields["file"]
+                if fields.get("language"):
+                    language = fields["language"].decode().strip()
+                if fields.get("clean"):
+                    clean = fields["clean"].decode().strip().lower() in ("1", "true", "oui")
+            pcm = decode(body)
+        except (ValueError, KeyError, RuntimeError) as error:
+            return self.reply(400, {"error": f"audio illisible : {error}"})
+        started = time.perf_counter()
+        try:
+            text = transcribe(pcm, language, clean)
+        except Exception as error:  # le service doit survivre à un audio inattendu
+            print(f"echec : {type(error).__name__}: {error}", flush=True)
+            return self.reply(500, {"error": "transcription impossible"})
+        print(f"{len(pcm) / 16000:.1f}s d'audio en {time.perf_counter() - started:.1f}s", flush=True)
+        self.reply(200, {"text": text})
+
+    def log_message(self, *args):  # ne pas journaliser les requêtes ni les textes
+        pass
+
+
+if __name__ == "__main__":
+    started = time.perf_counter()
+    model = transcribe_cpp.Model(str(MODEL), no_mmap=True)  # tout le modele en memoire
+    SESSION = model.session(n_threads=THREADS)
+    transcribe(np.zeros(16000 * 10, dtype=np.float32), LANGUAGE)  # échauffement sur 10 s : la 1re vraie demande sera aussi rapide
+    server = ThreadingHTTPServer(("0.0.0.0", PORT), Handler)  # ouvert au LAN pour Handy et le pipeline
+    print(f"pret en {time.perf_counter() - started:.1f}s : {MODEL.name}, 0.0.0.0:{PORT}", flush=True)
+    server.serve_forever()

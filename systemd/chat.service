@@ -1,0 +1,14 @@
+[Unit]
+Description=Discussion (petit LLM, llama.cpp), 127.0.0.1:8883
+# Peut tourner avec plamo.service (les deux tiennent dans la RAM, voir AGENTS_pi.md).
+
+[Service]
+EnvironmentFile=-%h/chat/chat.env
+ExecStart=%h/chat/demarrer.sh
+Restart=on-failure
+RestartSec=10
+# Si la memoire manque, c'est ce service que le noyau coupe en premier, pas Hermes.
+OOMScoreAdjust=500
+
+[Install]
+WantedBy=default.target
