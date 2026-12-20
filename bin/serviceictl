@@ -9,7 +9,7 @@
 #   choisir jessica|pierre|siwis|tom|kokoro|audio8   (voixctl) change de voix
 #   modele q4|q8                              (transcriptionctl) change de modèle
 #   choisir lfm|qwen|ministral|gemma          (chatctl) change de modèle de discussion
-# Traduction et discussion peuvent tourner ensemble (mémoire suffisante, voir AGENTS_pi.md).
+# Un seul modèle de texte à la fois : allumer la discussion éteint la traduction, et inversement.
 set -u
 export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
 

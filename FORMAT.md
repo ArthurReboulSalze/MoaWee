@@ -32,7 +32,20 @@ Il reste en service pour le panneau tant que celui-ci l'utilise.
 
 ## Les modèles
 
-Le client nomme un **rôle** ; la machine choisit le modèle qui le remplit.
+Le client nomme soit un **modèle** de la liste `GET /v1/models`, soit un
+**rôle**, et la machine choisit alors le modèle qui le remplit.
+
+| Modèle | Usage |
+|---|---|
+| `plamo-3-translate` | traduction seulement, avec une consigne à son format |
+| `lfm3-1.7b`, `qwen3.5-2b`, `ministral-3-3b`, `gemma-4-e2b` | suivent une consigne libre : reformuler, résumer, discuter, traduire aussi |
+
+**Un seul modèle de texte tient en mémoire.** Demander l'autre le charge à la
+place du premier : la première réponse après un changement prend le temps du
+chargement (quelques secondes à quelques dizaines selon la taille), les
+suivantes sont immédiates. Les demandes de texte passent une par une.
+
+Les rôles :
 
 | `model` | Rôle |
 |---|---|

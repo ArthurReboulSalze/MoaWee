@@ -35,11 +35,19 @@ Les modèles, les environnements Python, `llama.cpp` et les fichiers `.env` ne
 sont pas dans le dépôt. `voixctl`, `plamoctl`, `chatctl` et `transcriptionctl`
 sont des liens vers `serviceictl`.
 
+## Un seul modèle de texte à la fois
+
+La machine n'a pas la mémoire pour garder le traducteur et un modèle de
+discussion ensemble. La passerelle charge celui qu'on lui demande et décharge
+l'autre. Au démarrage, seul le traducteur est chargé ; `chat.service` n'a pas
+de démarrage automatique, et allumer l'un à la main éteint l'autre.
+
 ## Brancher un programme
 
 Dans un programme compatible avec l'API d'OpenAI : adresse
 `http://orangepizero3w.local:8884/v1`, n'importe quelle clé, et un modèle parmi
-`transcription`, `discussion`, `voix` ou `traduction:en`.
+`transcription`, `voix`, `plamo-3-translate`, `lfm3-1.7b`… ou un rôle comme
+`traduction:en`.
 
 ## Tester
 
@@ -49,11 +57,13 @@ Les tests utilisent de faux services : ni modèle ni machine nécessaires.
 
 ## Installer la passerelle sur la machine
 
-Pas encore fait. Copier `pipeline/passerelle.py`, `voix/server.py` (MP3) et
-`systemd/pipeline.service` à leur place, puis :
+Pas encore fait. Copier `pipeline/passerelle.py`, `voix/server.py` (MP3),
+`panneau/serveur.py`, `bin/serviceictl`, `systemd/pipeline.service` et
+`systemd/chat.service` à leur place, puis :
 
+    systemctl --user disable chat
     systemctl --user daemon-reload
-    systemctl --user restart voix pipeline
+    systemctl --user restart voix pipeline panneau
 
 Pour revenir en arrière, remettre les trois anciens fichiers et relancer les
 mêmes commandes.

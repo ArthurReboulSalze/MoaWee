@@ -18,6 +18,7 @@ SERVICES = {"voix": "voixctl", "plamo": "plamoctl", "chat": "chatctl", "transcri
 PORT = 8890
 MAX_BODY = 10_000
 TLS = HOME / "panneau" / "tls"
+PASSERELLE = "http://127.0.0.1:8884/v1/chat/completions"
 
 
 def meminfo():
@@ -108,8 +109,10 @@ class Handler(BaseHTTPRequestHandler):
                         self.wfile.write(bloc)
                         self.wfile.flush()
                 return
+            # Discussion et traduction passent par la passerelle : elle charge le modèle
+            # demandé et décharge l'autre, la mémoire n'en tenant qu'un.
             if chemin == "/api/chat/stream":
-                req = urllib.request.Request("http://127.0.0.1:8883/v1/chat/completions",
+                req = urllib.request.Request(PASSERELLE,
                                              data=corps, headers={"Content-Type": "application/json"})
                 with urllib.request.urlopen(req, timeout=300) as r:
                     self.send_response(200)
@@ -129,17 +132,15 @@ class Handler(BaseHTTPRequestHandler):
                 langue = str(donnees.get("langue", "en"))
                 if not texte.strip():
                     return self.envoyer(400, {"error": "texte vide"})
-                req = urllib.request.Request("http://127.0.0.1:8881/v1/chat/completions",
-                    data=json.dumps({"messages": [{"role": "user", "content": texte}],
-                                     "chat_template_kwargs": {"target_lang": langue},
-                                     "temperature": 0, "max_tokens": 512,
-                                     "stop": ["<|plamo:tag|>", "<|plamo:bos|>"]}).encode(),
+                req = urllib.request.Request(PASSERELLE,
+                    data=json.dumps({"model": f"traduction:{langue}",
+                                     "messages": [{"role": "user", "content": texte}]}).encode(),
                     headers={"Content-Type": "application/json"})
                 with urllib.request.urlopen(req, timeout=120) as r:
                     resultat = json.loads(r.read())["choices"][0]["message"]["content"].strip()
                 return self.envoyer(200, {"result": resultat})
             if chemin == "/api/chat":
-                req = urllib.request.Request("http://127.0.0.1:8883/v1/chat/completions",
+                req = urllib.request.Request(PASSERELLE,
                                              data=corps, headers={"Content-Type": "application/json"})
                 with urllib.request.urlopen(req, timeout=300) as r:
                     reponse = json.loads(r.read())
@@ -189,9 +190,12 @@ class Handler(BaseHTTPRequestHandler):
                 raise ValueError("corps invalide")
             donnees = json.loads(self.rfile.read(longueur))
             if donnees.get("service") == "tout":
+                # « Tout charger » laisse la discussion : elle se charge à la demande,
+                # à la place de la traduction.
                 sorties = [subprocess.run([str(BIN / c), str(donnees["action"])],
                                           capture_output=True, text=True).stdout.strip()
-                           for c in SERVICES.values()]
+                           for nom, c in SERVICES.items()
+                           if not (nom == "chat" and donnees["action"] == "on")]
                 return self.envoyer(200, {"ok": True, "sortie": " · ".join(s for s in sorties if s)})
             ctl = SERVICES[donnees["service"]]
             if "choisir" in donnees:

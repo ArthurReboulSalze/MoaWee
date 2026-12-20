@@ -1,6 +1,8 @@
 [Unit]
 Description=Discussion (petit LLM, llama.cpp), 127.0.0.1:8883
-# Peut tourner avec plamo.service (les deux tiennent dans la RAM, voir AGENTS_pi.md).
+# Un seul modèle de texte en mémoire : allumer celui-ci éteint la traduction, et inversement.
+# Pas de démarrage automatique : la passerelle le charge à la demande.
+Conflicts=plamo.service
 
 [Service]
 EnvironmentFile=-%h/chat/chat.env
@@ -9,6 +11,3 @@ Restart=on-failure
 RestartSec=10
 # Si la memoire manque, c'est ce service que le noyau coupe en premier, pas Hermes.
 OOMScoreAdjust=500
-
-[Install]
-WantedBy=default.target

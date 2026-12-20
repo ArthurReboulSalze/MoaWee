@@ -2,7 +2,9 @@
 import base64
 import http.client
 import json
+import shutil
 import sys
+import tempfile
 import threading
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -13,6 +15,7 @@ import passerelle  # noqa: E402
 
 RECU = []        # (rôle, chemin, corps) de chaque demande arrivée aux faux services
 PANNES = set()   # rôles qui doivent échouer
+CHARGES = set()  # modèles de texte « en mémoire » quand la passerelle pilote la machine
 
 
 def faux_service(role):
@@ -27,6 +30,9 @@ def faux_service(role):
             self.send_header("Content-Length", str(len(corps)))
             self.end_headers()
             self.wfile.write(corps)
+
+        def do_GET(self):  # /health : prêt seulement si le modèle est chargé
+            self.rendre(200 if role in CHARGES else 503, {"status": "ok"})
 
         def do_POST(self):
             corps = self.rfile.read(int(self.headers["Content-Length"]))
@@ -86,7 +92,7 @@ class Passerelle(unittest.TestCase):
         RECU.clear()
         PANNES.clear()
         passerelle.SERVICES.update(self.adresses)
-        passerelle.CLE, passerelle.ORIGINES = "", set()
+        passerelle.CLE, passerelle.ORIGINES, passerelle.PILOTE = "", set(), False
         self.client = http.client.HTTPConnection("127.0.0.1", self.passerelle.server_address[1], timeout=10)
         self.addCleanup(self.client.close)
 
@@ -116,8 +122,8 @@ class Passerelle(unittest.TestCase):
     def test_modeles(self):
         _, corps = self.demander("GET", "/v1/models")
         noms = [m["id"] for m in json.loads(corps)["data"]]
-        for nom in ("transcription", "discussion", "voix", "traduction", "traduction:en"):
-            self.assertIn(nom, noms)
+        self.assertEqual(noms, ["transcription", "voix", "plamo-3-translate", "lfm3-1.7b", "qwen3.5-2b",
+                                "ministral-3-3b", "gemma-4-e2b"])
 
     def test_page_web_refusee_sauf_origine_permise(self):
         corps = {"messages": [{"role": "user", "content": "x"}]}
@@ -188,6 +194,68 @@ class Passerelle(unittest.TestCase):
         self.assertEqual(reponse.status, 200)
         self.assertEqual(RECU[0][2]["messages"], [{"role": "user", "content": consigne}])
         self.assertEqual(RECU[0][2]["chat_template_kwargs"], {})
+
+    # --- un seul modèle de texte en mémoire
+
+    def piloter(self, *charges):
+        """Fait croire à la passerelle qu'elle tourne sur la machine, avec ces modèles chargés."""
+        CHARGES.clear()
+        CHARGES.update(charges)
+        commandes = []
+        roles = {unite: role for role, unite in passerelle.UNITES.items()}
+
+        def systemctl(action, unite):
+            commandes.append(f"{action} {unite}")
+            (CHARGES.discard if action == "stop" else CHARGES.add)(roles[unite])
+
+        dossier = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, dossier)
+        (dossier / "models").mkdir()
+        for fichier in passerelle.MODELES_DISCUSSION.values():
+            (dossier / "models" / fichier).touch()
+        (dossier / "chat.env").write_text("MODELE=LFM3-1.7B-QAD-Q4_0.gguf\n", encoding="utf-8")
+        avant = passerelle.systemctl, passerelle.CHAT
+        self.addCleanup(lambda: setattr(passerelle, "systemctl", avant[0]) or setattr(passerelle, "CHAT", avant[1]))
+        passerelle.PILOTE, passerelle.systemctl, passerelle.CHAT = True, systemctl, dossier
+        return commandes, dossier
+
+    def demander_modele(self, modele):
+        return self.json("/v1/chat/completions", {"model": modele, "messages": [{"role": "user", "content": "x"}]})
+
+    def test_traduire_decharge_la_discussion(self):
+        commandes, _ = self.piloter("discussion")
+        self.assertEqual(self.demander_modele("traduction:en")[0].status, 200)
+        self.assertEqual(commandes, ["stop chat.service", "start plamo.service"])
+
+    def test_changer_de_modele_de_discussion(self):
+        commandes, dossier = self.piloter("traduction")
+        self.assertEqual(self.demander_modele("qwen3.5-2b")[0].status, 200)
+        self.assertEqual(commandes, ["stop plamo.service", "restart chat.service"])
+        self.assertEqual((dossier / "chat.env").read_text(encoding="utf-8"), "MODELE=Qwen3.5-2B-Q4_0.gguf\n")
+
+    def test_modele_deja_charge(self):
+        commandes, _ = self.piloter("discussion")
+        self.assertEqual(self.demander_modele("lfm3-1.7b")[0].status, 200)
+        self.assertEqual(self.demander_modele("discussion")[0].status, 200)
+        self.assertEqual(commandes, [])
+
+    def test_deux_modeles_allumes_a_la_main(self):
+        commandes, _ = self.piloter("discussion", "traduction")
+        self.assertEqual(self.demander_modele("plamo-3-translate")[0].status, 400)  # ni langue ni consigne PLaMo
+        self.assertEqual(self.demander_modele("traduction:it")[0].status, 200)
+        self.assertEqual(commandes, ["stop chat.service"])
+
+    def test_modele_absent_de_la_machine(self):
+        commandes, dossier = self.piloter("traduction")
+        (dossier / "models" / "gemma-4-E2B_q4_0-it.gguf").unlink()
+        self.erreur(self.demander_modele("gemma-4-e2b"), 404, "model_not_found")
+        self.assertEqual(commandes, [])
+        self.assertNotIn("gemma-4-e2b", self.demander("GET", "/v1/models")[1].decode())
+
+    def test_dictee_puis_consigne_charge_la_discussion(self):
+        commandes, _ = self.piloter("traduction")
+        self.form("/v1/pipeline", file=b"x", prompt="Corrige.")
+        self.assertEqual(commandes, ["stop plamo.service", "start chat.service"])
 
     # --- voix
 

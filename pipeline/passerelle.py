@@ -18,6 +18,7 @@ import json
 import os
 import re
 import socket
+import subprocess
 import threading
 import time
 import urllib.error
@@ -27,6 +28,7 @@ from email.message import Message
 from email.parser import BytesParser
 from email.policy import HTTP
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 from urllib.parse import urlencode, urlsplit
 
 PORT = int(os.environ.get("MOAWEE_PORT", "8884"))
@@ -48,8 +50,23 @@ ALIAS = {
     "whisper-1": "transcription", "gpt-4o-transcribe": "transcription",
     "gpt-4o-mini-transcribe": "transcription",
     "tts-1": "voix", "tts-1-hd": "voix", "gpt-4o-mini-tts": "voix",
-    "plamo-3-translate": "traduction",
 }
+# Modèles de texte, sous le nom donné aux programmes. Le traducteur ne fait que traduire ;
+# les modèles de discussion suivent une consigne, et savent aussi traduire.
+MODELE_TRADUCTION = "plamo-3-translate"
+MODELES_DISCUSSION = {  # nom -> fichier dans ~/chat/models
+    "lfm3-1.7b": "LFM3-1.7B-QAD-Q4_0.gguf",
+    "qwen3.5-2b": "Qwen3.5-2B-Q4_0.gguf",
+    "ministral-3-3b": "Ministral-3-3B-Instruct-2512-Q4_0.gguf",
+    "gemma-4-e2b": "gemma-4-E2B_q4_0-it.gguf",
+}
+# Sur la machine (MOAWEE_PILOTE=1), la passerelle charge elle-même le modèle de texte
+# demandé et décharge l'autre : la mémoire n'en tient qu'un à la fois.
+PILOTE = os.environ.get("MOAWEE_PILOTE") == "1"
+UNITES = {"traduction": "plamo.service", "discussion": "chat.service"}
+CHAT = Path.home() / "chat"  # chat.env (modèle de discussion choisi) et models/
+DELAI_CHARGEMENT = 120
+VERROU_TEXTE = threading.RLock()  # un seul modèle de texte en mémoire : une demande à la fois
 VOIX_OPENAI = {"alloy", "ash", "ballad", "cedar", "coral", "echo", "fable", "marin", "nova",
                "onyx", "sage", "shimmer", "verse"}
 # Langues de PLaMo 3 Translate. Hors de cette liste, il rend le texte d'origine sans erreur.
@@ -148,8 +165,59 @@ def demande_traduction(texte, langue):
             "temperature": 0, "max_tokens": 2048, "stop": ["<|plamo:tag|>", "<|plamo:bos|>"]}
 
 
+def systemctl(action, unite):
+    subprocess.run(["systemctl", "--user", action, unite], check=True, timeout=90, capture_output=True)
+
+
+def pret(role):
+    """Le service répond et son modèle est chargé."""
+    try:
+        with OUVREUR.open(SERVICES[role] + "/health", timeout=3) as reponse:
+            return reponse.status == 200
+    except OSError:
+        return False
+
+
+def fichier_discussion():
+    try:
+        return CHAT.joinpath("chat.env").read_text(encoding="utf-8").strip().partition("=")[2]
+    except OSError:
+        return ""
+
+
+def preparer(role, fichier=None):
+    """Charge le modèle de texte demandé et décharge l'autre. À appeler sous VERROU_TEXTE."""
+    if not PILOTE:
+        return
+    autre = "discussion" if role == "traduction" else "traduction"
+    changer = bool(fichier) and fichier != fichier_discussion()
+    try:
+        if changer:
+            if not CHAT.joinpath("models", fichier).is_file():
+                raise Erreur(404, "model_not_found", "ce modèle n'est pas sur la machine")
+            CHAT.joinpath("chat.env").write_text(f"MODELE={fichier}\n", encoding="utf-8")
+        if changer or not pret(role):
+            systemctl("stop", UNITES[autre])
+            systemctl("restart" if changer else "start", UNITES[role])
+            limite = time.monotonic() + DELAI_CHARGEMENT
+            while not pret(role):
+                if time.monotonic() > limite:
+                    raise Erreur(503, "model_loading", f"{role} : modèle trop long à charger")
+                time.sleep(0.5)
+        elif pret(autre):  # allumé à la main : le décharger rend sa mémoire
+            systemctl("stop", UNITES[autre])
+    except (subprocess.SubprocessError, OSError) as erreur:
+        raise Erreur(503, "service_unavailable", f"{role} : impossible de charger le modèle ({erreur})") from None
+
+
 def generer(role, demande, sur_morceau=None):
     """Fait écrire un modèle de texte ; rend (texte, coupé). `sur_morceau` reçoit le flux."""
+    with VERROU_TEXTE:
+        preparer(role)
+        return ecrire(role, demande, sur_morceau)
+
+
+def ecrire(role, demande, sur_morceau):
     reponse = appeler(role, "/v1/chat/completions", dict(demande, stream=bool(sur_morceau)))
     if not sur_morceau:
         choix = json.loads(lire(role, reponse))["choices"][0]
@@ -209,16 +277,21 @@ def prononcable(texte):
 
 # ---------------------------------------------------------------- lecture des demandes
 
-def role_de(modele, attendu):
-    """Rôle et langue d'un nom de modèle : « traduction:en » -> (traduction, en)."""
+def modele_de(modele, attendu):
+    """Rôle, langue et fichier d'un nom de modèle : « traduction:en » -> (traduction, en, None).
+
+    Le fichier n'est donné que pour un modèle de discussion nommé ; « discussion » seul
+    garde celui qui est choisi sur la machine.
+    """
     nom, _, langue = str(modele or attendu).strip().lower().partition(":")
-    role = ALIAS.get(nom, nom)
+    fichier = MODELES_DISCUSSION.get(nom)
+    role = "discussion" if fichier else "traduction" if nom == MODELE_TRADUCTION else ALIAS.get(nom, nom)
     if role not in SERVICES:
         raise Erreur(404, "model_not_found", f"modèle inconnu : {modele}")
     permis = ("discussion", "traduction") if attendu == "discussion" else (attendu,)
     if role not in permis or (langue and role != "traduction"):
         raise Erreur(400, "model_not_supported", f"le modèle « {modele} » ne sert pas à cette route")
-    return role, langue
+    return role, langue, fichier
 
 
 def langue_traduction(langue):
@@ -484,15 +557,16 @@ class Handler(BaseHTTPRequestHandler):
         self.envoyer(200, {"status": "ok"})
 
     def modeles(self):
-        # « traduction » seul attend une consigne PLaMo écrite à la main.
-        noms = ["transcription", "discussion", "voix", "traduction"]
-        noms += [f"traduction:{langue}" for langue in LANGUES_VOIX]
+        # Les modèles réels. Les rôles (« discussion », « traduction:en »…) restent acceptés.
+        noms = ["transcription", "voix", MODELE_TRADUCTION]
+        noms += [nom for nom, fichier in MODELES_DISCUSSION.items()
+                 if not PILOTE or CHAT.joinpath("models", fichier).is_file()]
         self.envoyer(200, {"object": "list", "data": [
             {"id": nom, "object": "model", "created": 0, "owned_by": "moawee"} for nom in noms]})
 
     def ecouter(self):
         champs = self.formulaire()
-        role_de(champs.get("model"), "transcription")
+        modele_de(champs.get("model"), "transcription")
         if not champs.get("file"):
             raise Erreur(400, "missing_input", "champ « file » absent")
         forme = champs.get("response_format") or "json"
@@ -511,7 +585,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def discuter(self):
         donnees = self.json()
-        role, langue = role_de(donnees.get("model"), "discussion")
+        role, langue, fichier = modele_de(donnees.get("model"), "discussion")
         messages = donnees.get("messages")
         if not isinstance(messages, list) or not all(isinstance(m, dict) for m in messages):
             raise Erreur(400, "missing_input", "« messages » absent ou invalide")
@@ -530,24 +604,26 @@ class Handler(BaseHTTPRequestHandler):
                     demande[cle] = donnees[cle]
         else:
             demande = dict(donnees, model=role)
-        reponse = appeler(role, "/v1/chat/completions", demande)
-        if not demande.get("stream"):
-            return self.envoyer(200, lire(role, reponse))
-        with reponse:
-            self.entetes(200, "text/event-stream")
-            while True:
-                try:
-                    bloc = reponse.read1(4096)
-                except OSError as erreur:
-                    raise panne(role, erreur) from None
-                if not bloc:
-                    break
-                self.wfile.write(bloc)
-                self.wfile.flush()
+        with VERROU_TEXTE:
+            preparer(role, fichier)
+            reponse = appeler(role, "/v1/chat/completions", demande)
+            if not demande.get("stream"):
+                return self.envoyer(200, lire(role, reponse))
+            with reponse:
+                self.entetes(200, "text/event-stream")
+                while True:
+                    try:
+                        bloc = reponse.read1(4096)
+                    except OSError as erreur:
+                        raise panne(role, erreur) from None
+                    if not bloc:
+                        break
+                    self.wfile.write(bloc)
+                    self.wfile.flush()
 
     def parler(self):
         donnees = self.json()
-        role_de(donnees.get("model"), "voix")
+        modele_de(donnees.get("model"), "voix")
         texte = str(donnees.get("input") or "").strip()
         if not prononcable(texte):
             raise Erreur(400, "missing_input", "« input » vide")
