@@ -484,7 +484,9 @@ class Handler(BaseHTTPRequestHandler):
         self.envoyer(200, {"status": "ok"})
 
     def modeles(self):
-        noms = ["transcription", "discussion", "voix"] + [f"traduction:{l}" for l in LANGUES_VOIX]
+        # « traduction » seul attend une consigne PLaMo écrite à la main.
+        noms = ["transcription", "discussion", "voix", "traduction"]
+        noms += [f"traduction:{langue}" for langue in LANGUES_VOIX]
         self.envoyer(200, {"object": "list", "data": [
             {"id": nom, "object": "model", "created": 0, "owned_by": "moawee"} for nom in noms]})
 

@@ -116,8 +116,8 @@ class Passerelle(unittest.TestCase):
     def test_modeles(self):
         _, corps = self.demander("GET", "/v1/models")
         noms = [m["id"] for m in json.loads(corps)["data"]]
-        self.assertIn("transcription", noms)
-        self.assertIn("traduction:en", noms)
+        for nom in ("transcription", "discussion", "voix", "traduction", "traduction:en"):
+            self.assertIn(nom, noms)
 
     def test_page_web_refusee_sauf_origine_permise(self):
         corps = {"messages": [{"role": "user", "content": "x"}]}
