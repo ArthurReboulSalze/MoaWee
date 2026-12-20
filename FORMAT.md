@@ -165,4 +165,8 @@ Proposition : 1 tout de suite dans Handy, 2 ensuite dans la passerelle.
 - **Pages web** : les requêtes avec un en-tête `Origin` sont refusées, sauf
   celles des adresses listées dans `MOAWEE_ORIGINES`.
 - **File d'attente** : un calcul à la fois par modèle ; les autres attendent.
+- **Mémoire** : un modèle qui ne tient pas dans la mémoire libre est refusé avec
+  le code `insufficient_memory` et une explication, au lieu de saturer la
+  machine. Les décisions suivent la mémoire réelle : sur une machine de plus de
+  4 Go, aucun modèle n'a besoin d'être chargé seul.
 - **Compatibilité** : on ajoute des champs, on n'en change pas le sens.

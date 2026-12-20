@@ -291,23 +291,43 @@ class Passerelle(unittest.TestCase):
         (dossier / "chat.env").write_text("MODELE=gemma-4-E2B_q4_0-it.gguf\n", encoding="utf-8")
         _, corps = self.form("/v1/pipeline", file=b"x", language="fr")
         self.assertEqual(json.loads(corps)["text"], "Bonjour. Il fait beau.")
-        self.assertEqual(commandes, ["stop chat.service", "start transcription.service", "start voix.service"])
-        self.assertEqual(CHARGES, {"transcription", "voix"})
+        self.assertEqual(commandes, ["stop chat.service", "start transcription.service"])
+        self.assertEqual(CHARGES, {"transcription"})  # la voix attend qu'on la demande
 
     def test_discussion_sans_nom_ne_charge_pas_un_gros_modele(self):
         commandes, dossier = self.piloter("traduction", dictee=False)
         (dossier / "chat.env").write_text("MODELE=gemma-4-E2B_q4_0-it.gguf\n", encoding="utf-8")
         self.assertEqual(self.demander_modele("discussion")[0].status, 200)
-        self.assertEqual(commandes, ["stop plamo.service", "start transcription.service", "start voix.service",
-                                     "restart chat.service"])
+        self.assertEqual(commandes, ["stop plamo.service", "start transcription.service", "restart chat.service"])
         self.assertEqual((dossier / "chat.env").read_text(encoding="utf-8"), "MODELE=LFM3-1.7B-QAD-Q4_0.gguf\n")
 
     def test_un_leger_apres_un_gros_ramene_la_dictee(self):
         commandes, dossier = self.piloter("discussion", dictee=False)
         (dossier / "chat.env").write_text("MODELE=gemma-4-E2B_q4_0-it.gguf\n", encoding="utf-8")
         self.assertEqual(self.demander_modele("traduction:en")[0].status, 200)
-        self.assertEqual(commandes, ["stop chat.service", "start transcription.service", "start voix.service",
-                                     "start plamo.service"])
+        self.assertEqual(commandes, ["stop chat.service", "start transcription.service", "start plamo.service"])
+
+    def test_la_voix_se_charge_a_la_demande(self):
+        commandes, _ = self.piloter("traduction", dictee=False)
+        CHARGES.add("transcription")
+        self.assertEqual(self.json("/v1/audio/speech", {"input": "Bonjour."})[0].status, 200)
+        self.assertEqual(commandes, ["start voix.service"])
+
+    def test_la_voix_decharge_le_texte_si_la_place_manque(self):
+        commandes, _ = self.piloter("traduction", dictee=False)
+        CHARGES.add("transcription")
+        libre = iter([200, 1200, 1200])  # avant, puis après l'arrêt de PLaMo
+        passerelle.memoire_libre = lambda: next(libre, 1200)
+        self.assertEqual(self.json("/v1/audio/speech", {"input": "Bonjour."})[0].status, 200)
+        self.assertEqual(commandes, ["stop plamo.service", "start voix.service"])
+
+    def test_la_voix_refusee_si_rien_ne_libere_la_place(self):
+        commandes, _ = self.piloter(dictee=False)
+        CHARGES.add("transcription")
+        self.libre = 100
+        reponse, corps = self.json("/v1/audio/speech", {"input": "Bonjour."})
+        self.assertEqual((reponse.status, json.loads(corps)["error"]["code"]), (503, "insufficient_memory"))
+        self.assertEqual(commandes, [])
 
     def test_dictee_puis_consigne_charge_la_discussion(self):
         commandes, _ = self.piloter("traduction")

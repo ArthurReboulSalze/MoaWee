@@ -39,7 +39,8 @@ sont des liens vers `serviceictl`.
 
 La machine n'a pas la mémoire pour garder le traducteur et un modèle de
 discussion ensemble. La passerelle charge celui qu'on lui demande et décharge
-l'autre. Un gros modèle (Ministral, Gemma) se charge seul : la transcription et
+l'autre. La voix ne se charge qu'à sa première demande. Un gros modèle
+(Ministral, Gemma) se charge seul : la transcription et
 la voix s'arrêtent, puis reviennent à la première demande qui en a besoin. Le
 choix du modèle de la vue Discussion du panneau passe par là aussi.
 
@@ -71,7 +72,7 @@ Pas encore fait. Copier `pipeline/passerelle.py`, `voix/server.py` (MP3),
 `panneau/serveur.py`, `bin/serviceictl`, `systemd/pipeline.service` et
 `systemd/chat.service` à leur place, puis :
 
-    systemctl --user disable chat
+    systemctl --user disable chat voix
     systemctl --user daemon-reload
     systemctl --user restart voix pipeline panneau
 

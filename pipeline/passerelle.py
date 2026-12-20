@@ -100,8 +100,10 @@ LOURDS = {nom for nom in CATALOGUE if est_lourd(nom)}
 MODELE_PAR_DEFAUT = "lfm3-1.7b"  # « discussion » sans nom ne charge jamais un gros modèle
 # Sur la machine (MOAWEE_PILOTE=1), la passerelle charge elle-même les modèles :
 # - un seul modèle de texte à la fois, le traducteur ou un modèle de discussion ;
+# - la voix seulement quand on la demande ;
 # - un gros modèle seul : la transcription et la voix s'arrêtent, et reviennent à la
-#   première demande qui en a besoin, à la place du gros modèle.
+#   première demande qui en a besoin, à la place du gros modèle ;
+# - rien qui ne tienne pas dans la mémoire libre : la demande est refusée, expliquée.
 PILOTE = os.environ.get("MOAWEE_PILOTE") == "1"
 UNITES = {"traduction": "plamo.service", "discussion": "chat.service",
           "transcription": "transcription.service", "voix": "voix.service"}
@@ -286,14 +288,22 @@ def utiliser(role):
 
 
 def ramener(role):
-    """Recharge la transcription et la voix, à la place d'un gros modèle. Sous VERROU_TEXTE."""
+    """Charge la transcription ou la voix, en déchargeant le modèle de texte s'il n'y a pas
+    la place pour les deux. Sous VERROU_TEXTE."""
     if pret(role):
         return
+    besoin = COMBO_MO[role] + MARGE_MO
     try:
-        if lourd_charge():
-            systemctl("stop", UNITES["discussion"])
-        for autre in ("transcription", "voix"):
-            systemctl("start", UNITES[autre])
+        if lourd_charge() or memoire_libre() < besoin:
+            # Le modèle de texte se rechargera à sa prochaine demande.
+            for texte in ("discussion", "traduction"):
+                if pret(texte):
+                    systemctl("stop", UNITES[texte])
+        if memoire_libre() < besoin:
+            raise Erreur(503, "insufficient_memory",
+                         f"MoaWee n'a pas assez de mémoire libre pour charger la {role} : "
+                         f"il lui faut {besoin} Mo, il en reste {memoire_libre()}.")
+        systemctl("start", UNITES[role])
     except (subprocess.SubprocessError, OSError) as erreur:
         raise panne_systeme(role, erreur) from None
     attendre(role)
@@ -342,13 +352,17 @@ def place_pour(role, fichier):
     autre = "discussion" if role == "traduction" else "traduction"
     besoin = pic_de(role, fichier) + MARGE_MO
     libre = memoire_libre() + occupe(autre) + (occupe(role) if role == "discussion" else 0)
-    manque_combo = sum(mo for service, mo in COMBO_MO.items() if not pret(service))
-    if besoin + manque_combo <= libre:
+    # La transcription revient avec un modèle léger ; la voix attend qu'on la demande.
+    manque = 0 if pret("transcription") else COMBO_MO["transcription"]
+    if besoin + manque <= libre:
         return "avec"
     if besoin <= libre + sum(occupe(service) for service in COMBO_MO):
         return "seul"
+    nom = nom_du_fichier(fichier) if role == "discussion" else MODELE_TRADUCTION
     raise Erreur(503, "insufficient_memory",
-                 f"pas assez de mémoire pour ce modèle : il lui faut {besoin} Mo, {libre} Mo libérables")
+                 f"MoaWee n'a pas assez de mémoire pour charger {nom or fichier} : il lui faut "
+                 f"{besoin} Mo, il peut en libérer {libre + sum(occupe(s) for s in COMBO_MO)}. "
+                 "Choisis un modèle plus petit.")
 
 
 def preparer(role, fichier=None):
@@ -369,9 +383,8 @@ def preparer(role, fichier=None):
                 liberer_pour_un_gros_modele()
             else:
                 systemctl("stop", UNITES[autre])
-                if not pret("transcription") or not pret("voix"):  # après un gros modèle
-                    for retour in ("transcription", "voix"):
-                        systemctl("start", UNITES[retour])
+                if not pret("transcription"):  # après un gros modèle ; la voix attend qu'on la demande
+                    systemctl("start", UNITES["transcription"])
             if changer:
                 CHAT.joinpath("chat.env").write_text(f"MODELE={fichier}\n", encoding="utf-8")
             systemctl("restart" if changer else "start", UNITES[role])
