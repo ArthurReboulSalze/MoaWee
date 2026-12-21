@@ -77,7 +77,7 @@ gerer() {
             off         "Éteindre     (jusqu'au prochain démarrage)" \
             redemarrer  "Redémarrer" \
             activer     "Activer      (maintenant et à chaque démarrage)" \
-            desactiver  "Désactiver   (reste éteint, même après redémarrage)") || return
+            desactiver  "Désactiver   (éteint, et ne démarre plus avec la machine)") || return
         agir "$ctl" "$action"
     done
 }

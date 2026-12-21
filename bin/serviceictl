@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # Commande commune des services IA : appelée sous le nom voixctl, plamoctl, chatctl ou transcriptionctl.
-#   on           allume maintenant (refusé si le service est désactivé)
+#   on           allume maintenant (même désactivé : la voix et la discussion le sont exprès)
 #   off          éteint pour l'instant (revient au prochain démarrage)
 #   redemarrer   éteint puis rallume
 #   activer      allume maintenant ET à chaque démarrage de la machine
-#   desactiver   éteint et reste éteint, même après un redémarrage, jusqu'à "activer"
+#   desactiver   éteint, et ne démarre plus avec la machine jusqu'à "activer"
 #   status       état actuel, mémoire, démarrage automatique
 #   choisir jessica|pierre|siwis|tom|kokoro|audio8   (voixctl) change de voix
 #   modele q4|q8                              (transcriptionctl) change de modèle
@@ -42,9 +42,12 @@ detail() {
     esac
 }
 
+# Le panneau est servi en HTTPS (certificat de l'autorité du PC, inconnue ici : -k).
+if [ "$CMD" = panneauctl ]; then SANTE="https://127.0.0.1:$PORT/health"; else SANTE="http://127.0.0.1:$PORT/health"; fi
+
 attendre() {
     for _ in $(seq 90); do
-        curl -fs --noproxy '*' "http://127.0.0.1:$PORT/health" >/dev/null && { echo "$NOM : prêt"; return 0; }
+        curl -kfs --noproxy '*' "$SANTE" >/dev/null && { echo "$NOM : prêt"; return 0; }
         sleep 1
     done
     echo "$NOM ne répond pas, voir : journalctl --user -u ${UNIT%.service}"
@@ -54,26 +57,17 @@ attendre() {
 active_au_demarrage() { systemctl --user -q is-enabled "$UNIT"; }
 en_marche() { systemctl --user -q is-active "$UNIT"; }
 
-refuser_si_desactive() {
-    if ! active_au_demarrage; then
-        echo "$NOM est désactivé. Pour le réactiver : $CMD activer"
-        exit 1
-    fi
-}
-
 case "${1:-}" in
     on)
-        refuser_si_desactive
         systemctl --user start "$UNIT" && attendre ;;
     off)
         systemctl --user stop "$UNIT" && echo "$NOM : éteint jusqu'au prochain démarrage" ;;
     redemarrer)
-        refuser_si_desactive
         systemctl --user restart "$UNIT" && attendre ;;
     activer)
         systemctl --user enable --now "$UNIT" && attendre ;;
     desactiver)
-        systemctl --user disable --now "$UNIT" && echo "$NOM : désactivé, il ne redémarrera pas tant que tu ne l'actives pas" ;;
+        systemctl --user disable --now "$UNIT" && echo "$NOM : éteint, il ne démarrera plus avec la machine tant que tu ne l'actives pas" ;;
     status)
         etat="éteint"; mem=""
         if en_marche; then

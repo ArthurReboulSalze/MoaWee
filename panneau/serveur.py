@@ -7,6 +7,7 @@ le micro du navigateur n'est permis que sur une page securisee.
 """
 import base64
 import json
+import socket
 import ssl
 import struct
 import subprocess
@@ -176,6 +177,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         chemin = self.path.split("?", 1)[0]
+        if chemin == "/health":  # pour panneauctl, comme les autres services
+            return self.envoyer(200, {"status": "ok"})
         if chemin == "/api/etat":
             return self.envoyer(200, etat())
         if chemin in ("/", "/index.html"):
@@ -228,6 +231,27 @@ class Handler(BaseHTTPRequestHandler):
         pass
 
 
+def rediriger_vers_https(request):
+    """Une adresse tapée en http:// sur le port HTTPS : renvoie vers la même page en https://
+    au lieu de couper la connexion."""
+    try:
+        tete = request.recv(4096).decode("latin-1")
+    except OSError:
+        return
+    lignes = tete.split("\r\n")
+    morceaux = lignes[0].split(" ")
+    chemin = morceaux[1] if len(morceaux) >= 2 and morceaux[1].startswith("/") else "/"
+    hote = next((l.split(":", 1)[1].strip() for l in lignes[1:] if l.lower().startswith("host:")), "")
+    if not hote or any(c in hote + chemin for c in "\r\n "):
+        return
+    reponse = (f"HTTP/1.1 301 Moved Permanently\r\nLocation: https://{hote}{chemin}\r\n"
+               "Content-Length: 0\r\nConnection: close\r\n\r\n")
+    try:
+        request.sendall(reponse.encode("latin-1"))
+    except OSError:
+        pass
+
+
 class Serveur(ThreadingHTTPServer):
     """Sert en HTTPS quand un contexte est donné. La poignée de main TLS se fait dans le fil
     de chaque connexion : un client qui ne l'achève pas ne bloque que lui, pas le serveur."""
@@ -238,6 +262,13 @@ class Serveur(ThreadingHTTPServer):
         if not self.contexte:
             return super().finish_request(request, client_address)
         request.settimeout(10)
+        try:
+            # Une poignée de main TLS commence par l'octet 0x16 ; sinon c'est du HTTP simple.
+            premier = request.recv(1, socket.MSG_PEEK)
+        except OSError:
+            return
+        if premier and premier != b"\x16":
+            return rediriger_vers_https(request)
         try:
             connexion = self.contexte.wrap_socket(request, server_side=True)
         except OSError:  # pas du TLS, certificat refusé par le client, ou connexion abandonnée
