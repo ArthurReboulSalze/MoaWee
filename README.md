@@ -90,8 +90,9 @@ model from one address; each model is its own service (`transcription` 8882,
 - **Desktop app**, in [`interface/`](interface), written in Rust with
   [Tauri](https://tauri.app/): everything you use MoaWee for, chat, dictation,
   translation and text-to-speech. Hold the microphone button to talk, or tap it
-  to lock it and tap again to stop. Chat replies and translations can be read
-  aloud by the server's voice, which loads on demand.
+  to lock it and tap again to stop. In Chat you talk to a character whose
+  personality you write and save; it can answer aloud, with the text hidden
+  if you only want to listen. Options a model has no room for are greyed out.
 
 The app calls the gateway (port 8884) for models and the panel's API (port 8890,
 HTTPS) for services. The panel's certificate is checked against the system's

@@ -53,23 +53,49 @@ async function copier(texte) {
 }
 
 /** A switch remembered from one launch to the next; returns "is it on?". */
-function bascule(bouton, cle, eteint) {
+function bascule(bouton, cle, { change, defaut = false, icones } = {}) {
   const regler = actif => {
     bouton.setAttribute("aria-checked", actif);
-    bouton.querySelector("use").setAttribute("href", actif ? "#i-voix" : "#i-voix-off");
-    localStorage.setItem(cle, actif ? "1" : "");
+    if (icones) bouton.querySelector("use").setAttribute("href", icones[actif ? 0 : 1]);
+    localStorage.setItem(cle, actif ? "1" : "0");
   };
-  regler(localStorage.getItem(cle) === "1");
+  const garde = localStorage.getItem(cle);
+  regler(garde === null || garde === "" ? defaut : garde === "1");
   bouton.onclick = () => {
     const actif = bouton.getAttribute("aria-checked") !== "true";
     regler(actif);
-    if (!actif && eteint) eteint();
+    change?.(actif);
   };
   return () => !bouton.disabled && bouton.getAttribute("aria-checked") === "true";
 }
+const ICONES_VOIX = ["#i-voix", "#i-voix-off"];
 
 /** What a model "thinks" (<think>…</think>) is neither shown nor read aloud. */
 const sansPensee = t => t.replace(/<think>[^]*?(?:<\/think>|$)/g, "").replace(/<\/?think>/g, "");
+
+// ---------------------------------------------------------------- what the server serves
+
+// The channels this server serves (stt, tts, translation, llm). A gateway from before
+// /v1/capabilities says nothing: everything is then assumed to be there.
+let canaux = null;
+const sert = canal => !canaux || canaux.includes(canal);
+const ABSENT = { stt: "This server has no speech-to-text model", tts: "This server has no text-to-speech model",
+                 translation: "This server has no translation model", llm: "This server has no chat model" };
+
+async function capacites() {
+  try {
+    canaux = Object.keys((await passerelle("GET", "/v1/capabilities")).channels);
+  } catch {
+    canaux = null;
+  }
+  for (const [vue, canal] of [["discussion", "llm"], ["dictee", "stt"], ["traduction", "translation"], ["voix", "tts"]]) {
+    const b = document.querySelector(`nav [data-vue=${vue}]`);
+    b.disabled = !sert(canal);
+    b.title = sert(canal) ? "" : ABSENT[canal];
+  }
+  $("tradvoix").disabled = !sert("tts");
+  aideChat();
+}
 
 // ---------------------------------------------------------------- views
 
@@ -227,6 +253,7 @@ async function jouer() {
 
 /** Queues a text for playback; the requests go out one after the other. */
 function dire(texte, reglages = {}) {
+  texte = texte.replace(/[*_#`~]+/g, "");   // formatting marks a model writes are not words
   if (!/[\p{L}\p{N}]/u.test(texte)) return;
   const monTour = tour;
   attendues++;
@@ -258,14 +285,19 @@ $("lire").onclick = () => {
 const messages = [];
 let repond = false;
 let discussion = 0;       // "New chat" abandons the reply in progress
+const modeles = {};       // what /v1/models says of each chat model
 
 async function chargerModeles() {
   try {
     const liste = await passerelle("GET", "/v1/models");
     const choix = $("modelechat");
     choix.innerHTML = "";
-    for (const m of liste.data.filter(m => m.role === "discussion"))
-      choix.add(new Option(m.id + (m.lourd ? " (large)" : ""), m.id));
+    // Chat models: the llm channel, or the "discussion" role on an older gateway.
+    for (const m of liste.data) {
+      if (!(m.channels ? m.channels.includes("llm") : m.role === "discussion") || m.installed === false) continue;
+      modeles[m.id] = m;
+      choix.add(new Option(m.id + (m.exclusive ?? m.lourd ? " (large)" : ""), m.id));
+    }
     const garde = localStorage.getItem("modeleChat");
     if ([...choix.options].some(o => o.value === garde)) choix.value = garde;
     aideChat();
@@ -274,18 +306,27 @@ async function chargerModeles() {
   }
 }
 
-const voixChat = bascule($("chatvoix"), "voixChat", () => couperVoix());
-const voixTrad = bascule($("tradvoix"), "voixTrad", () => couperVoix());
+const voixChat = bascule($("chatvoix"), "voixChat", { icones: ICONES_VOIX, change: actif => { if (!actif) couperVoix(); aideChat(); } });
+const masqueChat = bascule($("chatmasque"), "masqueChat", { icones: ["#i-texte-off", "#i-texte"] });
+const envoiAuto = bascule($("chatauto"), "envoiAuto", { defaut: true });
+const voixTrad = bascule($("tradvoix"), "voixTrad", { icones: ICONES_VOIX, change: actif => { if (!actif) couperVoix(); } });
 
+/** What the chosen model allows: a model that only fits alone leaves no room for the voice. */
 function aideChat() {
-  const lourd = $("modelechat").selectedOptions[0]?.text.endsWith("(large)");
-  // Speech does not fit in memory next to a large model: it would unload it.
-  $("chatvoix").disabled = lourd;
-  $("chatvoix").title = lourd
-    ? "No speech with a large model: it takes all the memory."
-    : "The server voice reads the reply sentence by sentence. It loads on the first sentence.";
-  $("aidechat").textContent = lourd
-    ? "A large model loads alone: dictation and speech stop while you chat."
+  const m = modeles[$("modelechat").value] || {};
+  const seul = !!(m.exclusive ?? m.lourd);
+  const autres = (m.channels || []).filter(c => c !== "llm");
+  $("chatvoix").disabled = seul || !sert("tts");
+  $("chatvoix").title = seul ? "No voice with a large model: it takes all the memory."
+    : !sert("tts") ? ABSENT.tts
+    : "The character answers aloud, sentence by sentence. The voice loads on the first sentence.";
+  $("chatmasque").disabled = !voixChat();
+  $("chatmasque").title = voixChat() ? "Listen only: the text stays hidden until you switch this off." : "Needs voice replies.";
+  $("chatauto").title = "What you say into the microphone is sent as soon as it is transcribed.";
+  $("aidechat").textContent =
+    seul ? "A large model loads alone: dictation and speech stop while you chat."
+    : autres.includes("stt") || autres.includes("tts") ? "This model can also " +
+      [autres.includes("stt") && "listen", autres.includes("tts") && "speak"].filter(Boolean).join(" and ") + " by itself."
     : "";
 }
 $("modelechat").onchange = () => {
@@ -293,14 +334,143 @@ $("modelechat").onchange = () => {
   aideChat();
 };
 
+// ---- characters: a name, a personality (the system prompt), a voice and a colour
+
+const COULEURS = ["#E55875", "#3fb68b", "#5b9cf5", "#e0a23c", "#a682e8"];
+const EXEMPLES = [
+  { id: "moawee", nom: "MoaWee", couleur: COULEURS[0], voix: "",
+    consigne: "You are MoaWee, a friendly assistant running on a small computer in the user's home. " +
+      "Answer naturally, in a few short sentences, without lists or formatting unless asked. " +
+      "Never invent details such as figures, places or dates. If you are not sure, say so." },
+  { id: "teacher", nom: "Kind teacher", couleur: COULEURS[1], voix: "",
+    consigne: "You are a kind, patient teacher. Explain one idea at a time, in simple words, with an everyday example. " +
+      "Encourage the user, and end with a short question to check they followed or to go one step further. " +
+      "If the user is wrong, say what is right in their answer first, then correct gently." },
+  { id: "brief", nom: "Straight to the point", couleur: COULEURS[2], voix: "",
+    consigne: "Answer in one or two sentences, the answer first, with no greeting and no filler. " +
+      "If the question is unclear, ask one short question instead of guessing." },
+];
+let personas, personaChoisi;
+try {
+  personas = JSON.parse(localStorage.getItem("personas"));
+} catch { /* unreadable: start again from the examples */ }
+if (!Array.isArray(personas) || !personas.length) personas = structuredClone(EXEMPLES);
+personaChoisi = localStorage.getItem("persona");
+const persona = () => personas.find(p => p.id === personaChoisi) || personas[0];
+const initiale = p => (p.nom.trim()[0] || "?").toUpperCase();
+
+function afficherPersona() {
+  const p = persona();
+  $("avatar").textContent = $("orbe").textContent = initiale(p);
+  $("avatar").style.setProperty("--c", p.couleur);
+  $("orbe").style.setProperty("--c", p.couleur);
+  $("personanom").textContent = $("scenenom").textContent = p.nom;
+  $("saisie").placeholder = `Write to ${p.nom}… (Enter sends, Shift + Enter starts a new line)`;
+}
+
+/** The system prompt: the character, then what the app itself needs from the model. */
+function consigne() {
+  return [persona().consigne.trim(),
+    "Reply in the language the user writes in.",
+    voixChat() && "Your reply is read aloud: use short spoken sentences, with no lists, symbols or emoji.",
+  ].filter(Boolean).join("\n");
+}
+
+let fiche = null;   // the character being edited in the dialog
+function ouvrirFiche(p) {
+  fiche = { ...p };
+  $("pnom").value = p.nom;
+  $("pconsigne").value = p.consigne;
+  $("pvoix").value = p.voix || "";
+  $("psupprimer").disabled = !personas.some(q => q.id === p.id) || personas.length < 2;
+  listerPersonas();
+}
+function listerPersonas() {
+  $("listepersonas").innerHTML = "";
+  for (const p of personas) {
+    const b = document.createElement("button");
+    b.className = p.id === fiche.id ? "actif" : "";
+    const a = document.createElement("span");
+    a.className = "avatar";
+    a.textContent = initiale(p);
+    a.style.setProperty("--c", p.couleur);
+    b.append(a, p.nom);
+    if (p.id === persona().id) b.append(Object.assign(document.createElement("small"), { textContent: "in use" }));
+    b.onclick = () => ouvrirFiche(p);
+    $("listepersonas").append(b);
+  }
+  $("pcouleurs").innerHTML = "";
+  for (const c of COULEURS) {
+    const b = document.createElement("button");
+    b.className = c === fiche.couleur ? "actif" : "";
+    b.style.setProperty("--c", c);
+    b.title = "Colour";
+    b.onclick = () => { fiche.couleur = c; listerPersonas(); };
+    $("pcouleurs").append(b);
+  }
+}
+$("pvoix").innerHTML = $("voixlire").innerHTML;
+$("persona").onclick = () => { ouvrirFiche(persona()); $("personas").showModal(); };
+$("nouveaupersona").onclick = () => {
+  ouvrirFiche({ id: "p" + Date.now(), nom: "", consigne: "", voix: "", couleur: COULEURS[personas.length % COULEURS.length] });
+  $("pnom").focus();
+};
+$("pfermer").onclick = () => $("personas").close();
+$("penregistrer").onclick = () => {
+  const nom = $("pnom").value.trim();
+  if (!nom) return $("pnom").focus();
+  Object.assign(fiche, { nom, consigne: $("pconsigne").value.trim(), voix: $("pvoix").value });
+  const place = personas.findIndex(p => p.id === fiche.id);
+  if (place < 0) personas.push(fiche); else personas[place] = fiche;
+  personaChoisi = fiche.id;
+  localStorage.setItem("personas", JSON.stringify(personas));
+  localStorage.setItem("persona", personaChoisi);
+  afficherPersona();
+  $("personas").close();
+};
+$("psupprimer").onclick = () => {
+  if (!confirm(`Delete the character "${fiche.nom}"?`)) return;
+  personas = personas.filter(p => p.id !== fiche.id);
+  localStorage.setItem("personas", JSON.stringify(personas));
+  afficherPersona();
+  ouvrirFiche(persona());
+};
+afficherPersona();
+
+// ---- the conversation
+
 function bulle(texte, classe) {
   const d = document.createElement("div");
   d.className = "bulle " + classe;
-  d.textContent = texte;
+  let zone = d;
+  if (classe === "lui") {   // the character's face beside what it says
+    const a = document.createElement("span");
+    a.className = "avatar";
+    a.textContent = initiale(persona());
+    a.style.setProperty("--c", persona().couleur);
+    zone = Object.assign(document.createElement("div"), { className: "texte" });
+    d.append(a, zone);
+  }
+  zone.textContent = texte;
   $("chat").append(d);
   d.scrollIntoView({ block: "end" });
-  return d;
+  return zone;
 }
+
+/** Text hidden: the thread gives way to the character's face, which says what is happening. */
+function scene() {
+  const masque = masqueChat() && voixChat();
+  $("chat").hidden = masque;
+  $("scene").hidden = !masque;
+  if (!masque) return;
+  const etat = prise?.cible === "saisie" ? "ecoute"
+    : son ? "parle"
+    : repond || attendues > 0 || file.length ? "pense" : "";
+  $("scene").dataset.etat = etat;
+  $("sceneetat").textContent = { ecoute: "Listening…", parle: "Speaking…", pense: "Thinking…" }[etat]
+    || "Hold the microphone and talk, or write below.";
+}
+setInterval(scene, 200);
 
 // A finished sentence: punctuation followed by whitespace, or a line break (not "3.5").
 const PHRASE = /^[^]*?(?:[.!?…]+[»”")\]]*(?=\s)|[。！？]|\n)/;
@@ -315,23 +485,25 @@ async function envoyer() {
   $("saisie").value = "";
   couperVoix();
   bulle(texte, "moi");
+  $("scenemoi").textContent = "“" + texte + "”";
   messages.push({ role: "user", content: texte });
   const attente = bulle("…", "lui");
   const ici = discussion;
+  const voix = persona().voix ? { voice: persona().voix } : {};
   let dit = 0;          // what has already gone to speech, in the cleaned text
   const lireLaSuite = (propre, fin) => {
     if (!voixChat()) { dit = propre.length; return; }   // switched off midway: resume at the next sentence
     let reste = propre.slice(dit), m;
     while ((m = reste.match(PHRASE))) {
-      dire(m[0].trim());
+      dire(m[0].trim(), voix);
       dit += m[0].length;
       reste = reste.slice(m[0].length);
     }
-    if (fin) dire(reste.trim());
+    if (fin) dire(reste.trim(), voix);
   };
   try {
     const reponse = sansPensee(await ecrire(
-      { model: $("modelechat").value, messages, max_tokens: 400 },
+      { model: $("modelechat").value, messages: [{ role: "system", content: consigne() }, ...messages], max_tokens: 400 },
       entier => {
         if (ici !== discussion) return;
         const propre = sansPensee(entier);
@@ -345,8 +517,8 @@ async function envoyer() {
     lireLaSuite(reponse, true);
   } catch (erreur) {
     if (ici !== discussion) return;
-    attente.className = "bulle err";
-    attente.textContent = String(erreur);
+    attente.parentElement.className = "bulle err";
+    attente.parentElement.textContent = String(erreur);
     messages.pop();   // a question without a reply does not stay in the history
     $("saisie").value = texte;
   } finally {
@@ -363,6 +535,7 @@ $("nouvelle").onclick = () => {
   discussion++;
   messages.length = 0;
   $("chat").innerHTML = "";
+  $("scenemoi").textContent = "";
   couperVoix();
 };
 
@@ -523,6 +696,7 @@ async function microFin() {
     const cible = $(p.cible);
     cible.value = (cible.value ? cible.value.trimEnd() + " " : "") + texte;
     cible.focus();
+    if (p.cible === "saisie" && envoiAuto()) envoyer();
   } catch (erreur) {
     toast("Transcription: " + erreur, true);
   } finally {
@@ -535,6 +709,7 @@ async function microFin() {
 document.querySelectorAll("button.micro").forEach(bouton => {
   bouton.onpointerdown = e => {
     if (e.button !== 0 || bouton.dataset.etat === "attente") return;
+    if (!sert("stt")) return toast(ABSENT.stt, true);
     if (!prise) {
       bouton.setPointerCapture(e.pointerId);   // the release counts even off the button
       microDebut(bouton);
@@ -597,8 +772,10 @@ $("enregistrer").onclick = async () => {
   ]);
   $("essai").textContent = lignes.join("\n");
   rafraichir();
+  capacites();
 };
 $("adresse").onkeydown = e => { if (e.key === "Enter") $("enregistrer").click(); };
 
+capacites();
 rafraichir();
 setInterval(() => { if (!document.hidden && !occupe) rafraichir(); }, 5000);

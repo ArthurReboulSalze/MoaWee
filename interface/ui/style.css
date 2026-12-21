@@ -96,3 +96,44 @@ button.micro[data-etat=attente] .ic { animation:tourne .9s linear infinite; }
 .toast { background:#262d35; border:1px solid var(--bord); border-left:3px solid var(--rose);
          border-radius:8px; padding:8px 14px; font-size:13.5px; max-width:60vw; }
 .toast.erreur { border-left-color:var(--rouge); }
+
+/* Chat: the character, its options, and its face when the text is hidden. */
+.persona { gap:8px; padding:4px 10px 4px 4px; border-radius:20px; }
+.avatar { width:28px; height:28px; border-radius:50%; display:grid; place-items:center; flex:none;
+          background:var(--c, var(--rose)); color:#fff; font-weight:700; font-size:14px; }
+.options { display:flex; flex-wrap:wrap; gap:8px; align-items:center; }
+.options .bascule { background:none; border-color:transparent; padding:3px 6px; font-size:12.5px; }
+.options .bascule:hover:not(:disabled) { border-color:var(--bord); }
+.bulle.lui { display:flex; gap:10px; align-items:flex-start; }
+.bulle.lui .avatar { width:24px; height:24px; font-size:12px; margin-top:1px; }
+.bulle.lui .texte { min-width:0; }
+.scene { flex:1; min-height:0; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:10px; }
+.scene #scenenom { font-size:17px; margin-top:8px; }
+.scene #scenemoi { max-width:70%; text-align:center; font-style:italic; }
+.orbe { width:124px; height:124px; border-radius:50%; background:var(--c, var(--rose)); display:grid; place-items:center;
+        color:#fff; font-size:50px; font-weight:700; position:relative; transition:transform .25s; }
+.orbe::before, .orbe::after { content:""; position:absolute; inset:0; border-radius:50%; border:2px solid var(--c, var(--rose)); opacity:0; }
+.scene[data-etat=parle] .orbe::before { animation:onde 1.6s ease-out infinite; }
+.scene[data-etat=parle] .orbe::after { animation:onde 1.6s ease-out .8s infinite; }
+.scene[data-etat=pense] .orbe { animation:respire 1.5s ease-in-out infinite; }
+.scene[data-etat=ecoute] .orbe { transform:scale(1.08); }
+.scene[data-etat=ecoute] .orbe::before { opacity:.5; inset:-10px; }
+@keyframes onde { from { transform:scale(1); opacity:.7; } to { transform:scale(1.75); opacity:0; } }
+@keyframes respire { 50% { transform:scale(.93); opacity:.7; } }
+
+dialog { background:var(--carte); color:var(--texte); border:1px solid var(--bord); border-radius:14px; padding:0;
+         width:min(760px, 92vw); margin:auto; }
+dialog::backdrop { background:rgba(0,0,0,.55); }
+.dlg { display:flex; min-height:380px; }
+.dlgliste { width:210px; flex:none; border-right:1px solid var(--bord); padding:14px; display:flex; flex-direction:column; gap:8px; }
+#listepersonas { display:flex; flex-direction:column; gap:4px; flex:1; overflow-y:auto; max-height:52vh; }
+#listepersonas button { background:none; border-color:transparent; gap:8px; text-align:left; padding:5px 6px; }
+#listepersonas button.actif { background:#262d35; border-color:var(--bord); }
+#listepersonas button small { color:var(--rose); margin-left:auto; }
+.dlgfiche { flex:1; min-width:0; padding:14px; display:flex; flex-direction:column; gap:12px; }
+.champ { display:flex; flex-direction:column; gap:5px; font-size:12.5px; color:var(--doucement); }
+.champ input[type=text] { flex:none; }
+.champ textarea { background:#191b20; font-size:13.5px; }
+#pcouleurs { display:inline-flex; gap:6px; }
+#pcouleurs button { width:20px; height:20px; padding:0; border-radius:50%; background:var(--c); border:2px solid transparent; }
+#pcouleurs button.actif { border-color:#fff; }
