@@ -1,144 +1,158 @@
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/logo/logo-on-dark.svg">
+    <img src="assets/logo/logo-light.svg" alt="MoaWee" width="220">
+  </picture>
+</p>
+
 # MoaWee
 
-**Un petit serveur d'IA à la maison : il écoute, traduit, discute et parle, sur une machine de 4 Go.**
+**A small AI server for your home: it listens, translates, chats and speaks, on a 4 GB machine.**
 
-*In English: MoaWee is a small self-hosted model server (speech-to-text, translation, chat, text-to-speech)
-behind a single OpenAI-compatible address, built to run on a 4 GB Orange Pi Zero 3W. Its first client is
-[this fork of Handy](https://github.com/ArthurReboulSalze/Handy).*
+MoaWee is a self-hosted model server (speech-to-text, translation, chat, text-to-speech)
+behind a single OpenAI-compatible address. It is built to run on a 4 GB Orange Pi Zero 3W.
+Its first client is [this fork of Handy](https://github.com/ArthurReboulSalze/Handy).
 
-## Les quatre rôles
+## The four roles
 
-| Rôle | Service | Port | Modèle par défaut |
+| Role | Service | Port | Default model |
 |---|---|---|---|
-| Écouter (voix → texte) | `transcription` | 8882 | Cohere Transcribe 2.0 Nano |
-| Traduire | `plamo` | 8881 (local) | PLaMo 3 Translate 0.8B |
-| Discuter | `chat` | 8883 (local) | LFM3 1.7B |
-| Parler (texte → voix) | `voix` | 8880 | Piper, voix `jessica` |
+| Listen (speech → text) | `transcription` | 8882 | Cohere Transcribe 2.0 Nano |
+| Translate | `plamo` | 8881 (local) | PLaMo 3 Translate 0.8B |
+| Chat | `chat` | 8883 (local) | LFM3 1.7B |
+| Speak (text → speech) | `voix` | 8880 | Piper, voice `jessica` |
 
-S'y ajoutent `pipeline` (8884), la passerelle qui donne accès à tout par une
-seule adresse, et `panneau` (8890), l'interface web, en
+Two more services complete them: `pipeline` (8884), the gateway that serves
+everything from one address, and `panneau` (8890), the web panel, at
 `https://orangepizero3w.local:8890`.
 
-MoaWee ne dépend d'aucun programme : tout ce qui sait parler à l'API d'OpenAI
-peut s'y brancher. Le format d'échange est décrit dans [FORMAT.md](FORMAT.md).
+MoaWee doesn't depend on any one program: anything that speaks the OpenAI API
+can use it. The exchange format is described in [FORMAT.md](FORMAT.md).
 
-## Avec Handy
+## With Handy
 
-[Notre version de Handy](https://github.com/ArthurReboulSalze/Handy), l'application
-de dictée de [cjpais](https://github.com/cjpais/Handy), est le premier client de MoaWee :
+[Our version of Handy](https://github.com/ArthurReboulSalze/Handy), the dictation
+app by [cjpais](https://github.com/cjpais/Handy), is MoaWee's first client:
 
-- la dictée est transcrite par le serveur, en streaming pendant qu'on parle ;
-- le texte peut ensuite être traduit par PLaMo ou reformulé par un modèle de discussion ;
-- quand la mémoire ne suffit pas, Handy l'explique dans la langue de l'utilisateur.
+- dictation is transcribed by the server, streamed while you speak;
+- the text can then be translated by PLaMo or rephrased by a chat model;
+- when the server runs out of memory, Handy explains it in the user's language.
 
-Machine actuelle : Orange Pi Zero 3W (4 Go de RAM), sur le réseau local
-seulement. Le réseau n'est pas chiffré et les services n'ont pas de mot de
-passe : ne pas les exposer à Internet.
+Current machine: an Orange Pi Zero 3W (4 GB of RAM), on the local network
+only. Traffic isn't encrypted and the services have no password: don't expose
+them to the Internet.
 
-## Contenu
+## Contents
 
-Les dossiers reprennent ceux du compte `orangepi` sur la machine.
+The folders mirror the `orangepi` account's on the machine.
 
-| Dossier | Sur la machine |
+| Folder | On the machine |
 |---|---|
 | `transcription/`, `voix/`, `chat/`, `pipeline/`, `panneau/` | `~/` |
 | `bin/` (`serviceictl`, `menu-pi`) | `~/.local/bin/` |
 | `systemd/` | `~/.config/systemd/user/` |
 
-Les modèles, les environnements Python, `llama.cpp` et les fichiers `.env` ne
-sont pas dans le dépôt. `voixctl`, `plamoctl`, `chatctl` et `transcriptionctl`
-sont des liens vers `serviceictl`.
+Models, Python environments, `llama.cpp` and `.env` files aren't in the
+repository. `voixctl`, `plamoctl`, `chatctl` and `transcriptionctl` are links
+to `serviceictl`.
 
-## Un seul modèle de texte à la fois
+## One text model at a time
 
-La machine n'a pas la mémoire pour garder le traducteur et un modèle de
-discussion ensemble. La passerelle charge celui qu'on lui demande et décharge
-l'autre. La voix ne se charge qu'à sa première demande. Un gros modèle
-(Ministral, Gemma) se charge seul : la transcription et
-la voix s'arrêtent, puis reviennent à la première demande qui en a besoin. Le
-choix du modèle de la vue Discussion du panneau passe par là aussi.
+The machine doesn't have the memory to keep the translator and a chat model
+loaded together. The gateway loads the one asked for and unloads the other.
+Speech loads only on its first request. A large model (Ministral, Gemma) loads
+alone: transcription and speech stop, then come back on the first request that
+needs them. The model picker in the panel's Chat view goes through the gateway
+too.
 
-Avant chaque chargement, la passerelle lit la mémoire libre de la machine et la
-fiche du modèle (`CATALOGUE` dans `pipeline/passerelle.py`, mémoire mesurée au
-pic du chargement). Si le modèle ne tient pas avec la transcription et la voix,
-elle les décharge d'abord ; s'il ne tient toujours pas, elle refuse avec
-l'erreur `insufficient_memory` au lieu de figer la machine. En dernier recours,
-les services de modèles ont un plafond de mémoire (`MemoryMax`) : celui qui
-déborde est arrêté seul. Au démarrage, seul le traducteur est chargé ; `chat.service` n'a pas
-de démarrage automatique, et allumer l'un à la main éteint l'autre.
+Before each load, the gateway reads the machine's free memory and the model's
+entry (`CATALOGUE` in `pipeline/passerelle.py`, memory measured at the loading
+peak). If the model doesn't fit alongside transcription and speech, it unloads
+them first; if it still doesn't fit, it refuses with an `insufficient_memory`
+error instead of freezing the machine. As a last resort, the model services
+have a memory cap (`MemoryMax`): the one that overflows is stopped on its own.
+At startup only the translator is loaded; `chat.service` doesn't start on its
+own, and starting one of the two by hand stops the other.
 
-## Cœurs et vitesse
+## Cores and speed
 
-Mesuré sur l'Orange Pi Zero 3W (8 cœurs Cortex-A55), modèles déchargés :
+Measured on the Orange Pi Zero 3W (8 Cortex-A55 cores), all models unloaded:
 
-| Service | Cœurs | Pourquoi |
+| Service | Cores | Why |
 |---|---|---|
-| Transcription | tous | 17,9 s d'audio en 5,3 s (7,0 s avec 4 cœurs) |
-| Voix | tous | 11 s de parole en 1,7 s |
-| PLaMo | 2 | limité par la mémoire ; avec plus, il gêne la transcription |
-| Discussion, lire la demande | tous | plus de cœurs, plus vite |
-| Discussion, écrire la réponse | 2 (Ministral : 6) | plus de cœurs, plus lent |
+| Transcription | all | 17.9 s of audio in 5.3 s (7.0 s with 4 cores) |
+| Speech | all | 11 s of speech in 1.7 s |
+| PLaMo | 2 | memory-bound; with more, it slows transcription down |
+| Chat, reading the prompt | all | more cores, faster |
+| Chat, writing the answer | 2 (Ministral: 6) | more cores, slower |
 
-`TRANSCRIBE_THREADS`, `VOIX_THREADS` et `CHAT_THREADS` (écriture) changent ces
-réglages sur une autre machine : les bons chiffres dépendent d'elle.
+`TRANSCRIBE_THREADS`, `VOIX_THREADS` and `CHAT_THREADS` (writing) change these
+on another machine: the right numbers depend on it.
 
-## Brancher un programme
+## Connecting a program
 
-Dans un programme compatible avec l'API d'OpenAI : adresse
-`http://orangepizero3w.local:8884/v1`, n'importe quelle clé, et un modèle parmi
-`transcription`, `voix`, `plamo-3-translate`, `lfm3-1.7b`… ou un rôle comme
+In any program compatible with the OpenAI API: address
+`http://orangepizero3w.local:8884/v1`, any key, and a model among
+`transcription`, `voix`, `plamo-3-translate`, `lfm3-1.7b`… or a role such as
 `traduction:en`.
 
-## Tester
+## Tests
 
     python -m unittest discover tests
 
-Les tests utilisent de faux services : ni modèle ni machine nécessaires.
+The tests use fake services: no model or machine needed.
 
-## Installer sur une machine
+## Installing on a machine
 
-Le dépôt contient le code et les services, pas le reste. À préparer d'abord :
+The repository holds the code and the services, not the rest. Prepare first:
 
-- `llama.cpp` compilé dans `~/llama.cpp` ;
-- un environnement Python dans `~/transcription/venv` (`transcribe-cpp`, `numpy`,
-  `soundfile`, `soxr`) et un autre dans `~/piper/venv` pour la voix (Piper,
-  `onnxruntime`, `numpy`, `soundfile`, `soxr`) ;
-- les modèles dans `~/transcription/models`, `~/plamo/models`, `~/chat/models`
-  et `~/piper/voix`.
+- `llama.cpp` built in `~/llama.cpp`;
+- a Python environment in `~/transcription/venv` (`transcribe-cpp`, `numpy`,
+  `soundfile`, `soxr`) and another in `~/piper/venv` for speech (Piper,
+  `onnxruntime`, `numpy`, `soundfile`, `soxr`);
+- the models in `~/transcription/models`, `~/plamo/models`, `~/chat/models`
+  and `~/piper/voix`.
 
-Puis copier les dossiers à leur place (tableau ci-dessus) et lancer :
+Then copy the folders to their place (table above) and run:
 
     systemctl --user daemon-reload
     systemctl --user enable --now transcription plamo pipeline
 
-`voix` et `chat` restent désactivés : la passerelle les charge à la demande.
-`systemd/panneau.service` est à adapter (voir Points connus).
+`voix` and `chat` stay disabled: the gateway loads them on demand.
+`systemd/panneau.service` needs adapting (see Known issues).
 
-## Panneau en HTTPS
+## Panel over HTTPS
 
-Le micro du navigateur n'est permis que sur une page sécurisée : le panneau est
-donc servi en HTTPS, avec un certificat signé par une autorité propre à ce PC.
+Browsers only allow the microphone on a secure page, so the panel is served
+over HTTPS, with a certificate signed by an authority of this PC's own.
 
-- `outils/certificats.py` crée l'autorité une fois (`~/.moawee/ca`, sa clé ne
-  quitte pas le PC) et le certificat du panneau. Elle ne peut signer que pour
-  `orangepizero3w.local` et `192.168.1.40`.
-- Le certificat et sa clé vont dans `~/panneau/tls/` sur la machine (hors dépôt).
-- Sur chaque appareil qui ouvre le panneau, l'autorité est ajoutée aux
-  certificats de confiance. Windows, pour le compte courant :
+- `outils/certificats.py` creates the authority once (`~/.moawee/ca`; its key
+  never leaves the PC) and the panel's certificate. It can only sign for
+  `orangepizero3w.local` and `192.168.1.40`.
+- The certificate and its key go in `~/panneau/tls/` on the machine (outside
+  the repository).
+- On each device that opens the panel, the authority is added to the trusted
+  certificates. On Windows, for the current account:
   `certutil -user -addstore Root %USERPROFILE%\.moawee\ca\ca.crt`.
-- Le certificat du panneau expire le 24/03/2029 : relancer le script avec les
-  mêmes noms, recopier les deux fichiers, puis redémarrer `panneau`.
+- The panel's certificate expires on 2029-03-24: run the script again with
+  the same names, copy both files over, then restart `panneau`.
 
-## Points connus
+## Known issues
 
-- Le panneau n'a pas de mot de passe : tout appareil du réseau peut allumer
-  ou éteindre les services.
-- `systemd/transcription.service` annonce `127.0.0.1` dans sa description,
-  alors que le service écoute sur tout le réseau local.
-- `systemd/panneau.service` contient le chemin `/home/orangepi` en dur.
+- The panel has no password: any device on the network can start or stop the
+  services.
+- `systemd/transcription.service` says `127.0.0.1` in its description, while
+  the service listens on the whole local network.
+- `systemd/panneau.service` has the `/home/orangepi` path hard-coded.
 
-## Licences des modèles
+## Logo
 
-PLaMo est sous licence PLaMo Community (usage personnel et non commercial
-gratuit). Aucun modèle n'est distribué ici : chacun garde sa licence, à lire avant
-de l'utiliser.
+The logo is in [`assets/logo`](assets/logo): versions for light and dark
+backgrounds (SVG and PNG), the symbol alone, and the app icon
+(`icon.svg`, PNGs from 32 to 1024 px, `moawee.ico`).
+
+## Model licenses
+
+PLaMo is under the PLaMo Community License (free for personal, non-commercial
+use). No model is distributed here: each keeps its own license, to read before
+using it.
