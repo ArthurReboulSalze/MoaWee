@@ -1,137 +1,90 @@
 <p align="center">
-  <img src="assets/logo/icon-rounded.svg" alt="MoaWee logo" width="160">
+  <img src="assets/logo/icon-light-rounded.svg" alt="MoaWee logo" width="150">
 </p>
 
 <h1 align="center">MoaWee</h1>
 
-<p align="center"><b>Tiny AI server</b></p>
+<p align="center"><b>Tiny AI server</b><br>It listens, translates, chats and speaks, on a 4 GB board.</p>
 
-<p align="center">It listens, translates, chats and speaks, on a 4 GB board.</p>
+<p align="center">
+  <img src="https://img.shields.io/badge/server-Linux%20ARM64-1F2126?logo=linux&logoColor=white" alt="Server: Linux ARM64">
+  <img src="https://img.shields.io/badge/board-Orange%20Pi%20Zero%203W-E55875" alt="Board: Orange Pi Zero 3W">
+  <img src="https://img.shields.io/badge/API-OpenAI%20compatible-1F2126" alt="API: OpenAI compatible">
+  <img src="https://img.shields.io/badge/Python-3.9-1F2126?logo=python&logoColor=white" alt="Python 3.9">
+  <img src="https://img.shields.io/badge/desktop%20app-Rust%20%2B%20Tauri-1F2126?logo=rust&logoColor=white" alt="Desktop app: Rust and Tauri">
+</p>
 
 MoaWee is a self-hosted model server: speech-to-text, translation, chat and
 text-to-speech behind a single OpenAI-compatible address, on your own network.
 It runs on an Orange Pi Zero 3W: 8 small Cortex-A55 cores, 4 GB of RAM, no GPU.
+Only Linux on ARM64 is supported for now.
 
 **Three models stay loaded at the same time:** one listens, one translates or
-chats, one speaks. Every service has its own number of cores, weighed one by one
-on this board, so the three can work side by side. The question behind it: how
-far can such a small computer go?
+chats, one speaks, each on the number of cores weighed for it on this board.
+The question behind it: how far can such a small computer go?
 
 ## Three models at once
 
-| Loaded together | Model | Memory |
-|---|---|---|
-| Listen | Cohere Transcribe 2.0 Nano | 445 MB |
-| Translate | PLaMo 3 Translate 0.8B | 707 MB |
-| Speak | Piper, voice `jessica` | 431 MB |
-| Still free | | 1.9 GB |
+| Role | Model | Memory | Cores |
+|---|---|---|---|
+| Listen | Cohere Transcribe 2.0 Nano | 445 MB | all |
+| Translate | PLaMo 3 Translate 0.8B | 707 MB | 2 |
+| Speak | Piper, voice `jessica` | 431 MB | all |
+| Chat, instead of translating | LFM3 1.7B | 1.4 GB | 2 to write, all to read |
 
-A small chat model (LFM3 1.7B, 1.4 GB) fits in the translator's place, with
-transcription and speech still loaded. The translator and the chat model take
-turns: the gateway loads the one a request asks for.
+Listening, translating and speaking together leave 1.9 GB free. The translator
+and the chat model take turns: the gateway loads the one a request asks for. A
+big chat model (Gemma 4 E2B, Ministral 3 3B) loads alone, and transcription and
+speech come back on the next request that needs them.
 
-Given at the same moment 19.7 s of speech to transcribe, two sentences to
-translate and 10 s of audio to speak, the three finish within 12.2 s. One after
-the other, they take 10.5 s. They share the same 8 cores, so running together
-doesn't make each task faster; what it brings is that no request waits for a
-model to load, and that a chain overlaps its steps: speech reads the first
-sentence while the next one is still being written.
+Cores were weighed one by one: writing text is limited by memory, not by
+computing. LFM3 writes 6.4 tokens/s on 1 core, **8.6 on 2**, and 7.5 on 8.
+`TRANSCRIBE_THREADS`, `VOIX_THREADS` and `CHAT_THREADS` retune them for another
+board.
 
-### Translation: fast or big
-
-Translation has two paths, and MoaWee balances memory between them.
-
-| Translator | Two sentences (31 to 36 tokens) | With transcription and speech |
-|---|---|---|
-| PLaMo 3 Translate 0.8B | 2.9 s | yes |
-| LFM3 1.7B | 5.3 s | yes |
-| Qwen3.5 2B | 5.9 s | yes |
-| Gemma 4 E2B | 6.7 s | no: loads alone |
-| Ministral 3 3B | 10.8 s | no: loads alone |
-
-A big model (Gemma, Ministral) needs the memory of all three and loads alone:
-transcription and speech stop, then come back on the first request that needs
-them, in its place. Fine for a long chat or a careful translation, not for
-dictation.
-
-## What you can chain
-
-One call is enough to run several models in a row (`/v1/pipeline`, described in
-[FORMAT.md](FORMAT.md)), with each step streamed as soon as it is ready.
-
-| You | The path | On the board |
-|---|---|---|
-| Speak | speech → text | about 1 s |
-| Speak, read it in another language | speech → text → translation | about 2 s |
-| Speak, hear it in another language | speech → text → translation → speech | first spoken word after about 3 s |
-| Ask aloud, hear the answer | speech → text → chat → speech | first words after about 1 s, first spoken sentence after 7 to 12 s |
-| Type to chat | text → chat | streamed, optionally read aloud |
-
-Measured over the local network with a short sentence (3 to 4 s of speech, from
-a synthetic voice), French to English, with the models already loaded. The chat
-model was LFM3 1.7B. Loading takes longer the first time: 22 s for the whole
-translation chain from a cold start, and about 12 s more when the translator
-has to replace a chat model in memory.
+Asked at the same moment, the three share the 8 cores: they finish in 12.2 s,
+against 10.5 s one after the other. The gain is elsewhere: no request waits for
+a model to load, and a chain overlaps its steps, reading one sentence aloud
+while the next is being written.
 
 ## Speed
 
-Measured on the board on 2026-12-21, median of 3 runs, other models unloaded
-unless stated.
+Measured on the board on 2026-12-21, median of 3. Transcription runs at
+**3.4× real time** (17.9 s of audio in 5.3 s), speech at **6.6×** (11.3 s in 1.7 s).
 
-| Task | Time | Speed |
-|---|---|---|
-| Transcribe 3.4 s / 8.9 s / 17.9 s of audio | 1.0 s / 2.5 s / 5.3 s | 3.4× real time |
-| Speak 11.3 s of audio | 1.7 s | 6.6× real time |
-
-Text models, reading a prompt of about 170 tokens and writing 96:
-
-| Model | Reads | Writes | First word | Memory |
-|---|---|---|---|---|
-| PLaMo 3 Translate 0.8B | 54 tokens/s | 18.5 tokens/s | under 1.5 s | 0.7 GB |
-| LFM3 1.7B | 61 tokens/s | 8.7 tokens/s | 2.9 s | 1.4 GB |
-| Qwen3.5 2B | 51 tokens/s | 6.9 tokens/s | 3.3 s | 1.8 GB |
-| Gemma 4 E2B | 98 tokens/s | 5.9 tokens/s | 1.7 s | 3.0 GB |
-| Ministral 3 3B | 29 tokens/s | 3.9 tokens/s | 5.4 s | 2.8 GB |
-
-PLaMo was measured on a 68-token text, with transcription loaded beside it.
-
-### Weighed core by core
-
-More threads isn't always faster on a small board: writing an answer is limited
-by memory, not by computing, and the models slow each other down. LFM3 1.7B
-writes 6.4 tokens/s on 1 core, **8.6 on 2**, 7.9 on 4 or 6, and 7.5 on 8. Each
-service got the setting that measured best.
-
-| Service | Cores | Why |
-|---|---|---|
-| Transcription | all | 17.9 s of audio in 5.3 s, against 7.0 s with 4 cores |
-| Speech | all | the fastest, even while a text model is writing |
-| PLaMo (translation) | 2 | more gain nothing and slow transcription down |
-| Chat, reading the prompt | all | more cores, faster |
-| Chat, writing the answer | 2 (Ministral: 6) | more cores, slower |
-
-The right numbers depend on the machine. `TRANSCRIBE_THREADS`, `VOIX_THREADS`
-and `CHAT_THREADS` (writing) change them, so another board can be measured and
-tuned the same way.
-
-## The four roles
-
-| Role | Service | Port | Default model |
+| Text model | Writes (tokens/s) | Reads (tokens/s) | Translates two sentences |
 |---|---|---|---|
-| Listen (speech → text) | `transcription` | 8882 | Cohere Transcribe 2.0 Nano |
-| Translate | `plamo` | 8881 (local) | PLaMo 3 Translate 0.8B |
-| Chat | `chat` | 8883 (local) | LFM3 1.7B |
-| Speak (text → speech) | `voix` | 8880 | Piper, voice `jessica` |
+| PLaMo 3 Translate 0.8B | 18.5 | 54 | 2.9 s |
+| LFM3 1.7B | 8.7 | 61 | 5.3 s |
+| Qwen3.5 2B | 6.9 | 51 | 5.9 s |
+| Gemma 4 E2B ¹ | 5.9 | 98 | 6.7 s |
+| Ministral 3 3B ¹ | 3.9 | 29 | 10.8 s |
 
-Two more services complete them: `pipeline` (8884), the gateway that serves
-everything from one address, and `panneau` (8890), the web panel.
+¹ Loads alone (3.0 and 2.8 GB).
+
+## What you can chain
+
+One call to `/v1/pipeline` ([FORMAT.md](FORMAT.md)) runs several models in a
+row and streams each step. For a short sentence, models loaded:
+
+| Path | First result |
+|---|---|
+| speech → text | 1 s |
+| speech → text → translation | 2 s |
+| speech → text → translation → speech | 3 s to the first spoken word |
+| speech → text → chat → speech | 1 s to the first word, 7 to 12 s to the first spoken sentence |
+
+Typed chat is streamed and can be read aloud too. From a cold start, the first
+translation chain takes 22 s.
 
 ## Two interfaces
 
-Both are in French for now.
+Both are in French for now. The gateway (`pipeline`, port 8884) serves every
+model from one address; each model is its own service (`transcription` 8882,
+`plamo` 8881, `chat` 8883, `voix` 8880).
 
-- **Web panel**, at `https://orangepizero3w.local:8890`: services, translation
-  and memory monitor, from any browser on the network.
+- **Web panel** (`panneau`), at `https://orangepizero3w.local:8890`: services,
+  translation and memory monitor, from any browser on the network.
 - **Desktop app**, in [`interface/`](interface), written in Rust with
   [Tauri](https://tauri.app/): service control, chat, dictation, translation and
   text-to-speech. The web panel's Chat view is greyed out and points to it.
@@ -190,23 +143,17 @@ Models, Python environments, `llama.cpp` and `.env` files aren't in the
 repository. `voixctl`, `plamoctl`, `chatctl` and `transcriptionctl` are links
 to `serviceictl`.
 
-## One text model at a time
+## Memory safety
 
-The machine doesn't have the memory to keep the translator and a chat model
-loaded together. The gateway loads the one asked for and unloads the other.
-Speech loads only on its first request. A large model (Ministral, Gemma) loads
-alone: transcription and speech stop, then come back on the first request that
-needs them. The model picker in the desktop app's Chat view goes through the
-gateway too.
-
-Before each load, the gateway reads the machine's free memory and the model's
+At startup, transcription and the translator are loaded; speech loads on its
+first request, then stays. Before each load, the gateway reads the machine's free memory and the model's
 entry (`CATALOGUE` in `pipeline/passerelle.py`, memory measured at the loading
 peak). If the model doesn't fit alongside transcription and speech, it unloads
 them first; if it still doesn't fit, it refuses with an `insufficient_memory`
 error instead of freezing the machine. As a last resort, the model services
 have a memory cap (`MemoryMax`): the one that overflows is stopped on its own.
-At startup only the translator is loaded; `chat.service` doesn't start on its
-own, and starting one of the two by hand stops the other.
+`chat.service` doesn't start on its own, and starting the translator or the
+chat model by hand stops the other.
 
 ## Installing on a machine
 
@@ -262,7 +209,7 @@ The tests use fake services: no model or machine needed.
 
 The logo is in [`assets/logo`](assets/logo): versions for light and dark
 backgrounds (SVG and PNG), the symbol alone, and the app icon
-(`icon.svg`, `icon-rounded.svg`, PNGs from 32 to 1024 px, `moawee.ico`).
+(`icon.svg`, `icon-rounded.svg`, `icon-light-rounded.svg`, PNGs from 32 to 1024 px, `moawee.ico`).
 
 ## Model licenses
 
