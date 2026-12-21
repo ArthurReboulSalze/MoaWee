@@ -2,6 +2,7 @@
 """Passerelle MoaWee : une seule adresse pour écouter, traduire, discuter et parler.
 
 GET  /v1/models                les rôles disponibles
+GET  /v1/capabilities          what this machine serves (docs/spec-v2.md)
 POST /v1/audio/transcriptions  voix -> texte            (format OpenAI)
 POST /v1/chat/completions      discussion, traduction   (format OpenAI)
 POST /v1/audio/speech          texte -> voix            (format OpenAI)
@@ -16,6 +17,7 @@ import base64
 import hmac
 import json
 import os
+import platform
 import re
 import socket
 import subprocess
@@ -32,6 +34,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlencode, urlsplit
 
+VERSION = "0.2.0"  # of this server: /health and /v1/capabilities give it
+SPEC = 2           # of the interface it speaks, docs/spec-v2.md
 PORT = int(os.environ.get("MOAWEE_PORT", "8884"))
 SERVICES = {
     "transcription": os.environ.get("MOAWEE_TRANSCRIPTION", "http://127.0.0.1:8882"),
@@ -52,23 +56,94 @@ ALIAS = {
     "gpt-4o-mini-transcribe": "transcription",
     "tts-1": "voix", "tts-1-hd": "voix", "gpt-4o-mini-tts": "voix",
 }
+# The four channels, and the grain each one streams its result in (docs/spec-v2.md).
+STREAMING = {"stt": "whole", "tts": "sentences", "translation": "tokens", "llm": "tokens"}
+
+
+def lire_catalogue(chemin):
+    """Reads catalogue/models.json, the only place a model is described: (channels, models).
+
+    Anything missing or wrong stops the gateway at start: a catalogue read by halves
+    would give wrong memory decisions, or a model that nobody can name.
+    """
+    def exiger(condition, message):
+        if not condition:
+            raise SystemExit(f"MoaWee catalogue {chemin}: {message}")
+
+    try:
+        donnees = json.loads(Path(chemin).read_text(encoding="utf-8"))
+    except (OSError, ValueError) as erreur:
+        exiger(False, f"cannot be read ({erreur})")
+    exiger(isinstance(donnees, dict) and isinstance(donnees.get("channels"), dict)
+           and isinstance(donnees.get("models"), dict), "'channels' and 'models' are expected")
+    canaux, modeles = donnees["channels"], donnees["models"]
+    exiger(set(canaux) == set(STREAMING), f"the channels must be {', '.join(STREAMING)}")
+    exiger(all(isinstance(c, dict) for c in canaux.values())
+           and sorted(str(c.get("role")) for c in canaux.values()) == sorted(SERVICES),
+           f"each channel needs its own 'role', among {', '.join(SERVICES)}")
+    for nom, m in modeles.items():
+        def modele(condition, message):
+            exiger(condition, f"model '{nom}': {message}")
+
+        modele(isinstance(m, dict) and nom == nom.strip().lower(), "an object under a lower-case id is expected")
+        servis, fichiers, voix = m.get("channels"), m.get("files", []), m.get("voices", {})
+        modele(isinstance(servis, list) and servis and all(isinstance(c, str) and c in canaux for c in servis),
+               "'channels' must name at least one channel")
+        modele(type(m.get("memory_mb")) is int and m["memory_mb"] > 0, "'memory_mb' must be a number")
+        modele(isinstance(fichiers, list) and all(isinstance(f, str) and f for f in fichiers),
+               "'files' must be a list of file names")
+        modele(isinstance(m.get("languages", []), list), "'languages' must be a list")
+        modele(isinstance(voix, dict)
+               and all(isinstance(v, dict) and isinstance(v.get("language"), str) for v in voix.values()),
+               "each of its 'voices' needs a 'language'")
+        modele(voix or "tts" not in servis, "a tts model needs 'voices'")
+        # Only a voice model does without 'files': it may have one file per voice instead.
+        modele(fichiers or "llm" not in servis and voix
+               and all(isinstance(v.get("file"), str) for v in voix.values()), "'files' missing")
+        defauts = m.get("default_voices", {})
+        modele(isinstance(defauts, dict) and all(isinstance(v, str) and v in voix for v in defauts.values()),
+               "'default_voices' must name its voices")
+    for canal, c in canaux.items():
+        defaut = c.get("default")
+        exiger(isinstance(defaut, str) and canal in modeles.get(defaut, {}).get("channels", ()),
+               f"channel '{canal}': 'default' must be one of its models")
+    # Outside its list a translation model gives the text back as it is, without an error.
+    exiger("languages" in modeles[canaux["translation"]["default"]],
+           "the default translation model needs its 'languages'")
+    return canaux, modeles
+
+
+# MOAWEE_CATALOGUE, or the catalogue/ folder next to pipeline/: the repository's folders are
+# copied as they are to the machine.
+CANAUX, MODELES = lire_catalogue(os.environ.get("MOAWEE_CATALOGUE")
+                                 or Path(__file__).resolve().parent.parent / "catalogue" / "models.json")
+ROLE = {canal: c["role"] for canal, c in CANAUX.items()}  # stt -> transcription
+
+
+def role_de(nom):
+    """Version 1 role of a model. A chat model that also listens or speaks is a chat model."""
+    servis = MODELES[nom]["channels"]
+    return ROLE["llm" if "llm" in servis else servis[0]]
+
+
+MODELE_TRADUCTION = CANAUX["translation"]["default"]
+MODELE_PAR_DEFAUT = CANAUX["llm"]["default"]  # « discussion » sans nom ne charge jamais un gros modèle
 # Fiche des modèles de texte, sous le nom donné aux programmes. Le traducteur ne fait que
 # traduire ; les modèles de discussion suivent une consigne, et savent aussi traduire.
 # « pic_mo » : la mémoire qu'il lui faut, au pic du chargement (mesuré le 20/12/2026 sur
 # l'Orange Pi : PLaMo 720 Mo chargé ; Ministral tué à 1,8 Go pendant son chargement, puis
 # chargé seul). Les modèles chargés en entier (« --load-mode none ») montent à environ
 # 1,5 fois leur fichier ; Gemma, lu en mmap, à la taille de son fichier.
-MODELE_TRADUCTION = "plamo-3-translate"
-CATALOGUE = {
-    MODELE_TRADUCTION: {"role": "traduction", "fichier": None, "pic_mo": 750},
-    "lfm3-1.7b": {"role": "discussion", "fichier": "LFM3-1.7B-QAD-Q4_0.gguf", "pic_mo": 1500},
-    "qwen3.5-2b": {"role": "discussion", "fichier": "Qwen3.5-2B-Q4_0.gguf", "pic_mo": 1750},
-    "ministral-3-3b": {"role": "discussion", "fichier": "Ministral-3-3B-Instruct-2512-Q4_0.gguf", "pic_mo": 2950},
-    "gemma-4-e2b": {"role": "discussion", "fichier": "gemma-4-E2B_q4_0-it.gguf", "pic_mo": 3200},
-}
+# These figures are now « memory_mb » in the catalogue.
+CATALOGUE = {nom: {"role": role_de(nom), "fichier": m["files"][0] if "llm" in m["channels"] else None,
+                   "pic_mo": m["memory_mb"]}
+             for nom, m in MODELES.items() if role_de(nom) in ("discussion", "traduction")}
 MODELES_DISCUSSION = {nom: m["fichier"] for nom, m in CATALOGUE.items() if m["role"] == "discussion"}
+# The channels, and the models of the other channels, are accepted like their role.
+ALIAS.update(ROLE)
+ALIAS.update({nom: role_de(nom) for nom in MODELES if nom not in MODELES_DISCUSSION})
 # La transcription et la voix, chargées en même temps que le texte (voix : plusieurs langues).
-COMBO_MO = {"transcription": 450, "voix": 350}
+COMBO_MO = {ROLE[canal]: MODELES[CANAUX[canal]["default"]]["memory_mb"] for canal in ("stt", "tts")}
 RESERVE_MO = 700  # système, Hermès et un peu de cache, qui ne se libèrent pas
 MARGE_MO = 300    # gardée libre au chargement, pour ne pas finir dans le swap
 
@@ -91,13 +166,24 @@ def memoire_libre():
     raise OSError("MemAvailable absent")
 
 
+def machine():
+    """What /v1/capabilities says of the machine. The tier comes from the memory it can give to models."""
+    memoire, arch = memoire_totale(), platform.machine().lower()
+    palier = next((nom for nom, limite in (("tiny", 4096), ("small", 8192), ("medium", 16384))
+                   if memoire <= limite), "large")
+    # One name per architecture, whatever the system calls it.
+    return {"os": platform.system().lower(), "arch": {"amd64": "x86_64", "arm64": "aarch64"}.get(arch, arch),
+            "cores": os.cpu_count() or 1, "memory_mb": memoire, "tier": palier}
+
+
 def est_lourd(nom):
     """Ne tient pas avec la transcription et la voix : se charge seul, pour discuter."""
-    return CATALOGUE[nom]["pic_mo"] + sum(COMBO_MO.values()) + RESERVE_MO > memoire_totale()
+    # A model that listens or speaks itself does not need the model it stands for.
+    autres = sum(COMBO_MO[ROLE[canal]] for canal in ("stt", "tts") if canal not in MODELES[nom]["channels"])
+    return MODELES[nom]["memory_mb"] + autres + RESERVE_MO > memoire_totale()
 
 
 LOURDS = {nom for nom in CATALOGUE if est_lourd(nom)}
-MODELE_PAR_DEFAUT = "lfm3-1.7b"  # « discussion » sans nom ne charge jamais un gros modèle
 # Sur la machine (MOAWEE_PILOTE=1), la passerelle charge elle-même les modèles :
 # - un seul modèle de texte à la fois, le traducteur ou un modèle de discussion ;
 # - la voix seulement quand on la demande ;
@@ -116,12 +202,10 @@ ETAT = threading.Condition()
 BASCULE = False  # un gros modèle est en train de prendre la place de la dictée et de la voix
 VOIX_OPENAI = {"alloy", "ash", "ballad", "cedar", "coral", "echo", "fable", "marin", "nova",
                "onyx", "sage", "shimmer", "verse"}
-# Langues de PLaMo 3 Translate. Hors de cette liste, il rend le texte d'origine sans erreur.
-LANGUES_TRADUCTION = set(
-    "ja en zh zh-hans zh-hant ko ar az be bg bn ca ceb de es et eu fa fr gu he hi hr hu hy id it "
-    "jv ka kk km lt lv ml mr ms my ne nl pa pl ru si sk sl sr sw ta te th tl ur uz vi".split())
+# Langues du traducteur. Hors de cette liste, il rend le texte d'origine sans erreur.
+LANGUES_TRADUCTION = set(MODELES[MODELE_TRADUCTION]["languages"])
 # Langues qui ont une voix : les mêmes que VOIX_LANG dans voix/server.py.
-LANGUES_VOIX = ("fr", "en", "es", "de", "it", "nl", "pl", "vi", "zh", "ja", "ko", "ar")
+LANGUES_VOIX = tuple(langue for m in MODELES.values() for langue in m.get("default_voices", {}))
 MIMES = {"wav": "audio/wav", "mp3": "audio/mpeg", "opus": "audio/ogg", "ogg": "audio/ogg"}
 
 OUVREUR = urllib.request.build_opener(urllib.request.ProxyHandler({}))
@@ -240,6 +324,47 @@ def fichier_discussion():
         return CHAT.joinpath("chat.env").read_text(encoding="utf-8").strip().partition("=")[2]
     except OSError:
         return ""
+
+
+def dossier(nom):
+    """Where a model's files are: next to chat/, as the older scripts lay them out."""
+    servis, moteur = MODELES[nom]["channels"], MODELES[nom].get("engine")
+    if "llm" in servis:
+        return CHAT / "models"
+    if "translation" in servis:
+        return CHAT.parent / "plamo" / "models"
+    if "stt" in servis:
+        return CHAT.parent / "transcription" / "models"
+    return CHAT.parent / "piper" / "voix" if moteur == "piper" else CHAT.parent / str(moteur) / "models"
+
+
+def installe(nom):
+    """Its files are on the machine. Off the machine nothing is looked at: every model counts as there."""
+    if not PILOTE:
+        return True
+    modele, ici = MODELES[nom], dossier(nom)
+    if modele.get("files"):
+        return all(ici.joinpath(fichier).is_file() for fichier in modele["files"])
+    return any(ici.joinpath(voix["file"] + ".onnx").is_file() for voix in modele["voices"].values())
+
+
+def modele_du_service(canal):
+    """Model a channel's service holds or would load, read where the older scripts write it."""
+    if PILOTE and canal == "llm":
+        return nom_du_fichier(fichier_discussion())  # None: a file the catalogue does not know
+    if PILOTE and canal == "tts":
+        try:
+            voix = CHAT.parent.joinpath("voix", "voix.env").read_text(encoding="utf-8").strip().partition("=")[2]
+        except OSError:
+            voix = ""
+        return next((nom for nom, m in MODELES.items() if voix in m.get("voices", {})), CANAUX[canal]["default"])
+    return CANAUX[canal]["default"]
+
+
+def modele_actif(canal):
+    """Model that a request naming only the channel gets."""
+    nom = modele_du_service(canal)
+    return MODELE_PAR_DEFAUT if canal == "llm" and (not nom or nom in LOURDS) else nom
 
 
 def lourd_charge():
@@ -498,6 +623,24 @@ def voix_et_langue(voix, langue):
     return "", langue
 
 
+def voix_du_modele(nom, voix, langue):
+    """A request that names a voice model speaks with one of its voices: the voice server
+    picks its engine from the voice it is asked for."""
+    modele = MODELES[nom]
+    if voix:
+        if voix not in modele["voices"]:
+            raise Erreur(400, "voice_not_found", f"model « {nom} » has no voice « {voix} »")
+        return voix, ""
+    if langue:
+        voix = modele.get("default_voices", {}).get(langue) or next(
+            (v for v, d in modele["voices"].items() if d["language"] == langue), None)
+        if not voix:
+            raise Erreur(400, "unsupported_language", f"model « {nom} » has no voice for « {langue} »")
+        return voix, ""
+    # Without a voice, the voice server speaks with the one chosen on the machine.
+    return ("" if nom == modele_actif("tts") else next(iter(modele["voices"]))), ""
+
+
 def vrai(valeur):
     return str(valeur or "").strip().lower() in ("1", "true", "oui", "yes")
 
@@ -739,22 +882,42 @@ class Handler(BaseHTTPRequestHandler):
     # --- routes
 
     def sante(self):
-        self.envoyer(200, {"status": "ok"})
+        self.envoyer(200, {"status": "ok", "version": VERSION})
 
     def modeles(self):
         # Les modèles réels. Les rôles (« discussion », « traduction:en »…) restent acceptés.
         # « lourd » : chargé seul, il arrête la transcription et la voix le temps de servir.
         noms = ["transcription", "voix", MODELE_TRADUCTION]
-        noms += [nom for nom, fichier in MODELES_DISCUSSION.items()
-                 if not PILOTE or CHAT.joinpath("models", fichier).is_file()]
+        noms += [nom for nom in MODELES_DISCUSSION if installe(nom)]
+        # Version 2: the models of the other channels, after the entries of version 1.
+        noms += [nom for nom in MODELES if nom not in CATALOGUE and installe(nom)]
+        actifs = {canal: modele_actif(canal) for canal in CANAUX}
+        charges = {modele_du_service(canal) for canal in CANAUX if PILOTE and pret(ROLE[canal])}
+
         def fiche(nom):
-            if nom not in CATALOGUE:
+            if nom not in MODELES:  # « transcription » and « voix » stay as version 1 gave them
                 return {}
-            return {"role": CATALOGUE[nom]["role"], "memoire_mo": CATALOGUE[nom]["pic_mo"],
-                    **({"lourd": True} if nom in LOURDS else {})}
+            modele, seul = MODELES[nom], est_lourd(nom)
+            # The names of version 1, with their values, then those of version 2.
+            return {"role": role_de(nom), "memoire_mo": modele["memory_mb"], **({"lourd": True} if seul else {}),
+                    "channels": modele["channels"], "memory_mb": modele["memory_mb"],
+                    "installed": installe(nom), "active": [c for c in modele["channels"] if actifs[c] == nom],
+                    "loaded": nom in charges, "exclusive": seul,
+                    **({"languages": modele["languages"]} if "languages" in modele else {}),
+                    **({"voices": {voix: {"language": v["language"]} for voix, v in modele["voices"].items()}}
+                       if "voices" in modele else {})}
         self.envoyer(200, {"object": "list", "data": [
             dict({"id": nom, "object": "model", "created": 0, "owned_by": "moawee"}, **fiche(nom))
             for nom in noms]})
+
+    def capacites(self):
+        canaux = {}
+        for canal in CANAUX:
+            installes = [nom for nom, m in MODELES.items() if canal in m["channels"] and installe(nom)]
+            if installes:  # a machine may serve only some channels
+                canaux[canal] = {"model": modele_actif(canal), "models": installes, "streaming": STREAMING[canal]}
+        self.envoyer(200, {"server": "moawee", "version": VERSION, "spec": SPEC, "machine": machine(),
+                           "channels": canaux})
 
     def ecouter(self):
         champs = self.formulaire()
@@ -830,6 +993,9 @@ class Handler(BaseHTTPRequestHandler):
             raise Erreur(400, "invalid_body", "« speed » invalide") from None
         voix = donnees.get("voice")
         choix = voix_et_langue(voix if isinstance(voix, str) else "", str(donnees.get("lang") or ""))
+        nom = str(donnees.get("model") or "").strip().lower()
+        if nom in MODELES:
+            choix = voix_du_modele(nom, *choix)
         if donnees.get("stream_format") != "sse":
             return self.envoyer(200, synthetiser(texte, fmt, *choix, vitesse), MIMES[fmt])
         phrases, reste = couper(texte)
@@ -872,7 +1038,8 @@ class Handler(BaseHTTPRequestHandler):
         self.envoyer(200, recu)
 
     def do_GET(self):
-        self.traiter({"/health": Handler.sante, "/v1/models": Handler.modeles})
+        self.traiter({"/health": Handler.sante, "/v1/models": Handler.modeles,
+                      "/v1/capabilities": Handler.capacites})
 
     def do_POST(self):
         self.traiter({"/v1/audio/transcriptions": Handler.ecouter, "/v1/chat/completions": Handler.discuter,

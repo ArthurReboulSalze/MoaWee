@@ -1,8 +1,14 @@
 """Tests de la passerelle avec de faux services : python -m unittest discover tests"""
+import ast
 import base64
+import copy
 import http.client
 import json
+import os
+import platform
+import re
 import shutil
+import subprocess
 import sys
 import tempfile
 import threading
@@ -10,12 +16,18 @@ import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "pipeline"))
+RACINE = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(RACINE / "pipeline"))
 import passerelle  # noqa: E402
 
 RECU = []        # (rôle, chemin, corps) de chaque demande arrivée aux faux services
 PANNES = set()   # rôles qui doivent échouer
 CHARGES = set()  # modèles de texte « en mémoire » quand la passerelle pilote la machine
+# Gate of the streaming tests. While it is closed, a fake text model stops after its first
+# word and the fake voice before its second sentence: what the client has by then came
+# piece by piece. A gate nobody opens cuts the answer short, so the test fails.
+SUITE = threading.Event()
+SUITE.set()
 
 
 def faux_service(role):
@@ -43,6 +55,8 @@ def faux_service(role):
                 return self.rendre(200, {"text": "" if corps == b"silence" else "Bonjour. Il fait beau."})
             demande = json.loads(corps)
             if role == "voix":
+                if sum(recu[0] == "voix" for recu in RECU) > 1 and not SUITE.wait(5):
+                    return self.rendre(500, {"error": "gate left closed"})
                 return self.rendre(200, b"AUDIO:" + demande["input"].encode(), "audio/ogg")
             mots = ["Hello. ", "Nice ", "weather."] if role == "traduction" else ["Salut. ", "Oui ", "!"]
             if not demande.get("stream"):
@@ -53,6 +67,8 @@ def faux_service(role):
             self.end_headers()
             for mot in mots:
                 self.wfile.write(b"data: " + json.dumps({"choices": [{"delta": {"content": mot}}]}).encode() + b"\n\n")
+                if mot == mots[0] and not SUITE.wait(5):
+                    return
             if "coupure" in PANNES:
                 return
             self.wfile.write(b'data: {"choices": [{"delta": {}, "finish_reason": "stop"}]}\n\ndata: [DONE]\n\n')
@@ -123,7 +139,7 @@ class Passerelle(unittest.TestCase):
         _, corps = self.demander("GET", "/v1/models")
         noms = [m["id"] for m in json.loads(corps)["data"]]
         self.assertEqual(noms, ["transcription", "voix", "plamo-3-translate", "lfm3-1.7b", "qwen3.5-2b",
-                                "ministral-3-3b", "gemma-4-e2b"])
+                                "ministral-3-3b", "gemma-4-e2b", "cohere-transcribe-2.0-nano", "piper", "kokoro"])
         donnees = json.loads(corps)["data"]
         lourds = [m["id"] for m in donnees if m.get("lourd")]
         self.assertEqual(lourds, ["ministral-3-3b", "gemma-4-e2b"])
@@ -216,9 +232,9 @@ class Passerelle(unittest.TestCase):
             commandes.append(f"{action} {unite}")
             (CHARGES.discard if action == "stop" else CHARGES.add)(roles[unite])
 
-        dossier = Path(tempfile.mkdtemp())
-        self.addCleanup(shutil.rmtree, dossier)
-        (dossier / "models").mkdir()
+        dossier = Path(tempfile.mkdtemp()) / "chat"  # its parent stands for the home folder
+        self.addCleanup(shutil.rmtree, dossier.parent)
+        (dossier / "models").mkdir(parents=True)
         for fichier in passerelle.MODELES_DISCUSSION.values():
             (dossier / "models" / fichier).touch()
         (dossier / "chat.env").write_text("MODELE=LFM3-1.7B-QAD-Q4_0.gguf\n", encoding="utf-8")
@@ -416,6 +432,259 @@ class Passerelle(unittest.TestCase):
         passerelle.SERVICES["transcription"] = "http://127.0.0.1:1"
         self.erreur(self.form("/v1/audio/transcriptions", file=b"x"), 503, "service_unavailable")
 
+    # --- version 2: channels and model ids in « model » (docs/spec-v2.md)
+
+    def test_channel_names_are_accepted_like_the_roles(self):
+        self.assertEqual(self.form("/v1/audio/transcriptions", file=b"x", model="stt")[0].status, 200)
+        self.assertEqual(self.json("/v1/audio/speech", {"model": "tts", "input": "Bonjour."})[0].status, 200)
+        self.assertEqual(self.demander_modele("llm")[0].status, 200)
+        self.assertEqual(self.demander_modele("translation:en")[0].status, 200)
+        self.assertEqual([recu[0] for recu in RECU], ["transcription", "voix", "discussion", "traduction"])
+        self.assertNotIn("voice", RECU[1][2])
+        self.assertEqual(RECU[3][2]["chat_template_kwargs"], {"target_lang": "en"})
+
+    def test_channel_names_are_refused_like_the_roles(self):
+        self.erreur(self.demander_modele("translation"), 400, "missing_language")
+        self.erreur(self.demander_modele("translation:xx"), 400, "unsupported_language")
+        self.erreur(self.demander_modele("llm:en"), 400, "model_not_supported")
+        self.erreur(self.demander_modele("stt"), 400, "model_not_supported")
+        self.erreur(self.form("/v1/audio/transcriptions", file=b"x", model="tts"), 400, "model_not_supported")
+        self.erreur(self.json("/v1/audio/speech", {"model": "llm", "input": "x"}), 400, "model_not_supported")
+        self.assertEqual(RECU, [])
+
+    def test_models_of_the_stt_and_tts_channels_on_their_routes(self):
+        reponse, _ = self.form("/v1/audio/transcriptions", file=b"x", model="cohere-transcribe-2.0-nano")
+        self.assertEqual(reponse.status, 200)
+        self.assertEqual(self.json("/v1/audio/speech", {"model": "piper", "input": "Bonjour."})[0].status, 200)
+        self.assertNotIn("voice", RECU[1][2])  # Piper is the machine's choice: its voice stays the machine's
+        self.erreur(self.demander_modele("piper"), 400, "model_not_supported")
+        self.erreur(self.form("/v1/audio/transcriptions", file=b"x", model="kokoro"), 400, "model_not_supported")
+        self.erreur(self.json("/v1/audio/speech", {"model": "cohere-transcribe-2.0-nano", "input": "x"}),
+                    400, "model_not_supported")
+
+    def test_kokoro_as_a_model_speaks_with_kokoro(self):
+        for reste in ({}, {"voice": "kokoro"}, {"voice": "alloy"}, {"lang": "fr"}):
+            RECU.clear()
+            reponse, _ = self.json("/v1/audio/speech", {"model": "kokoro", "input": "Bonjour.", **reste})
+            self.assertEqual((reponse.status, RECU[0][2]["voice"]), (200, "kokoro"), reste)
+            self.assertNotIn("lang", RECU[0][2])
+        RECU.clear()
+        self.json("/v1/audio/speech", {"model": "Kokoro", "input": "Un. Deux !", "stream_format": "sse"})
+        self.assertEqual([recu[2]["voice"] for recu in RECU], ["kokoro", "kokoro"])
+
+    def test_a_named_voice_model_speaks_with_its_own_voices_only(self):
+        self.erreur(self.json("/v1/audio/speech", {"model": "kokoro", "voice": "pierre", "input": "x"}),
+                    400, "voice_not_found")
+        self.erreur(self.json("/v1/audio/speech", {"model": "piper", "voice": "kokoro", "input": "x"}),
+                    400, "voice_not_found")
+        self.erreur(self.json("/v1/audio/speech", {"model": "kokoro", "lang": "en", "input": "x"}),
+                    400, "unsupported_language")
+        self.assertEqual(RECU, [])
+        self.json("/v1/audio/speech", {"model": "piper", "voice": "pierre", "input": "x"})
+        self.json("/v1/audio/speech", {"model": "piper", "lang": "en", "input": "x"})
+        self.assertEqual([recu[2]["voice"] for recu in RECU], ["pierre", "en-us"])
+
+    def test_piper_as_a_model_when_the_machine_speaks_with_kokoro(self):
+        commandes, chat = self.piloter()
+        self.installer(chat.parent / "voix" / "voix.env", "VOIX=kokoro\n")
+        for modele in ("tts", "kokoro", "piper"):
+            self.assertEqual(self.json("/v1/audio/speech", {"model": modele, "input": "Bonjour."})[0].status, 200)
+        self.assertEqual([recu[2].get("voice") for recu in RECU], [None, None, "jessica"])
+        self.assertEqual(commandes, [])
+
+    def test_translation_channel_unloads_the_chat_model(self):
+        commandes, _ = self.piloter("discussion")
+        self.assertEqual(self.demander_modele("translation:en")[0].status, 200)
+        self.assertEqual(commandes, ["stop chat.service", "start plamo.service"])
+
+    def test_llm_channel_never_loads_a_model_that_only_fits_alone(self):
+        commandes, chat = self.piloter("traduction", dictee=False)
+        (chat / "chat.env").write_text("MODELE=gemma-4-E2B_q4_0-it.gguf\n", encoding="utf-8")
+        self.assertEqual(self.demander_modele("llm")[0].status, 200)
+        self.assertEqual(commandes, ["stop plamo.service", "start transcription.service", "restart chat.service"])
+        self.assertEqual((chat / "chat.env").read_text(encoding="utf-8"), "MODELE=LFM3-1.7B-QAD-Q4_0.gguf\n")
+
+    # --- version 2: /v1/models, /v1/capabilities, /health
+
+    def installer(self, chemin, contenu=""):
+        chemin.parent.mkdir(parents=True, exist_ok=True)
+        chemin.write_text(contenu, encoding="utf-8")
+
+    def liste(self):
+        return {m["id"]: m for m in json.loads(self.demander("GET", "/v1/models")[1])["data"]}
+
+    def test_models_keep_what_version_1_gave(self):
+        donnees = json.loads(self.demander("GET", "/v1/models")[1])["data"]
+        champs = ("id", "object", "created", "owned_by", "role", "memoire_mo", "lourd")
+        base = {"object": "model", "created": 0, "owned_by": "moawee"}
+        self.assertEqual([{champ: m[champ] for champ in champs if champ in m} for m in donnees[:7]], [
+            dict(base, id="transcription"),
+            dict(base, id="voix"),
+            dict(base, id="plamo-3-translate", role="traduction", memoire_mo=750),
+            dict(base, id="lfm3-1.7b", role="discussion", memoire_mo=1500),
+            dict(base, id="qwen3.5-2b", role="discussion", memoire_mo=1750),
+            dict(base, id="ministral-3-3b", role="discussion", memoire_mo=2950, lourd=True),
+            dict(base, id="gemma-4-e2b", role="discussion", memoire_mo=3200, lourd=True)])
+        self.assertEqual(donnees[:2], [dict(base, id="transcription"), dict(base, id="voix")])  # nothing added
+
+    def test_models_fields_of_version_2(self):
+        liste = self.liste()
+        base = {"object": "model", "created": 0, "owned_by": "moawee", "installed": True, "loaded": False}
+        self.assertEqual(liste["lfm3-1.7b"], dict(
+            base, id="lfm3-1.7b", role="discussion", memoire_mo=1500, channels=["llm"], memory_mb=1500,
+            active=["llm"], exclusive=False))
+        self.assertEqual(liste["gemma-4-e2b"], dict(
+            base, id="gemma-4-e2b", role="discussion", memoire_mo=3200, lourd=True, channels=["llm"],
+            memory_mb=3200, active=[], exclusive=True))
+        plamo = liste["plamo-3-translate"]
+        self.assertEqual((plamo["channels"], plamo["active"], plamo["memory_mb"], plamo["exclusive"]),
+                         (["translation"], ["translation"], 750, False))
+        self.assertEqual(set(plamo["languages"]), passerelle.LANGUES_TRADUCTION)
+        self.assertEqual(liste["cohere-transcribe-2.0-nano"], dict(
+            base, id="cohere-transcribe-2.0-nano", role="transcription", memoire_mo=450, channels=["stt"],
+            memory_mb=450, active=["stt"],
+            exclusive=False, languages="ar de el en es fr it ja ko nl pl pt vi zh".split()))
+        piper = liste["piper"]
+        self.assertEqual((piper["channels"], piper["active"], piper["memory_mb"]), (["tts"], ["tts"], 350))
+        self.assertEqual((len(piper["voices"]), piper["voices"]["pierre"], piper["voices"]["en-us"]),
+                         (15, {"language": "fr"}, {"language": "en"}))
+        self.assertEqual(liste["kokoro"], dict(
+            base, id="kokoro", role="voix", memoire_mo=350, channels=["tts"], memory_mb=350, active=[], exclusive=False,
+            voices={"kokoro": {"language": "fr"}}))
+        # « exclusive » says for every model what « lourd » says for the text models.
+        self.assertEqual({nom for nom, m in liste.items() if m.get("exclusive")},
+                         {nom for nom, m in liste.items() if m.get("lourd")})
+
+    def test_models_on_the_machine(self):
+        commandes, chat = self.piloter("discussion")  # with the transcription and the voice in memory
+        maison = chat.parent
+        (chat / "chat.env").write_text("MODELE=Qwen3.5-2B-Q4_0.gguf\n", encoding="utf-8")
+        self.installer(maison / "transcription" / "models" / "cohere-transcribe-2.0-nano-Q4_K_M.gguf")
+        self.installer(maison / "piper" / "voix" / "fr_FR-upmc-medium.onnx")
+        liste = self.liste()
+        self.assertEqual(list(liste), ["transcription", "voix", "plamo-3-translate", "lfm3-1.7b", "qwen3.5-2b",
+                                       "ministral-3-3b", "gemma-4-e2b", "cohere-transcribe-2.0-nano", "piper"])
+        etat = {nom: (m["installed"], m["active"], m["loaded"]) for nom, m in liste.items() if "channels" in m}
+        self.assertEqual(etat, {
+            "plamo-3-translate": (False, ["translation"], False),  # listed all the same, as in version 1
+            "lfm3-1.7b": (True, [], False),
+            "qwen3.5-2b": (True, ["llm"], True),
+            "ministral-3-3b": (True, [], False),
+            "gemma-4-e2b": (True, [], False),
+            "cohere-transcribe-2.0-nano": (True, ["stt"], True),
+            "piper": (True, ["tts"], True)})
+
+        # Kokoro installed and chosen for the voice; a model that only fits alone chosen for the chat.
+        self.installer(maison / "plamo" / "models" / "plamo-3-translate-0.8b-Q4_K_M.gguf")
+        self.installer(maison / "kokoro" / "models" / "kokoro-v1.0.int8.onnx")
+        self.installer(maison / "kokoro" / "models" / "voices-v1.0.bin")
+        self.installer(maison / "voix" / "voix.env", "VOIX=kokoro\n")
+        (chat / "chat.env").write_text("MODELE=gemma-4-E2B_q4_0-it.gguf\n", encoding="utf-8")
+        liste = self.liste()
+        self.assertTrue(liste["plamo-3-translate"]["installed"])
+        self.assertEqual((liste["kokoro"]["active"], liste["kokoro"]["loaded"]), (["tts"], True))
+        self.assertEqual((liste["piper"]["active"], liste["piper"]["loaded"]), ([], False))
+        # In memory, but « llm » alone goes back to the default model.
+        self.assertEqual((liste["gemma-4-e2b"]["active"], liste["gemma-4-e2b"]["loaded"]), ([], True))
+        self.assertEqual((liste["lfm3-1.7b"]["active"], liste["lfm3-1.7b"]["loaded"]), (["llm"], False))
+        self.assertEqual(commandes, [])  # looking changes nothing on the machine
+
+    def test_capabilities(self):
+        reponse, corps = self.demander("GET", "/v1/capabilities")
+        corps = json.loads(corps)
+        machine = corps.pop("machine")
+        self.assertEqual((reponse.status, corps), (200, {"server": "moawee", "version": "0.2.0", "spec": 2, "channels": {
+            "stt": {"model": "cohere-transcribe-2.0-nano", "models": ["cohere-transcribe-2.0-nano"],
+                    "streaming": "whole"},
+            "tts": {"model": "piper", "models": ["piper", "kokoro"], "streaming": "sentences"},
+            "translation": {"model": "plamo-3-translate", "models": ["plamo-3-translate"], "streaming": "tokens"},
+            "llm": {"model": "lfm3-1.7b", "models": ["lfm3-1.7b", "qwen3.5-2b", "ministral-3-3b", "gemma-4-e2b"],
+                    "streaming": "tokens"}}}))
+        self.assertEqual(list(corps["channels"]), ["stt", "tts", "translation", "llm"])
+        self.assertEqual(sorted(machine), ["arch", "cores", "memory_mb", "os", "tier"])
+        self.assertEqual((machine["os"], machine["memory_mb"]), (platform.system().lower(), passerelle.memoire_totale()))
+        self.assertEqual(machine["arch"], machine["arch"].lower())
+        self.assertNotIn(machine["arch"], ("amd64", "arm64", ""))
+        self.assertGreaterEqual(machine["cores"], 1)
+
+    def test_capabilities_leave_out_a_channel_without_an_installed_model(self):
+        _, chat = self.piloter()  # only the chat models are in this home folder
+        (chat / "models" / "Qwen3.5-2B-Q4_0.gguf").unlink()
+        (chat / "chat.env").write_text("MODELE=Ministral-3-3B-Instruct-2512-Q4_0.gguf\n", encoding="utf-8")
+        canaux = json.loads(self.demander("GET", "/v1/capabilities")[1])["channels"]
+        self.assertEqual(canaux, {"llm": {"model": "lfm3-1.7b", "streaming": "tokens",
+                                          "models": ["lfm3-1.7b", "ministral-3-3b", "gemma-4-e2b"]}})
+        (chat / "chat.env").write_text("MODELE=LFM3-1.7B-QAD-Q4_0.gguf\n", encoding="utf-8")
+        self.installer(chat.parent / "piper" / "voix" / "en_US-lessac-medium.onnx")
+        canaux = json.loads(self.demander("GET", "/v1/capabilities")[1])["channels"]
+        self.assertEqual((list(canaux), canaux["tts"]["models"]), (["tts", "llm"], ["piper"]))
+
+    def test_tiers(self):
+        self.addCleanup(setattr, passerelle, "memoire_totale", passerelle.memoire_totale)
+        for memoire, palier in ((1900, "tiny"), (3847, "tiny"), (4096, "tiny"), (4097, "small"), (7900, "small"),
+                                (15900, "medium"), (16385, "large"), (64000, "large")):
+            passerelle.memoire_totale = lambda: memoire
+            machine = json.loads(self.demander("GET", "/v1/capabilities")[1])["machine"]
+            self.assertEqual((machine["memory_mb"], machine["tier"]), (memoire, palier))
+
+    def test_health_gives_the_version(self):
+        reponse, corps = self.demander("GET", "/health")
+        self.assertEqual((reponse.status, json.loads(corps)), (200, {"status": "ok", "version": "0.2.0"}))
+
+    # --- streams arrive piece by piece (the transcription comes whole: test_transcription_en_flux)
+
+    def ouvrir(self, chemin, corps, mime="application/json"):
+        """Closes the gate of the fake services and leaves the answer open, to read it as it comes."""
+        SUITE.clear()
+        self.addCleanup(SUITE.set)
+        self.client.request("POST", chemin, corps, {"Content-Type": mime})
+        return self.client.getresponse()
+
+    def suivant(self, reponse):
+        """The next event of an open stream."""
+        ligne = reponse.readline()
+        self.assertTrue(ligne.startswith(b"data: "), ligne)
+        self.assertEqual(reponse.readline(), b"\n")  # the empty line that ends an event
+        return json.loads(ligne[6:])
+
+    def test_chat_stream_comes_word_by_word(self):
+        reponse = self.ouvrir("/v1/chat/completions", json.dumps(
+            {"model": "llm", "stream": True, "messages": [{"role": "user", "content": "x"}]}).encode())
+        self.assertEqual(reponse.getheader("Content-Type"), "text/event-stream")
+        # The model is still writing: its first word is already here.
+        self.assertEqual(self.suivant(reponse)["choices"][0]["delta"], {"content": "Salut. "})
+        SUITE.set()
+        reste = reponse.read()
+        self.assertEqual([e["choices"][0]["delta"].get("content") for e in self.evenements(reste)],
+                         ["Oui ", "!", None])
+        self.assertTrue(reste.rstrip().endswith(b"data: [DONE]"))
+
+    def test_speech_stream_comes_sentence_by_sentence(self):
+        reponse = self.ouvrir("/v1/audio/speech", json.dumps(
+            {"model": "tts", "input": "Un. Deux ! Trois.", "stream_format": "sse"}).encode())
+        # The second sentence is not spoken yet: the first one can already be played.
+        premier = self.suivant(reponse)
+        self.assertEqual((premier["type"], base64.b64decode(premier["audio"])), ("speech.audio.delta", b"AUDIO:Un."))
+        SUITE.set()
+        recus = self.evenements(reponse.read())
+        self.assertEqual([e["type"] for e in recus], ["speech.audio.delta"] * 2 + ["speech.audio.done"])
+        self.assertEqual([base64.b64decode(e["audio"]) for e in recus[:2]], [b"AUDIO:Deux !", b"AUDIO:Trois."])
+
+    def test_pipeline_stream_passes_each_piece_on_as_it_comes(self):
+        reponse = self.ouvrir("/v1/pipeline", *formulaire(file=b"x", translate_to="en", speak="true", stream="true"))
+        # The translation has only given its first sentence, and that sentence is already spoken.
+        debut = [self.suivant(reponse) for _ in range(3)]
+        self.assertEqual([e["type"] for e in debut], ["transcript.text.done", "result.delta", "speech.audio.delta"])
+        self.assertEqual((debut[0]["text"], debut[1]["delta"], base64.b64decode(debut[2]["audio"])),
+                         ("Bonjour. Il fait beau.", "Hello. ", b"AUDIO:Hello."))
+        SUITE.set()
+        suite = self.evenements(reponse.read())
+        self.assertEqual([e["type"] for e in suite],
+                         ["result.delta", "result.delta", "result.done", "speech.audio.delta", "pipeline.done"])
+        self.assertEqual((suite[0]["delta"], suite[1]["delta"], suite[2]["text"], base64.b64decode(suite[3]["audio"])),
+                         ("Nice ", "weather.", "Hello. Nice weather.", b"AUDIO:Nice weather."))
+        self.assertIn("total", suite[4]["timing"])
+
 
 class Phrases(unittest.TestCase):
     def test_couper(self):
@@ -428,6 +697,179 @@ class Phrases(unittest.TestCase):
             ("Titre\nSuite", (["Titre"], "Suite")),
         ]:
             self.assertEqual(passerelle.couper(texte), attendu, texte)
+
+
+
+class Catalogue(unittest.TestCase):
+    """catalogue/models.json, read at start in place of the tables the gateway used to hold."""
+
+    def setUp(self):
+        self.dossier = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.dossier)
+        self.depot = json.loads((RACINE / "catalogue" / "models.json").read_text(encoding="utf-8"))
+
+    def ecrire(self, contenu):
+        chemin = self.dossier / "models.json"
+        chemin.write_text(contenu if isinstance(contenu, str) else json.dumps(contenu), encoding="utf-8")
+        return chemin
+
+    def lancer(self, *commande, catalogue):
+        return subprocess.run([sys.executable, *commande], cwd=RACINE / "pipeline", capture_output=True, timeout=30,
+                              env=dict(os.environ, MOAWEE_CATALOGUE=str(catalogue)))
+
+    def test_the_repository_catalogue_gives_what_version_1_had_written(self):
+        self.assertEqual(passerelle.CATALOGUE, {
+            "plamo-3-translate": {"role": "traduction", "fichier": None, "pic_mo": 750},
+            "lfm3-1.7b": {"role": "discussion", "fichier": "LFM3-1.7B-QAD-Q4_0.gguf", "pic_mo": 1500},
+            "qwen3.5-2b": {"role": "discussion", "fichier": "Qwen3.5-2B-Q4_0.gguf", "pic_mo": 1750},
+            "ministral-3-3b": {"role": "discussion", "fichier": "Ministral-3-3B-Instruct-2512-Q4_0.gguf",
+                               "pic_mo": 2950},
+            "gemma-4-e2b": {"role": "discussion", "fichier": "gemma-4-E2B_q4_0-it.gguf", "pic_mo": 3200}})
+        self.assertEqual(list(passerelle.MODELES_DISCUSSION.items()), [
+            ("lfm3-1.7b", "LFM3-1.7B-QAD-Q4_0.gguf"), ("qwen3.5-2b", "Qwen3.5-2B-Q4_0.gguf"),
+            ("ministral-3-3b", "Ministral-3-3B-Instruct-2512-Q4_0.gguf"), ("gemma-4-e2b", "gemma-4-E2B_q4_0-it.gguf")])
+        self.assertEqual((passerelle.MODELE_TRADUCTION, passerelle.MODELE_PAR_DEFAUT),
+                         ("plamo-3-translate", "lfm3-1.7b"))
+        self.assertEqual(passerelle.COMBO_MO, {"transcription": 450, "voix": 350})
+        self.assertEqual(passerelle.LANGUES_TRADUCTION, set(
+            "ja en zh zh-hans zh-hant ko ar az be bg bn ca ceb de es et eu fa fr gu he hi hr hu hy id it "
+            "jv ka kk km lt lv ml mr ms my ne nl pa pl ru si sk sl sr sw ta te th tl ur uz vi".split()))
+        self.assertEqual(passerelle.LANGUES_VOIX, ("fr", "en", "es", "de", "it", "nl", "pl", "vi", "zh", "ja", "ko", "ar"))
+
+    def test_the_repository_catalogue_is_the_one_read_by_default(self):
+        if os.environ.get("MOAWEE_CATALOGUE"):
+            self.skipTest("MOAWEE_CATALOGUE names another catalogue")
+        self.assertEqual((passerelle.CANAUX, passerelle.MODELES), (self.depot["channels"], self.depot["models"]))
+
+    def test_memory_decisions_on_a_4_gb_board(self):
+        self.addCleanup(setattr, passerelle, "memoire_totale", passerelle.memoire_totale)
+
+        def seuls(memoire):
+            passerelle.memoire_totale = lambda: memoire
+            return {nom for nom in passerelle.MODELES if passerelle.est_lourd(nom)}
+        self.assertEqual(seuls(3847), {"ministral-3-3b", "gemma-4-e2b"})
+        # Version 1's sum: the model, the transcription (450), the voice (350) and 700 kept for the system.
+        self.assertEqual((seuls(4449), seuls(4450), seuls(4699), seuls(4700)),
+                         ({"ministral-3-3b", "gemma-4-e2b"}, {"gemma-4-e2b"}, {"gemma-4-e2b"}, set()))
+        self.assertEqual(seuls(7800), set())
+
+    def test_a_broken_catalogue_is_refused_with_its_reason(self):
+        self.assertEqual(passerelle.lire_catalogue(self.ecrire(self.depot)), (self.depot["channels"], self.depot["models"]))
+        casses = [
+            ("{", "cannot be read"),
+            ("[]", "expected"),
+            (lambda c: c.pop("models"), "'models'"),
+            (lambda c: c["channels"].pop("llm"), "channels must be"),
+            (lambda c: c["channels"]["tts"].update(role="discussion"), "'role'"),
+            (lambda c: c["channels"]["stt"].update(default="piper"), "channel 'stt'"),
+            (lambda c: c["models"].pop("lfm3-1.7b"), "channel 'llm'"),
+            (lambda c: c["models"].update({"LFM4": c["models"]["lfm3-1.7b"]}), "model 'LFM4'"),
+            (lambda c: c["models"]["kokoro"].update(channels=["video"]), "model 'kokoro': 'channels'"),
+            (lambda c: c["models"]["plamo-3-translate"].update(memory_mb="750"), "'memory_mb'"),
+            (lambda c: c["models"]["qwen3.5-2b"].pop("memory_mb"), "model 'qwen3.5-2b': 'memory_mb'"),
+            (lambda c: c["models"]["lfm3-1.7b"].pop("files"), "model 'lfm3-1.7b': 'files' missing"),
+            (lambda c: c["models"]["piper"].pop("voices"), "model 'piper': a tts model needs 'voices'"),
+            (lambda c: c["models"]["piper"]["voices"]["tom"].pop("file"), "model 'piper': 'files' missing"),
+            (lambda c: c["models"]["piper"]["default_voices"].update(fr="marie"), "'default_voices'"),
+            (lambda c: c["models"]["plamo-3-translate"].pop("languages"), "translation model needs its 'languages'"),
+        ]
+        for casse, raison in casses:
+            contenu = casse
+            if callable(casse):
+                contenu = copy.deepcopy(self.depot)
+                casse(contenu)
+            chemin = self.ecrire(contenu)
+            with self.assertRaises(SystemExit) as refus:
+                passerelle.lire_catalogue(chemin)
+            self.assertIn(f"MoaWee catalogue {chemin}: ", str(refus.exception))
+            self.assertIn(raison, str(refus.exception))
+        with self.assertRaises(SystemExit) as refus:
+            passerelle.lire_catalogue(self.dossier / "absent.json")
+        self.assertIn("cannot be read", str(refus.exception))
+
+    def test_the_gateway_does_not_start_on_a_broken_catalogue(self):
+        for catalogue in (self.ecrire('{"channels": {}}'), self.dossier / "absent.json"):
+            fin = self.lancer("passerelle.py", catalogue=catalogue)
+            erreur = fin.stderr.decode(errors="replace")
+            self.assertEqual((fin.returncode, fin.stdout), (1, b""), erreur)
+            self.assertIn(f"MoaWee catalogue {catalogue}: ", erreur)
+            self.assertNotIn("Traceback", erreur)
+
+    def test_the_catalogue_named_by_the_environment_is_the_one_read(self):
+        # Adding a model is adding an entry.
+        self.depot["models"]["essai-1b"] = dict(self.depot["models"]["qwen3.5-2b"], files=["essai-1b.gguf"])
+        fin = self.lancer("-c", "import passerelle; print(passerelle.MODELES_DISCUSSION['essai-1b'])",
+                          catalogue=self.ecrire(self.depot))
+        self.assertEqual(fin.stdout.strip(), b"essai-1b.gguf", fin.stderr.decode(errors="replace"))
+
+
+class OlderScripts(unittest.TestCase):
+    """The scripts that still describe the models themselves must agree with the catalogue,
+    until step 3 of docs/standardisation.md replaces them. Their text is read, not run."""
+
+    def lire(self, *chemin):
+        fichier = RACINE.joinpath(*chemin)
+        if not fichier.is_file():
+            self.skipTest(f"{fichier} is gone")
+        return fichier.read_text(encoding="utf-8")
+
+    def modeles(self, canal):
+        return {nom: m for nom, m in passerelle.MODELES.items() if canal in m["channels"]}
+
+    def table(self, source, nom):
+        """A dict written in a Python source: voix/server.py needs onnxruntime to be imported."""
+        return ast.literal_eval(re.search(rf"^{nom} = (\{{.*?\}})$", source, re.S | re.M).group(1))
+
+    def test_chat_models_of_chatctl(self):
+        script = self.lire("bin", "serviceictl")
+        self.assertEqual(set(re.findall(r"\bm=(\S+\.gguf)", script)),
+                         {m["files"][0] for m in self.modeles("llm").values()})
+
+    def test_chat_settings_of_the_launch_script(self):
+        script = self.lire("chat", "demarrer.sh")
+        reglages = {motif: (mode, arguments.split()) for motif, mode, arguments in re.findall(
+            r'\*(\w+)\*\)\s+CHARGEMENT=(\w+)\s+(?:ECRITURE=\d+\s+)?ECHAN="([^"]*)"', script)}
+        for nom, modele in self.modeles("llm").items():
+            motifs = [motif for motif in reglages if motif in modele["files"][0]]
+            self.assertEqual(len(motifs), 1, nom)
+            self.assertEqual(reglages[motifs[0]], (modele["settings"]["load_mode"], modele["settings"]["args"]), nom)
+            self.assertIn(f" -c {modele['settings']['context']} ", script)
+
+    def test_translation_model_of_its_service(self):
+        unite = self.lire("systemd", "plamo.service")
+        modele = passerelle.MODELES[passerelle.MODELE_TRADUCTION]
+        lancement = re.search(r"^ExecStart=(.*)$", unite, re.M).group(1).split()
+        self.assertEqual(lancement[lancement.index("-m") + 1].rpartition("/")[2], modele["files"][0])
+        self.assertEqual(lancement[lancement.index("--alias") + 1], passerelle.MODELE_TRADUCTION)
+        self.assertEqual((lancement[lancement.index("--load-mode") + 1], lancement[lancement.index("-c") + 1]),
+                         (modele["settings"]["load_mode"], str(modele["settings"]["context"])))
+        self.assertLessEqual(set(modele["settings"]["args"]), set(lancement))
+
+    def test_transcription_model_of_its_server(self):
+        serveur = self.lire("transcription", "server.py")
+        for modele in self.modeles("stt").values():
+            self.assertIn(f'"{modele["files"][0]}"', serveur)
+
+    def test_voices_of_the_voice_server(self):
+        serveur = self.lire("voix", "server.py")
+        piper, kokoro = passerelle.MODELES["piper"], passerelle.MODELES["kokoro"]
+        self.assertEqual(self.table(serveur, "PIPER"),
+                         {voix: (v["file"], v.get("speaker")) for voix, v in piper["voices"].items()})
+        self.assertEqual(self.table(serveur, "VOIX_LANG"), piper["default_voices"])
+        self.assertEqual(tuple(self.table(serveur, "VOIX_LANG")), passerelle.LANGUES_VOIX)
+        # Kokoro: its two files, its voice, and « kokoro » as the voice name that selects it.
+        for texte in (*kokoro["files"], kokoro["voices"]["kokoro"]["voice"], 'voice == "kokoro"'):
+            self.assertIn(texte, serveur)
+
+    def test_languages_offered_by_the_desktop_app(self):
+        script, page = self.lire("interface", "ui", "app.js"), self.lire("interface", "ui", "index.html")
+        voix = re.search(r"^const LANGUES_VOIX = (\[.*?\]);", script, re.M)
+        traduction = re.search(r'<select id="langtrad">(.*?)</select>', page, re.S)
+        if not voix or not traduction:
+            self.skipTest("the app no longer writes its language lists this way")
+        self.assertEqual(tuple(json.loads(voix.group(1))), passerelle.LANGUES_VOIX)
+        self.assertLessEqual(set(re.findall(r'<option value="([^"]+)"', traduction.group(1))),
+                             passerelle.LANGUES_TRADUCTION)
 
 
 if __name__ == "__main__":

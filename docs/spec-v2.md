@@ -62,13 +62,14 @@ programs send by default (`whisper-1`, `tts-1`…).
 
 ## `GET /v1/models`
 
-One entry per model of the catalogue, in OpenAI's shape plus:
+One entry per model of the catalogue that is installed on the machine, in
+OpenAI's shape plus:
 
 | Field | Meaning |
 |---|---|
 | `channels` | channels the model can serve, e.g. `["llm"]` or `["stt", "llm", "tts"]` |
 | `memory_mb` | memory needed at the loading peak |
-| `installed` | its files are on the machine |
+| `installed` | its files are on the machine; false only for a channel's default model that is missing |
 | `active` | channels it is the active model of |
 | `loaded` | in memory now |
 | `exclusive` | on this machine it only fits alone |
@@ -143,3 +144,5 @@ error format, the `insufficient_memory` refusal, the optional key and the
 - Audio sent while speaking: `/v1/realtime` over WebSocket, with OpenAI's
   events.
 - Whether a general model may be the active model of `translation`.
+- `active` for `llm` when the machine's chosen model only fits alone: a request
+  that names no model never loads it, so the gateway and the panel disagree.

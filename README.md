@@ -143,7 +143,7 @@ Apart from `interface/`, the folders mirror the `orangepi` account's on the mach
 
 | Folder | On the machine |
 |---|---|
-| `transcription/`, `voix/`, `chat/`, `pipeline/`, `panneau/` | `~/` |
+| `transcription/`, `voix/`, `chat/`, `pipeline/`, `panneau/`, `catalogue/` | `~/` |
 | `bin/` (`serviceictl`, `menu-pi`) | `~/.local/bin/` |
 | `systemd/` | `~/.config/systemd/user/` |
 | `interface/` | not on the machine: the desktop app |
@@ -156,8 +156,7 @@ to `serviceictl`.
 
 At startup, transcription and the translator are loaded; speech loads on its
 first request, then stays. Before each load, the gateway reads the machine's free memory and the model's
-entry (`CATALOGUE` in `pipeline/passerelle.py`, memory measured at the loading
-peak). If the model doesn't fit alongside transcription and speech, it unloads
+entry (`catalogue/models.json`, memory measured at the loading peak). If the model doesn't fit alongside transcription and speech, it unloads
 them first; if it still doesn't fit, it refuses with an `insufficient_memory`
 error instead of freezing the machine. As a last resort, the model services
 have a memory cap (`MemoryMax`): the one that overflows is stopped on its own.
