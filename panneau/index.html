@@ -1,258 +1,469 @@
 <!DOCTYPE html>
-<html lang="fr">
+<html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>MoaWee</title>
+<meta name="color-scheme" content="dark">
+<title>MoaWee · Administration</title>
+<link rel="icon" type="image/svg+xml" href="/logo.svg">
 <style>
-  :root { --fond:#14181d; --carte:#1d232a; --bord:#2c343d; --texte:#e6edf3; --doucement:#8b98a5;
-          --vert:#3fb68b; --rouge:#e5534b; --ambre:#d29922; --lat:230px; }
+  :root { --fond:#14181d; --carte:#1d232a; --creux:#161b21; --bord:#2c343d; --texte:#e6edf3; --doux:#8b98a5;
+          --vert:#3fb68b; --rouge:#e5534b; --rose:#E55875; --sur-rose:#1b0b10; --gris:#5b6672; --ambre:#d29922; }
+  /* Colours: green and red say running and stopped, nothing else. Pink is the logo's: main actions and
+     the active model. Amber is for what went wrong. */
   * { box-sizing:border-box; margin:0; }
-  body { background:var(--fond); color:var(--texte); font:15px/1.45 system-ui, sans-serif; }
-  aside { position:fixed; inset:0 auto 0 0; width:var(--lat); background:#10141a; border-right:1px solid var(--bord);
-          display:flex; flex-direction:column; padding:14px 12px; gap:14px; transition:width .18s; overflow:hidden; }
-  body.plie aside { width:58px; }
-  body.plie .titre, body.plie .options, body.plie nav span, body.plie .pied { display:none; }
-  .marque { display:flex; align-items:center; gap:10px; }
-  .logo { width:30px; height:30px; flex:none; border-radius:8px; background:var(--vert); color:#0c1014;
-          display:grid; place-items:center; font-weight:800; font-size:15px; }
-  .titre { font-weight:700; font-size:17px; white-space:nowrap; }
-  .titre small { display:block; font-weight:400; font-size:11px; color:var(--doucement); }
-  #bouton { background:none; border:1px solid var(--bord); border-radius:7px; color:var(--doucement);
-            cursor:pointer; font-size:14px; padding:3px 8px; align-self:flex-start; }
-  nav { display:flex; flex-direction:column; gap:4px; }
-  nav button { display:flex; align-items:center; gap:10px; background:none; border:none; color:var(--doucement);
-               padding:8px 10px; border-radius:8px; cursor:pointer; font-size:14px; text-align:left; white-space:nowrap; }
-  nav button.actif { background:var(--carte); color:var(--texte); }
-  nav button:hover { color:var(--texte); }
-  .options { display:flex; flex-direction:column; gap:8px; border-top:1px solid var(--bord); padding-top:12px; }
-  .options button { width:100%; }
-  .pied { margin-top:auto; font-size:11.5px; color:var(--doucement); border-top:1px solid var(--bord); padding-top:10px; }
-  main { margin-left:var(--lat); padding:22px 26px; transition:margin-left .18s; }
-  body.plie main { margin-left:58px; }
-  h2.section { font-size:12px; text-transform:uppercase; letter-spacing:.07em; color:var(--doucement); margin:0 0 10px; }
-  .grille { display:grid; grid-template-columns:repeat(auto-fit,minmax(250px,1fr)); gap:14px; }
-  .carte { background:var(--carte); border:1px solid var(--bord); border-radius:10px; padding:14px; min-width:0; }
-  .carte h3 { font-size:15px; display:flex; align-items:center; gap:8px; }
-  .point { width:9px; height:9px; border-radius:50%; background:var(--rouge); flex:none; }
-  .point.ok { background:var(--vert); }
-  .det { color:var(--doucement); font-size:12.5px; margin:6px 0 10px; min-height:18px; }
-  .boutons { display:flex; flex-wrap:wrap; gap:6px; }
-  button { background:#262d35; color:var(--texte); border:1px solid var(--bord); border-radius:7px;
-           padding:5px 10px; font-size:13px; cursor:pointer; }
-  button:hover:not(:disabled) { border-color:var(--vert); }
-  button:disabled { opacity:.45; cursor:default; }
-  select { background:#262d35; color:var(--texte); border:1px solid var(--bord); border-radius:7px;
-           padding:5px; font-size:13px; flex:1; min-width:0; }
-  .ligne { display:flex; gap:8px; align-items:center; margin-top:4px; }
-  .barre { height:8px; background:#0e1114; border-radius:4px; overflow:hidden; margin-top:8px; }
-  .barre > div { height:100%; background:var(--vert); transition:width .4s, background .4s; }
-  .gros { font-size:26px; font-weight:700; }
-  .gros small { font-size:13px; color:var(--doucement); font-weight:400; }
-  svg.courbe { width:100%; height:56px; margin-top:8px; }
-  #toasts { position:fixed; bottom:18px; right:18px; display:flex; flex-direction:column; gap:8px; z-index:9; }
-  .toast { background:#262d35; border:1px solid var(--bord); border-left:3px solid var(--vert);
-           border-radius:8px; padding:8px 14px; font-size:13.5px; max-width:60vw; animation:apparait .2s ease-out; }
-  .toast.erreur { border-left-color:var(--rouge); }
+  [hidden] { display:none !important; }
+  body { background:var(--fond); color:var(--texte); font:15px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  button, select { font:inherit; font-size:14px; }
+  .large { max-width:1180px; margin:0 auto; padding:0 20px; }
+
+  /* Top bar: who we are, what is left, the two global actions */
+  .haut { position:sticky; top:0; z-index:5; background:rgba(20,24,29,.94); border-bottom:1px solid var(--bord);
+          backdrop-filter:blur(8px); }
+  .haut .large { display:flex; align-items:center; gap:12px 16px; flex-wrap:wrap; padding-top:12px; padding-bottom:12px; }
+  .marque { display:flex; align-items:center; gap:12px; margin-right:auto; }
+  .marque img { width:40px; height:40px; display:block; }
+  .marque b { display:block; font-size:18px; line-height:1.15; }
+  .marque small { display:block; font-size:12.5px; color:var(--doux); }
+  .libre { font-size:14px; font-weight:600; padding:6px 14px; border-radius:999px; background:var(--carte);
+           border:1px solid var(--bord); white-space:nowrap; font-variant-numeric:tabular-nums; }
+  .libre.panne { color:var(--ambre); border-color:var(--ambre); }
+  .tout { display:flex; gap:8px; }
+
+  main { padding-top:8px; padding-bottom:40px; }
+  section { margin-top:24px; }
+  .entete { display:flex; align-items:baseline; justify-content:space-between; gap:12px; margin-bottom:12px; }
+  h2 { font-size:12px; font-weight:600; text-transform:uppercase; letter-spacing:.08em; color:var(--doux); }
+  .doux { color:var(--doux); font-size:13px; }
+  .carte { background:var(--carte); border:1px solid var(--bord); border-radius:12px; padding:16px; min-width:0; }
+  h3 { font-size:14px; font-weight:600; }
+
+  button { background:#262d35; color:var(--texte); border:1px solid var(--bord); border-radius:8px;
+           padding:0 12px; min-height:36px; cursor:pointer; white-space:nowrap; }
+  button:hover:not(:disabled) { border-color:var(--doux); }
+  button.primaire:not(:disabled) { background:var(--rose); border-color:var(--rose); color:var(--sur-rose); font-weight:600; }
+  button.primaire:hover:not(:disabled) { filter:brightness(1.08); border-color:var(--rose); }
+  button:disabled { opacity:.4; cursor:default; }
+  select { background:#262d35; color:var(--texte); border:1px solid var(--bord); border-radius:8px;
+           padding:0 8px; min-height:36px; flex:1; min-width:0; }
+  :focus-visible { outline:2px solid var(--rose); outline-offset:2px; }
+
+  /* Block 1: the machine */
+  .machine { display:grid; grid-template-columns:minmax(0,2fr) minmax(0,1fr); gap:16px; }
+  .memoire .corps { display:grid; grid-template-columns:minmax(0,1.15fr) minmax(0,1fr); gap:16px 28px; margin-top:10px; }
+  .gros { font-size:32px; font-weight:700; line-height:1.1; font-variant-numeric:tabular-nums; }
+  .gros small { font-size:14px; font-weight:400; color:var(--doux); }
+  .barre { display:flex; gap:2px; height:12px; margin-top:14px; background:var(--creux); border-radius:6px; overflow:hidden; }
+  .barre i { display:block; height:100%; background:var(--rose); transition:width .4s; }
+  .barre i.reste { background:var(--gris); }
+  .courbe { display:block; width:100%; height:60px; margin-top:16px; }
+  .legende { list-style:none; padding:0; display:flex; flex-direction:column; justify-content:center; gap:7px; font-size:13.5px; }
+  .legende li { display:flex; align-items:center; gap:9px; }
+  .legende li span { flex:1; min-width:0; }
+  .legende li b { font-weight:600; font-variant-numeric:tabular-nums; white-space:nowrap; }
+  .legende li.vide, .legende li.vide b { color:var(--doux); font-weight:400; }
+  .legende i { width:10px; height:10px; border-radius:3px; background:var(--rose); flex:none; }
+  .legende li.vide i { background:none; border:1px solid var(--gris); }
+  .legende li.sep { border-top:1px solid var(--bord); padding-top:8px; margin-top:1px; }
+  .legende i.reste { background:var(--gris); }
+  .legende i.libre-i { background:var(--creux); border:1px solid var(--gris); }
+  .tuiles { display:grid; grid-template-columns:1fr 1fr; gap:16px; }
+  .tuile { display:flex; flex-direction:column; gap:10px; }
+  .tuile .val { font-size:22px; font-weight:700; line-height:1.15; font-variant-numeric:tabular-nums; }
+
+  /* Block 2: the four channels */
+  .note { border:1px solid var(--ambre); border-radius:12px; padding:12px 16px; margin-bottom:16px; font-size:14px; }
+  .canaux { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:16px; }
+  .canal { display:flex; flex-direction:column; gap:14px; }
+  .canal > header { display:flex; align-items:center; gap:10px; }
+  .canal h3 { font-size:16px; flex:1; min-width:0; }
+  .point { width:10px; height:10px; border-radius:50%; background:var(--gris); flex:none; }
+  .connu .point { background:var(--rouge); }
+  .etat { font-size:12.5px; padding:2px 10px; border-radius:999px; border:1px solid var(--bord);
+          color:var(--doux); white-space:nowrap; }
+  .connu .etat { color:var(--rouge); border-color:rgba(229,83,75,.45); }
+  .marche .point { background:var(--vert); box-shadow:0 0 0 4px rgba(63,182,139,.16); }
+  .marche .etat { color:var(--vert); border-color:rgba(63,182,139,.45); }
+  .attente .etat { color:var(--doux); border-color:var(--bord); }
+  .faits { display:grid; grid-template-columns:1fr 1fr; gap:12px; }
+  .faits dt { font-size:12px; color:var(--doux); }
+  .faits dd { font-size:15px; font-weight:600; font-variant-numeric:tabular-nums; }
+  .modele { background:var(--creux); border:1px solid var(--bord); border-radius:10px; padding:12px;
+            display:flex; flex-direction:column; gap:10px; flex:1; }
+  .actif { display:flex; align-items:center; flex-wrap:wrap; gap:8px; min-height:26px; }
+  .actif > span:first-child { font-size:12px; color:var(--doux); margin-right:2px; }
+  .puce { font-size:13px; font-weight:600; padding:2px 10px; border-radius:999px; color:var(--rose);
+          border:1px solid rgba(229,88,117,.55); background:rgba(229,88,117,.1); }
+  .moteur { font-size:13px; padding:2px 10px; border-radius:999px; border:1px solid var(--bord); color:var(--texte); }
+  .ligne { display:flex; gap:8px; }
+  .boutons { display:grid; grid-template-columns:repeat(6,minmax(0,1fr)); gap:8px; }
+  .boutons button { grid-column:span 2; padding:0 6px; }
+  .boutons button:nth-child(n+4) { grid-column:span 3; }
+
+  /* Block 3: where the models are used */
+  .usage { font-size:14.5px; }
+
+  #toasts { position:fixed; bottom:18px; right:18px; left:18px; display:flex; flex-direction:column; align-items:flex-end;
+            gap:8px; z-index:9; pointer-events:none; }
+  .toast { background:#262d35; border:1px solid var(--bord); border-left:3px solid var(--gris); border-radius:8px;
+           padding:9px 14px; font-size:13.5px; max-width:min(520px,100%); white-space:pre-line; overflow-wrap:anywhere;
+           animation:apparait .2s ease-out; }
+  .toast.erreur { border-left-color:var(--ambre); }
   @keyframes apparait { from { opacity:0; transform:translateY(6px); } }
+
+  @media (max-width:900px) {
+    .machine { grid-template-columns:1fr; }
+    .tuiles { grid-template-columns:repeat(4,minmax(0,1fr)); }
+  }
+  @media (max-width:760px) {
+    .canaux { grid-template-columns:1fr; }
+  }
+  @media (max-width:600px) {
+    .large { padding-left:14px; padding-right:14px; }
+    .haut { position:static; }
+    .tout { width:100%; }
+    .tout button { flex:1; }
+    button, select { min-height:42px; }
+    .memoire .corps { grid-template-columns:1fr; }
+    .tuiles { grid-template-columns:1fr 1fr; gap:12px; }
+    .machine, .canaux { gap:12px; }
+    .gros { font-size:28px; }
+  }
+  @media (prefers-reduced-motion:reduce) { * { animation:none !important; transition:none !important; } }
 </style>
 </head>
 <body>
-<aside>
-  <div class="marque">
-    <span class="logo">MW</span>
-    <span class="titre">MoaWee<small>état du serveur</small></span>
+<header class="haut">
+  <div class="large">
+    <div class="marque">
+      <img src="/logo.svg" alt="">
+      <div><b>MoaWee</b><small>Administration</small></div>
+    </div>
+    <div class="libre" id="libre">…</div>
+    <div class="tout">
+      <button class="primaire" id="charger">Load all</button>
+      <button id="decharger">Unload all</button>
+    </div>
   </div>
-  <button id="bouton" onclick="plier()" title="Replier / déplier la barre">
-    <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">
-      <rect x="1.6" y="2.6" width="12.8" height="10.8" rx="2.6" fill="none" stroke="currentColor" stroke-width="1.4"/>
-      <line x1="6.2" y1="2.6" x2="6.2" y2="13.4" stroke="currentColor" stroke-width="1.4"/>
-    </svg>
-  </button>
-  <nav>
-    <button data-vue="services" class="actif" onclick="vue('services')">▤ <span>Services</span></button>
-    <button data-vue="moniteur" onclick="vue('moniteur')">◉ <span>Moniteur</span></button>
-  </nav>
-  <div class="options">
-    <button onclick="tout('on')">Tout charger</button>
-    <button onclick="tout('off')">Tout décharger</button>
-  </div>
-  <div class="pied" id="pilule">…</div>
-</aside>
+</header>
 
-<main>
-<p class="det" style="margin:0 0 16px">La discussion, la dictée et la traduction se font dans l'appli MoaWee.</p>
-<section id="vue-services">
-  <h2 class="section">Services</h2>
-  <div class="grille" id="services"></div>
-  <h2 class="section" style="margin-top:20px">Moteurs</h2>
-  <div class="grille">
-    <div class="carte">
-      <h3>Voix</h3>
-      <div class="det">Synthèse actuelle : <b id="voix">…</b></div>
-      <div class="ligne">
-        <select id="choixvoix">
-          <option value="jessica">Piper — Jessica (fr)</option>
-          <option value="pierre">Piper — Pierre (fr)</option>
-          <option value="siwis">Piper — Siwis (fr)</option>
-          <option value="tom">Piper — Tom (fr)</option>
-          <option value="en-us">Piper — Lessac (en)</option>
-          <option value="es-es">Piper — Carlfm (es)</option>
-          <option value="de-de">Piper — Thorsten (de)</option>
-          <option value="it-it">Piper — Riccardo (it)</option>
-          <option value="nl-be">Piper — Flemishguy (nl)</option>
-          <option value="pl-pl">Piper — Darkman (pl)</option>
-          <option value="vi-vn">Piper — Vais1000 (vi)</option>
-          <option value="zh-cn">Piper — Chaowen (zh)</option>
-          <option value="ja-jp">Piper — Hi-Fi Captain (ja)</option>
-          <option value="ko-kr">Piper — Kss (ko)</option>
-          <option value="ar-jo">Piper — Clartts (ar)</option>
-          <option value="kokoro">Kokoro</option>
-          <option value="audio8">Audio8 0.6B (lent, clonage)</option>
-        </select>
-        <button onclick="choisir('voix','choixvoix')">Choisir</button>
+<main class="large">
+  <section aria-labelledby="t-machine">
+    <div class="entete"><h2 id="t-machine">Machine</h2><span class="doux" id="maj"></span></div>
+    <div class="machine">
+      <article class="carte memoire">
+        <h3>Memory</h3>
+        <div class="corps">
+          <div>
+            <div class="gros"><span id="memlibre">…</span> <small>MB free</small></div>
+            <div class="doux" id="memdet">&nbsp;</div>
+            <div class="barre" id="membarre" role="img" aria-label="Memory in use"></div>
+            <svg class="courbe" id="courbe" viewBox="0 0 300 60" preserveAspectRatio="none" role="img"
+                 aria-label="Memory used over the last 10 minutes"></svg>
+            <div class="doux">Memory used, last 10 minutes</div>
+          </div>
+          <ul class="legende" id="legende"></ul>
+        </div>
+      </article>
+      <div class="tuiles">
+        <article class="carte tuile"><h3>Swap</h3><div><div class="val" id="swap">…</div><div class="doux" id="swapdet">&nbsp;</div></div></article>
+        <article class="carte tuile"><h3>Temperature</h3><div><div class="val" id="temp">…</div><div class="doux">processor</div></div></article>
+        <article class="carte tuile"><h3>Load</h3><div><div class="val" id="charge">…</div><div class="doux" id="chargedet">&nbsp;</div></div></article>
+        <article class="carte tuile"><h3>Uptime</h3><div><div class="val" id="duree">…</div><div class="doux" id="depuis">&nbsp;</div></div></article>
       </div>
     </div>
-    <div class="carte">
-      <h3>Discussion</h3>
-      <div class="det">En mémoire : <b id="modele">…</b></div>
-      <div class="det" style="margin-bottom:0">Le modèle se choisit dans l'appli MoaWee.</div>
-    </div>
-  </div>
-</section>
+  </section>
 
-<section id="vue-moniteur" hidden>
-  <h2 class="section">Moniteur</h2>
-  <div class="grille">
-    <div class="carte">
-      <h3>Mémoire</h3>
-      <div class="gros" id="memgros">…</div>
-      <div class="det" id="memdet">…</div>
-      <svg class="courbe" id="courbe" viewBox="0 0 300 56" preserveAspectRatio="none"></svg>
-      <div class="det" id="swapdet" style="margin-top:6px"></div>
-    </div>
-    <div class="carte">
-      <h3>Services en mémoire</h3>
-      <div id="rssdet" class="det" style="min-height:0"></div>
-    </div>
-    <div class="carte">
-      <h3>Système</h3>
-      <div class="det" id="sysdet" style="min-height:0"></div>
-    </div>
-  </div>
-</section>
+  <section aria-labelledby="t-canaux">
+    <div class="entete"><h2 id="t-canaux">Channels</h2><span class="doux" id="charges"></span></div>
+    <div class="note" id="sanscatalogue" hidden>The model catalogue (catalogue/models.json) was not found or cannot be
+      read: the channels can still be started and stopped, but their model cannot be chosen here.</div>
+    <div class="canaux" id="canaux"></div>
+  </section>
+
+  <section aria-labelledby="t-usage">
+    <div class="entete"><h2 id="t-usage">Using the models</h2></div>
+    <p class="carte usage">Chat, dictation and translation are in the MoaWee desktop app.</p>
+  </section>
 </main>
 
-<div id="toasts"></div>
+<div id="toasts" role="status" aria-live="polite"></div>
 
 <script>
-const NOMS = {voix:"Voix", plamo:"Traduction", chat:"Discussion", transcription:"Transcription"};
-const historique = [];  // mémoire utilisée, pour la courbe
+// The four channels, in the order of the page. Their state comes from /api/etat, under "canaux".
+const CANAUX = [
+  {id:"stt", titre:"Speech to text"},
+  {id:"tts", titre:"Text to speech"},
+  {id:"translation", titre:"Translation"},
+  {id:"llm", titre:"Chat"}];
+const ACTIONS = [
+  ["on", "Start", "Start now"],
+  ["off", "Stop", "Stop until the next boot"],
+  ["redemarrer", "Restart", "Stop, then start again"],
+  ["activer", "Enable at boot", "Start now and at every boot"],
+  ["desactiver", "Disable at boot", "Stop now and no longer start at boot"]];
+const historique = [];  // memory used, in percent, one point per reading
+const cartes = {};      // channel id -> the nodes of its card
+const lignes = {};      // legend rows of the memory card
+let dernier = null;     // last state received
+let occupe = false;     // an action is running: buttons stay disabled
 
-function plier() { document.body.classList.toggle("plie"); }
+const $ = id => document.getElementById(id);
+const n = v => Number(v).toLocaleString("en-US");
+const mb = v => `${n(v)} MB`;
+const majuscule = t => t.charAt(0).toUpperCase() + t.slice(1);
 
-function vue(nom) {
-  document.querySelectorAll("nav button").forEach(b => b.classList.toggle("actif", b.dataset.vue === nom));
-  document.getElementById("vue-services").hidden = nom !== "services";
-  document.getElementById("vue-moniteur").hidden = nom !== "moniteur";
+function el(balise, attributs = {}, ...enfants) {
+  const noeud = document.createElement(balise);
+  for (const [cle, valeur] of Object.entries(attributs)) {
+    if (cle === "text") noeud.textContent = valeur;
+    else noeud.setAttribute(cle, valeur);
+  }
+  noeud.append(...enfants);
+  return noeud;
 }
 
 function toast(texte, erreur) {
-  const t = document.createElement("div");
-  t.className = "toast" + (erreur ? " erreur" : "");
-  t.textContent = texte;
-  document.getElementById("toasts").append(t);
-  setTimeout(() => t.remove(), 6000);
+  const t = el("div", {class:"toast" + (erreur ? " erreur" : ""), text:texte});
+  $("toasts").append(t);
+  setTimeout(() => t.remove(), erreur ? 10000 : 6000);
+}
+
+// Built once; afterwards only texts and states change, so a click or an open list is never lost.
+function construire() {
+  for (const {id, titre} of CANAUX) {
+    const c = cartes[id] = {id, titre, options:[], signature:null, actif:null, boutons:{}};
+    c.etat = el("span", {class:"etat", text:"…"});
+    c.memoire = el("dd", {text:"…"});
+    c.demarrage = el("dd", {text:"…"});
+    c.puce = el("span", {class:"puce"});
+    c.moteur = el("span", {class:"moteur", hidden:""});
+    c.select = el("select", {"aria-label":`${id === "tts" ? "Voice" : "Model"} for ${titre}`});
+    c.choisir = el("button", {class:"primaire", text:"Choose", disabled:""});
+    c.ligne = el("div", {class:"ligne"}, c.select, c.choisir);
+    c.aide = el("div", {class:"doux"});
+    c.modele = el("div", {class:"modele"},
+      el("div", {class:"actif"}, el("span", {text:id === "tts" ? "Voice" : "Model"}), c.puce, c.moteur),
+      c.ligne, c.aide);
+    const boutons = el("div", {class:"boutons"});
+    for (const [action, texte, bulle] of ACTIONS) {
+      const b = c.boutons[action] = el("button", {text:texte, title:bulle, disabled:""});
+      b.onclick = () => agir(c, action);
+      boutons.append(b);
+    }
+    c.boutons.on.className = "primaire";
+    c.select.onchange = () => majChoix(c);
+    c.choisir.onclick = () => choisir(c);
+    c.racine = el("article", {class:"carte canal"},
+      el("header", {}, el("span", {class:"point"}), el("h3", {text:titre}), c.etat),
+      el("dl", {class:"faits"},
+        el("div", {}, el("dt", {text:"Memory"}), c.memoire),
+        el("div", {}, el("dt", {text:"Starts at boot"}), c.demarrage)),
+      c.modele, boutons);
+    $("canaux").append(c.racine);
+  }
+  const ligne = (cle, texte, classe) => {
+    const valeur = el("b", {text:"…"});
+    lignes[cle] = {valeur, racine:el("li", {class:classe}, el("i", {class:cle === "reste" ? "reste" : cle === "libre" ? "libre-i" : ""}),
+      el("span", {text:texte}), valeur)};
+    $("legende").append(lignes[cle].racine);
+  };
+  for (const {id, titre} of CANAUX) ligne(id, titre, "");
+  ligne("reste", "Rest of the system", "sep");
+  ligne("libre", "Free", "");
+  $("charger").onclick = () => envoyer({service:"tout", action:"on"}, null);
+  $("decharger").onclick = () => envoyer({service:"tout", action:"off"}, null);
 }
 
 function courbe(points) {
-  if (points.length < 2) return "";
-  const max = Math.max(100, ...points);
-  return points.map((p, i) =>
-    `${(i * 300 / (points.length - 1)).toFixed(1)},${(56 - 52 * p / max).toFixed(1)}`).join(" ");
+  const p = points.length > 1 ? points : [points[0], points[0]];
+  const xy = p.map((v, i) => `${(i * 300 / (p.length - 1)).toFixed(1)},${(58 - 56 * Math.min(v, 100) / 100).toFixed(1)}`);
+  return `<polygon points="0,60 ${xy.join(" ")} 300,60" fill="#8b98a5" fill-opacity=".14"/>` +
+    `<polyline points="${xy.join(" ")}" fill="none" stroke="#c3ccd5" stroke-width="1.6" vector-effect="non-scaling-stroke"/>`;
+}
+
+function duree(secondes) {
+  const j = Math.floor(secondes / 86400), h = Math.floor(secondes % 86400 / 3600), m = Math.floor(secondes % 3600 / 60);
+  return j ? `${j} d ${h} h` : h ? `${h} h ${m} min` : `${m} min`;
+}
+
+function afficherMachine(e) {
+  const m = e.memoire, util = m.total - m.dispo, pct = Math.round(100 * util / m.total);
+  $("libre").classList.remove("panne");
+  $("libre").textContent = `${mb(m.dispo)} free`;
+  $("maj").textContent = `updated ${new Date().toLocaleTimeString("en-GB")}`;
+  $("memlibre").textContent = n(m.dispo);
+  $("memdet").textContent = `${mb(util)} used of ${mb(m.total)} (${pct}%)`;
+
+  // One piece of the bar per loaded channel, then the rest of what is used. Memory a model maps
+  // from its file counts as free for the system: the pieces are then scaled to what is used.
+  const charges = CANAUX.map(({id, titre}) => ({id, titre, rss:e.canaux[id].rss || 0}));
+  const somme = charges.reduce((s, c) => s + c.rss, 0);
+  const echelle = somme > util && somme > 0 ? util / somme : 1;
+  const morceaux = charges.filter(c => c.rss).map(c =>
+    `<i style="width:${(100 * c.rss * echelle / m.total).toFixed(2)}%" title="${c.titre}: ${mb(c.rss)}"></i>`);
+  const reste = Math.max(0, util - somme);
+  if (reste) morceaux.push(`<i class="reste" style="width:${(100 * reste / m.total).toFixed(2)}%" title="Rest of the system: ${mb(reste)}"></i>`);
+  $("membarre").innerHTML = morceaux.join("");
+  for (const c of charges) {
+    lignes[c.id].racine.classList.toggle("vide", !c.rss);
+    lignes[c.id].valeur.textContent = c.rss ? mb(c.rss) : "not loaded";
+  }
+  lignes.reste.valeur.textContent = mb(reste);
+  lignes.libre.valeur.textContent = mb(m.dispo);
+  $("courbe").innerHTML = courbe(historique);
+
+  $("swap").textContent = mb(m.swap_util);
+  $("swapdet").textContent = m.swap_total ? `of ${mb(m.swap_total)}` : "no swap";
+  const s = e.systeme;
+  $("temp").textContent = s.temp === null ? "unknown" : `${s.temp} °C`;
+  $("charge").textContent = s.charge[0].toFixed(2);
+  $("chargedet").textContent = `${s.charge[1].toFixed(2)} · ${s.charge[2].toFixed(2)} over 5, 15 min`;
+  $("duree").textContent = duree(s.uptime);
+  $("depuis").textContent = "since " + new Date(Date.now() - s.uptime * 1000)
+    .toLocaleString("en-GB", {day:"numeric", month:"short", hour:"2-digit", minute:"2-digit"});
+  const enMarche = CANAUX.filter(({id}) => e.canaux[id].actif).length;
+  $("charges").textContent = `${enMarche} of ${CANAUX.length} running`;
+}
+
+// The choices of a channel: its models, or for speech the voices of its engines.
+function optionsDe(id, s) {
+  if (id !== "tts")
+    return s.modeles.map(m => ({cle:m.id, modele:m.id, absent:!m.installed, nom:m.name,
+      texte:m.name + (m.memory_mb ? ` · ${mb(m.memory_mb)}` : "")}));
+  return s.modeles.flatMap(m => (m.voices || []).map(v => ({cle:`${m.id}|${v.id}`, modele:m.id, voix:v.id,
+    groupe:m.name, absent:!v.installed, nom:majuscule(v.id),
+    texte:majuscule(v.id) + (v.language ? ` (${v.language})` : "")})));
+}
+
+function afficherCanal(c, s, e) {
+  c.racine.classList.add("connu");
+  c.racine.classList.toggle("marche", s.actif);
+  c.etat.textContent = c.racine.classList.contains("attente") ? "working…"
+    : s.actif ? "running" : s.auto ? "stopped" : "disabled";
+  c.memoire.textContent = s.rss ? mb(s.rss) : "—";
+  c.demarrage.textContent = s.auto ? "yes" : "no";
+  if (!occupe) {
+    c.boutons.on.disabled = s.actif;
+    c.boutons.off.disabled = !s.actif;
+    c.boutons.redemarrer.disabled = false;
+    c.boutons.activer.disabled = s.auto;
+    c.boutons.desactiver.disabled = !s.auto;
+  }
+
+  c.modele.hidden = !e.catalogue;
+  if (!e.catalogue) return;
+  const options = optionsDe(c.id, s);
+  const actif = c.id === "tts" ? `${s.modele}|${s.voix}` : s.modele;
+  const choisie = options.find(o => o.cle === actif);
+  const fiche = s.modeles.find(m => m.id === s.modele);
+  // Outside the catalogue: show what the machine says, as it is.
+  const brut = c.id === "tts" ? s.voix : c.id === "llm" ? e.modele : "";
+  c.puce.textContent = choisie ? choisie.nom : brut || "none";
+  c.moteur.hidden = !(c.id === "tts" && fiche);
+  if (fiche) c.moteur.textContent = `${fiche.name} engine`;
+  c.ligne.hidden = options.length < 2;
+  c.choisir.hidden = !s.choix;
+  c.select.disabled = !s.choix;
+  c.aide.textContent = !options.length ? "No model in the catalogue for this channel."
+    : options.length < 2 ? (options[0].absent ? "Its files are not on this machine."
+      : "The only model of this channel" + (fiche && fiche.memory_mb ? `, about ${mb(fiche.memory_mb)} when loading.` : "."))
+    : !s.choix ? "The model of this channel cannot be changed here yet."
+    : c.id === "tts" ? "Default voice; other languages use their own. Choosing restarts a running channel."
+    : "Choosing restarts a running channel.";
+
+  // The list is redrawn only when the catalogue or the active model changes: a choice being made stays.
+  const signature = JSON.stringify([options, actif]);
+  c.options = options;
+  c.actif = choisie ? actif : "";
+  if (signature !== c.signature) {
+    c.signature = signature;
+    c.select.replaceChildren();
+    if (!choisie) c.select.append(el("option", {value:"", disabled:"", text:`${brut || "none"} (not in the catalogue)`}));
+    let groupe = null, parent = c.select;
+    for (const o of options) {
+      if (o.groupe && o.groupe !== groupe) {
+        groupe = o.groupe;
+        parent = el("optgroup", {label:groupe});
+        c.select.append(parent);
+      }
+      const option = el("option", {value:o.cle, text:o.texte + (o.absent ? " (not installed)" : "")});
+      option.disabled = o.absent && o.cle !== actif;
+      parent.append(option);
+    }
+    c.select.value = c.actif;
+  }
+  majChoix(c);
+}
+
+function majChoix(c) {
+  c.choisir.disabled = occupe || c.select.disabled || c.select.value === c.actif;
+}
+
+function afficher(e) {
+  dernier = e;
+  $("sanscatalogue").hidden = e.catalogue;
+  afficherMachine(e);
+  for (const c of Object.values(cartes)) afficherCanal(c, e.canaux[c.id], e);
 }
 
 async function rafraichir() {
   let e;
   try {
-    e = await (await fetch("/api/etat")).json();
-  } catch (err) {
-    document.getElementById("pilule").textContent = "serveur injoignable";
+    const reponse = await fetch("/api/etat");
+    if (!reponse.ok) throw new Error(`HTTP ${reponse.status}`);
+    e = await reponse.json();
+  } catch (erreur) {
+    $("libre").textContent = "server unreachable";
+    $("libre").classList.add("panne");
     return;
   }
   const util = e.memoire.total - e.memoire.dispo;
-  const pct = Math.round(100 * util / e.memoire.total);
-  historique.push(pct);
+  historique.push(100 * util / e.memoire.total);
   if (historique.length > 120) historique.shift();
-  document.getElementById("pilule").textContent =
-    `${e.memoire.dispo} Mo libres · ${new Date().toLocaleTimeString("fr-FR")}`;
-  document.getElementById("voix").textContent = e.voix;
-  document.getElementById("choixvoix").value = e.voix;
-  document.getElementById("modele").textContent = e.services.chat.actif ? e.modele : "aucun modèle de discussion";
-  document.getElementById("services").innerHTML = Object.entries(e.services).map(([nom, s]) => `
-    <div class="carte">
-      <h3><span class="point ${s.actif ? "ok" : ""}"></span>${NOMS[nom]}</h3>
-      <div class="det">${s.actif ? "en marche" : s.auto ? "éteint" : "désactivé"}${s.rss ? ` · ${s.rss} Mo` : ""} · démarrage : ${s.auto ? "oui" : "non"}</div>
-      <div class="boutons">
-        <button ${s.actif ? "disabled" : ""} onclick="agir('${nom}','on')">Allumer</button>
-        <button ${s.actif ? "" : "disabled"} onclick="agir('${nom}','off')">Éteindre</button>
-        <button onclick="agir('${nom}','redemarrer')">Redémarrer</button>
-        <button ${s.auto ? "disabled" : ""} onclick="agir('${nom}','activer')">Activer</button>
-        <button ${s.auto ? "" : "disabled"} onclick="agir('${nom}','desactiver')">Désactiver</button>
-      </div>
-    </div>`).join("");
-  document.getElementById("memgros").innerHTML = `${pct} <small>% de ${e.memoire.total} Mo</small>`;
-  document.getElementById("memdet").textContent = `${util} Mo utilisées · ${e.memoire.dispo} Mo libres`;
-  document.getElementById("courbe").innerHTML =
-    `<polyline points="${courbe(historique)}" fill="none" stroke="var(--vert)" stroke-width="2"/>`;
-  document.getElementById("swapdet").textContent =
-    `swap : ${e.memoire.swap_util} / ${e.memoire.swap_total} Mo`;
-  document.getElementById("rssdet").innerHTML = Object.entries(e.services)
-    .filter(([, s]) => s.rss)
-    .map(([nom, s]) => `${NOMS[nom]} : ${s.rss} Mo`).join("<br>") || "aucun service en marche";
-  const s = e.systeme;
-  document.getElementById("sysdet").innerHTML =
-    `température : ${s.temp === null ? "?" : s.temp + " °C"}<br>charge : ${s.charge.map(c => c.toFixed(2)).join(" / ")}<br>` +
-    `allumé depuis : ${Math.floor(s.uptime / 3600)} h ${Math.floor(s.uptime % 3600 / 60)} min`;
+  afficher(e);
 }
 
-async function agir(service, action) {
-  if (action === "desactiver" && !confirm(`${NOMS[service]} restera éteint même après redémarrage. Continuer ?`)) return;
-  document.querySelectorAll("main button, .options button").forEach(b => b.disabled = true);
+function geler(oui) {
+  occupe = oui;
+  // Without a state yet, only the two global buttons can be given back.
+  document.querySelectorAll(oui || dernier ? "button" : ".tout button").forEach(b => b.disabled = oui);
+  if (!oui && dernier) afficher(dernier);
+}
+
+// Every action goes through here: {service, action}, {service:"tout", action} or {canal, modele[, voix]}.
+async function envoyer(corps, c) {
+  if (occupe) return;
+  geler(true);
+  if (c) {
+    c.racine.classList.add("attente");
+    c.etat.textContent = "working…";
+  }
   try {
     const r = await (await fetch("/api/action", {method:"POST",
-      headers:{"Content-Type":"application/json"}, body:JSON.stringify({service, action})})).json();
-    toast(r.sortie || (r.ok ? `${NOMS[service]} : fait` : "échec"), !r.ok);
-  } catch (err) {
-    toast("serveur injoignable : " + err, true);
+      headers:{"Content-Type":"application/json"}, body:JSON.stringify(corps)})).json();
+    toast(r.sortie || r.error || (r.ok ? "Done" : "Failed"), !r.ok);
+  } catch (erreur) {
+    toast("Server unreachable: " + erreur.message, true);
   } finally {
-    document.querySelectorAll("main button, .options button").forEach(b => b.disabled = false);
+    if (c) c.racine.classList.remove("attente");
+    geler(false);
     rafraichir();
   }
 }
 
-async function choisir(service, select) {
-  document.querySelectorAll("main button, .options button").forEach(b => b.disabled = true);
-  try {
-    const r = await (await fetch("/api/action", {method:"POST",
-      headers:{"Content-Type":"application/json"},
-      body:JSON.stringify({service, choisir:document.getElementById(select).value})})).json();
-    toast(r.sortie || (r.ok ? "choix appliqué" : "échec"), !r.ok);
-  } catch (err) {
-    toast("serveur injoignable : " + err, true);
-  } finally {
-    document.querySelectorAll("main button, .options button").forEach(b => b.disabled = false);
-    rafraichir();
-  }
+function agir(c, action) {
+  if (action === "desactiver" && !confirm(`${c.titre} will stop and stay off after a reboot. Continue?`)) return;
+  envoyer({service:dernier.canaux[c.id].service, action}, c);
 }
 
-async function tout(action) {
-  const r = await (await fetch("/api/action", {method:"POST",
-    headers:{"Content-Type":"application/json"}, body:JSON.stringify({service:"tout", action})})).json();
-  toast(r.sortie || (r.ok ? "fait" : "échec"), !r.ok);
-  rafraichir();
+function choisir(c) {
+  const o = c.options.find(o => o.cle === c.select.value);
+  if (!o) return;
+  envoyer(o.voix ? {canal:c.id, modele:o.modele, voix:o.voix} : {canal:c.id, modele:o.modele}, c);
 }
 
+construire();
 rafraichir();
 setInterval(rafraichir, 5000);
 </script>

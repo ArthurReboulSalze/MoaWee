@@ -9,6 +9,7 @@
 #   choisir jessica|pierre|siwis|tom|kokoro|audio8   (voixctl) change de voix
 #   modele q4|q8                              (transcriptionctl) change de modèle
 #   choisir lfm|qwen|ministral|gemma          (chatctl) change de modèle de discussion
+#                                             (ou son identifiant du catalogue : lfm3-1.7b, qwen3.5-2b…)
 # Un seul modèle de texte à la fois : allumer la discussion éteint la traduction, et inversement.
 set -u
 export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
@@ -80,10 +81,10 @@ case "${1:-}" in
     choisir)
         if [ "$CMD" = chatctl ]; then
             case "${2:-}" in
-                lfm)       m=LFM3-1.7B-QAD-Q4_0.gguf ;;
-                qwen)      m=Qwen3.5-2B-Q4_0.gguf ;;
-                ministral) m=Ministral-3-3B-Instruct-2512-Q4_0.gguf ;;
-                gemma)     m=gemma-4-E2B_q4_0-it.gguf ;;
+                lfm|lfm3-1.7b)            m=LFM3-1.7B-QAD-Q4_0.gguf ;;
+                qwen|qwen3.5-2b)          m=Qwen3.5-2B-Q4_0.gguf ;;
+                ministral|ministral-3-3b) m=Ministral-3-3B-Instruct-2512-Q4_0.gguf ;;
+                gemma|gemma-4-e2b)        m=gemma-4-E2B_q4_0-it.gguf ;;
                 *) echo "Usage: chatctl choisir {lfm|qwen|ministral|gemma}"; exit 2 ;;
             esac
             [ -f "$HOME/chat/models/$m" ] || { echo "Modèle absent : $m"; exit 1; }

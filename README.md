@@ -83,14 +83,15 @@ Both are in French for now. The gateway (`pipeline`, port 8884) serves every
 model from one address; each model is its own service (`transcription` 8882,
 `plamo` 8881, `chat` 8883, `voix` 8880).
 
-- **Web panel** (`panneau`), at `https://orangepizero3w.local:8890`: monitoring
-  only. It shows the services, memory and system, starts and stops services and
-  unloads models, from any browser on the network.
+- **Web panel** (`panneau`), at `https://orangepizero3w.local:8890`: the
+  server's administration page, from any browser on the network. One page
+  shows the machine (memory, swap, temperature, load) and the four channels:
+  start and stop each one, and choose its model.
 - **Desktop app**, in [`interface/`](interface), written in Rust with
   [Tauri](https://tauri.app/): everything you use MoaWee for, chat, dictation,
-  translation and text-to-speech, plus the same monitoring. Click **Parler** (talk) once to
-  speak and again to stop; chat replies and translations can be read aloud by the
-  server's voice, which loads on demand.
+  translation and text-to-speech. Hold the microphone button to talk, or tap it
+  to lock it and tap again to stop. Chat replies and translations can be read
+  aloud by the server's voice, which loads on demand.
 
 The app calls the gateway (port 8884) for models and the panel's API (port 8890,
 HTTPS) for services. The panel's certificate is checked against the system's
