@@ -587,6 +587,7 @@ async function tradEnvoyer() {
   tradEnCours = true;
   const texte = document.getElementById("tradsaisie").value.trim();
   if (!texte) { tradEnCours = false; return; }
+  const langue = document.getElementById("tradlangue").value;  // la voix parle la langue cible
   const sortie = document.getElementById("tradsortie");
   sortie.innerHTML = "";
   const d = document.createElement("div");
