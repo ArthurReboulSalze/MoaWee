@@ -1,4 +1,4 @@
-// Relaie les blocs du micro à la page (fil audio).
+// Relays the microphone's blocks to the page (audio thread).
 class Capture extends AudioWorkletProcessor {
   process(entrees) {
     const canal = entrees[0] && entrees[0][0];

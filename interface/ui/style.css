@@ -1,4 +1,4 @@
-/* Fond anthracite et rose du logo ; le vert dit « en marche », le rouge « erreur ». */
+/* Charcoal background and the logo's pink; green means "running", red means "error". */
 :root { --fond:#16181c; --carte:#1f2126; --bord:#30333a; --texte:#e9ebef; --doucement:#9298a2;
         --vert:#3fb68b; --rouge:#e5534b; --rose:#E55875; --rose-fond:#3a2029; --lat:200px; color-scheme:dark; }
 * { box-sizing:border-box; margin:0; }
@@ -26,6 +26,7 @@ h3 { font-size:15px; display:flex; align-items:center; gap:8px; }
 section.pleine .haut { margin-bottom:0; }
 .grille { display:grid; grid-template-columns:repeat(auto-fill,minmax(250px,1fr)); gap:14px; }
 #services { grid-template-columns:repeat(auto-fill,minmax(180px,1fr)); }
+#services button { padding:4px 8px; font-size:12.5px; }
 .carte { background:var(--carte); border:1px solid var(--bord); border-radius:10px; padding:14px; min-width:0; }
 .carte.etroite { max-width:640px; }
 .point { width:9px; height:9px; border-radius:50%; background:var(--rouge); flex:none; }
@@ -66,16 +67,20 @@ textarea.grand { flex:1; min-height:120px; }
 .compositeur { background:var(--carte); border:1px solid var(--bord); border-radius:14px; padding:10px 12px; }
 .compositeur textarea { border:none; padding:0 0 8px; }
 
-/* Parler : un clic écoute, un clic arrête. Pendant l'écoute le bouton devient « Arrêter » et bat. */
-button.micro { padding:6px 14px; font-weight:600; }
-button.micro .lib { font-variant-numeric:tabular-nums; }
+/* Microphone: hold to talk, tap to lock. While listening the round button turns pink and pulses. */
+button.micro { width:40px; height:40px; padding:0; border-radius:50%; justify-content:center; flex:none; touch-action:none; }
+button.micro .ic { width:20px; height:20px; }
+button.micro:hover:not(:disabled) { color:var(--rose); }
+.microlib { font-size:12.5px; color:var(--doucement); font-variant-numeric:tabular-nums; }
+button.micro[data-etat=ecoute] + .microlib { color:var(--texte); }
 button.micro[data-etat=ecoute] { background:var(--rose); border-color:var(--rose); color:#fff; animation:pouls 1.4s infinite; }
+button.micro[data-etat=ecoute]:hover { color:#fff; }
 button.micro[data-etat=attente] { opacity:1; color:var(--doucement); }
 button.micro[data-etat=attente] .ic { animation:tourne .9s linear infinite; }
 @keyframes pouls { 0% { box-shadow:0 0 0 0 rgba(229,88,117,.55); } 70%, 100% { box-shadow:0 0 0 10px rgba(229,88,117,0); } }
 @keyframes tourne { to { transform:rotate(360deg); } }
 
-/* Interrupteur : la pastille glisse et rosit quand c'est actif. */
+/* Switch: the knob slides and turns pink when it is on. */
 .bascule { color:var(--doucement); }
 .bascule[aria-checked=true] { color:var(--texte); }
 .bascule .pastille { width:28px; height:16px; border-radius:8px; background:#3a3e46; position:relative; transition:background .15s; }

@@ -1,12 +1,12 @@
 <!DOCTYPE html>
-<html lang="fr">
+<html lang="en">
 <head>
 <meta charset="utf-8">
 <title>MoaWee</title>
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
-<!-- Icônes : un trait, couleur du texte ; le rose du logo marque ce qui est actif. -->
+<!-- Icons: a single stroke, in the text color; the logo's pink marks what is active. -->
 <svg width="0" height="0" style="position:absolute" aria-hidden="true">
   <symbol id="i-etat" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M7 13h2.5l2-5 3 9 2-4H17"/></symbol>
   <symbol id="i-discussion" viewBox="0 0 24 24"><path d="M5 4.5h14a2 2 0 0 1 2 2V15a2 2 0 0 1-2 2h-7l-4.5 3.5V17H5a2 2 0 0 1-2-2V6.5a2 2 0 0 1 2-2z"/><path d="M8 9.5h8M8 12.5h5"/></symbol>
@@ -29,42 +29,42 @@
 <aside>
   <div class="marque"><img src="logo.svg" alt="MoaWee"></div>
   <nav>
-    <button data-vue="etat" class="actif"><svg class="ic"><use href="#i-etat"/></svg><span>État</span></button>
-    <button data-vue="discussion"><svg class="ic"><use href="#i-discussion"/></svg><span>Discussion</span></button>
-    <button data-vue="dictee"><svg class="ic"><use href="#i-dictee"/></svg><span>Dictée</span></button>
-    <button data-vue="traduction"><svg class="ic"><use href="#i-traduction"/></svg><span>Traduction</span></button>
-    <button data-vue="voix"><svg class="ic"><use href="#i-voix"/></svg><span>Voix</span></button>
-    <button data-vue="reglages"><svg class="ic"><use href="#i-reglages"/></svg><span>Réglages</span></button>
+    <button data-vue="etat" class="actif"><svg class="ic"><use href="#i-etat"/></svg><span>Status</span></button>
+    <button data-vue="discussion"><svg class="ic"><use href="#i-discussion"/></svg><span>Chat</span></button>
+    <button data-vue="dictee"><svg class="ic"><use href="#i-dictee"/></svg><span>Dictation</span></button>
+    <button data-vue="traduction"><svg class="ic"><use href="#i-traduction"/></svg><span>Translation</span></button>
+    <button data-vue="voix"><svg class="ic"><use href="#i-voix"/></svg><span>Speech</span></button>
+    <button data-vue="reglages"><svg class="ic"><use href="#i-reglages"/></svg><span>Settings</span></button>
   </nav>
   <div class="pied">
-    <span class="point" id="liaison"></span><span id="pilule">connexion…</span>
+    <span class="point" id="liaison"></span><span id="pilule">Connecting…</span>
   </div>
 </aside>
 
 <main>
 <section id="vue-etat">
   <div class="haut">
-    <h1>État</h1>
+    <h1>Status</h1>
     <span style="flex:1"></span>
-    <button data-tout="on"><svg class="ic"><use href="#i-allumer"/></svg>Tout charger</button>
-    <button data-tout="off"><svg class="ic"><use href="#i-allumer"/></svg>Tout décharger</button>
+    <button data-tout="on"><svg class="ic"><use href="#i-allumer"/></svg>Load all</button>
+    <button data-tout="off"><svg class="ic"><use href="#i-allumer"/></svg>Unload all</button>
   </div>
   <div class="grille" id="services"></div>
   <div class="grille" style="margin-top:14px">
     <div class="carte">
-      <h3>Mémoire</h3>
+      <h3>Memory</h3>
       <div class="gros" id="memgros">…</div>
       <div class="det" id="memdet"></div>
       <svg class="courbe" id="courbe" viewBox="0 0 300 56" preserveAspectRatio="none"></svg>
       <div class="det" id="swapdet"></div>
     </div>
     <div class="carte">
-      <h3>Système</h3>
+      <h3>System</h3>
       <div class="det" id="sysdet"></div>
     </div>
     <div class="carte">
-      <h3>Voix du serveur</h3>
-      <div class="det">Actuelle : <b id="voixserveur">…</b></div>
+      <h3>Server voice</h3>
+      <div class="det">Current: <b id="voixserveur">…</b></div>
       <div class="ligne">
         <select id="choixvoix">
           <option value="jessica">Jessica (fr)</option>
@@ -73,30 +73,30 @@
           <option value="tom">Tom (fr)</option>
           <option value="kokoro">Kokoro</option>
         </select>
-        <button id="choisirvoix">Choisir</button>
+        <button id="choisirvoix">Choose</button>
       </div>
-      <div class="det">Modèle de discussion en mémoire : <b id="modele">…</b></div>
+      <div class="det">Chat model in memory: <b id="modele">…</b></div>
     </div>
   </div>
 </section>
 
 <section id="vue-discussion" class="pleine" hidden>
   <div class="haut">
-    <h1>Discussion</h1>
-    <select id="modelechat" title="Chargé à la première question"></select>
+    <h1>Chat</h1>
+    <select id="modelechat" title="Loaded on the first question"></select>
     <span style="flex:1"></span>
-    <button id="nouvelle"><svg class="ic"><use href="#i-nouvelle"/></svg>Nouvelle discussion</button>
+    <button id="nouvelle"><svg class="ic"><use href="#i-nouvelle"/></svg>New chat</button>
   </div>
   <div class="det" id="aidechat"></div>
   <div class="chat" id="chat"></div>
   <div class="compositeur">
-    <textarea id="saisie" rows="2" placeholder="Écrire à MoaWee… (Entrée envoie, Maj + Entrée va à la ligne)"></textarea>
+    <textarea id="saisie" rows="2" placeholder="Write to MoaWee… (Enter sends, Shift + Enter starts a new line)"></textarea>
     <div class="ligne">
-      <button class="micro" data-cible="saisie"><svg class="ic"><use href="#i-micro"/></svg><span class="lib">Parler</span></button>
-      <button class="bascule" id="chatvoix" role="switch" aria-checked="false"><svg class="ic"><use href="#i-voix-off"/></svg>Réponse à voix haute<i class="pastille"></i></button>
-      <button class="stop" hidden><svg class="ic"><use href="#i-stop"/></svg>Couper la voix</button>
+      <button class="micro" data-cible="saisie" aria-label="Microphone"><svg class="ic"><use href="#i-micro"/></svg></button><span class="microlib"></span>
+      <button class="bascule" id="chatvoix" role="switch" aria-checked="false"><svg class="ic"><use href="#i-voix-off"/></svg>Read replies aloud<i class="pastille"></i></button>
+      <button class="stop" hidden><svg class="ic"><use href="#i-stop"/></svg>Stop speech</button>
       <span style="flex:1"></span>
-      <button id="envoyer" class="principal"><svg class="ic"><use href="#i-envoyer"/></svg>Envoyer</button>
+      <button id="envoyer" class="principal"><svg class="ic"><use href="#i-envoyer"/></svg>Send</button>
     </div>
     <div class="niveau"><i></i></div>
   </div>
@@ -104,68 +104,67 @@
 
 <section id="vue-dictee" class="pleine" hidden>
   <div class="haut">
-    <h1>Dictée</h1>
+    <h1>Dictation</h1>
     <span style="flex:1"></span>
-    <label class="case">Langue parlée
+    <label class="case">Spoken language
       <select id="langdictee">
-        <option value="fr">Français</option>
-        <option value="en">Anglais</option>
-        <option value="es">Espagnol</option>
-        <option value="de">Allemand</option>
-        <option value="it">Italien</option>
-        <option value="nl">Néerlandais</option>
-        <option value="pl">Polonais</option>
-        <option value="pt">Portugais</option>
-        <option value="el">Grec</option>
-        <option value="vi">Vietnamien</option>
-        <option value="zh">Chinois</option>
-        <option value="ja">Japonais</option>
-        <option value="ko">Coréen</option>
-        <option value="ar">Arabe</option>
+        <option value="fr">French</option>
+        <option value="en">English</option>
+        <option value="es">Spanish</option>
+        <option value="de">German</option>
+        <option value="it">Italian</option>
+        <option value="nl">Dutch</option>
+        <option value="pl">Polish</option>
+        <option value="pt">Portuguese</option>
+        <option value="el">Greek</option>
+        <option value="vi">Vietnamese</option>
+        <option value="zh">Chinese</option>
+        <option value="ja">Japanese</option>
+        <option value="ko">Korean</option>
+        <option value="ar">Arabic</option>
       </select>
     </label>
-    <label class="case"><input type="checkbox" id="nettoyer"> enlever les hésitations</label>
+    <label class="case"><input type="checkbox" id="nettoyer"> Remove filler words</label>
   </div>
-  <textarea id="dictee" class="grand" placeholder="Le texte dicté arrive ici."></textarea>
+  <textarea id="dictee" class="grand" placeholder="Dictated text appears here."></textarea>
   <div class="ligne">
-    <button class="micro principal" data-cible="dictee"><svg class="ic"><use href="#i-micro"/></svg><span class="lib">Parler</span></button>
-    <span class="det">Un clic pour commencer, un clic pour arrêter. Échap annule.</span>
+    <button class="micro principal" data-cible="dictee" aria-label="Microphone"><svg class="ic"><use href="#i-micro"/></svg></button><span class="microlib"></span>
     <span style="flex:1"></span>
-    <button id="copier"><svg class="ic"><use href="#i-copier"/></svg>Copier</button>
-    <button id="effacer"><svg class="ic"><use href="#i-effacer"/></svg>Effacer</button>
+    <button id="copier"><svg class="ic"><use href="#i-copier"/></svg>Copy</button>
+    <button id="effacer"><svg class="ic"><use href="#i-effacer"/></svg>Clear</button>
   </div>
   <div class="niveau"><i></i></div>
 </section>
 
 <section id="vue-traduction" class="pleine" hidden>
   <div class="haut">
-    <h1>Traduction</h1>
+    <h1>Translation</h1>
     <span style="flex:1"></span>
-    <label class="case">Vers
+    <label class="case">To
       <select id="langtrad">
-        <option value="en">Anglais</option>
-        <option value="fr">Français</option>
-        <option value="es">Espagnol</option>
-        <option value="de">Allemand</option>
-        <option value="it">Italien</option>
-        <option value="nl">Néerlandais</option>
-        <option value="pl">Polonais</option>
-        <option value="vi">Vietnamien</option>
-        <option value="zh">Chinois</option>
-        <option value="ja">Japonais</option>
-        <option value="ko">Coréen</option>
-        <option value="ar">Arabe</option>
+        <option value="en">English</option>
+        <option value="fr">French</option>
+        <option value="es">Spanish</option>
+        <option value="de">German</option>
+        <option value="it">Italian</option>
+        <option value="nl">Dutch</option>
+        <option value="pl">Polish</option>
+        <option value="vi">Vietnamese</option>
+        <option value="zh">Chinese</option>
+        <option value="ja">Japanese</option>
+        <option value="ko">Korean</option>
+        <option value="ar">Arabic</option>
       </select>
     </label>
   </div>
-  <textarea id="source" class="grand" placeholder="Texte à traduire… (Ctrl + Entrée traduit)"></textarea>
+  <textarea id="source" class="grand" placeholder="Text to translate… (Ctrl + Enter translates)"></textarea>
   <div class="ligne">
-    <button class="micro" data-cible="source"><svg class="ic"><use href="#i-micro"/></svg><span class="lib">Parler</span></button>
-    <button class="bascule" id="tradvoix" role="switch" aria-checked="false"><svg class="ic"><use href="#i-voix-off"/></svg>Traduction à voix haute<i class="pastille"></i></button>
-    <button class="stop" hidden><svg class="ic"><use href="#i-stop"/></svg>Couper la voix</button>
+    <button class="micro" data-cible="source" aria-label="Microphone"><svg class="ic"><use href="#i-micro"/></svg></button><span class="microlib"></span>
+    <button class="bascule" id="tradvoix" role="switch" aria-checked="false"><svg class="ic"><use href="#i-voix-off"/></svg>Read translation aloud<i class="pastille"></i></button>
+    <button class="stop" hidden><svg class="ic"><use href="#i-stop"/></svg>Stop speech</button>
     <span style="flex:1"></span>
-    <button id="copiertrad"><svg class="ic"><use href="#i-copier"/></svg>Copier</button>
-    <button id="traduire" class="principal"><svg class="ic"><use href="#i-traduction"/></svg>Traduire</button>
+    <button id="copiertrad"><svg class="ic"><use href="#i-copier"/></svg>Copy</button>
+    <button id="traduire" class="principal"><svg class="ic"><use href="#i-traduction"/></svg>Translate</button>
   </div>
   <div class="niveau"><i></i></div>
   <div class="sortie" id="resultat"></div>
@@ -173,11 +172,11 @@
 
 <section id="vue-voix" class="pleine" hidden>
   <div class="haut">
-    <h1>Voix</h1>
+    <h1>Speech</h1>
     <span style="flex:1"></span>
-    <label class="case">Voix
+    <label class="case">Voice
       <select id="voixlire">
-        <option value="">Celle du serveur</option>
+        <option value="">Server voice</option>
         <option value="jessica">Jessica (fr)</option>
         <option value="pierre">Pierre (fr)</option>
         <option value="siwis">Siwis (fr)</option>
@@ -195,32 +194,37 @@
         <option value="ar-jo">Clartts (ar)</option>
       </select>
     </label>
-    <label class="case">Vitesse
+    <label class="case">Speed
       <select id="vitesse">
-        <option value="0.8">lente</option>
-        <option value="1" selected>normale</option>
-        <option value="1.2">rapide</option>
+        <option value="0.8">Slow</option>
+        <option value="1" selected>Normal</option>
+        <option value="1.2">Fast</option>
       </select>
     </label>
   </div>
-  <textarea id="alire" class="grand" placeholder="Texte à lire à voix haute…"></textarea>
+  <textarea id="alire" class="grand" placeholder="Text to read aloud…"></textarea>
   <div class="ligne">
     <span style="flex:1"></span>
-    <button class="stop" hidden><svg class="ic"><use href="#i-stop"/></svg>Couper la voix</button>
-    <button id="lire" class="principal"><svg class="ic"><use href="#i-lire"/></svg>Lire</button>
+    <button class="stop" hidden><svg class="ic"><use href="#i-stop"/></svg>Stop speech</button>
+    <button id="lire" class="principal"><svg class="ic"><use href="#i-lire"/></svg>Read aloud</button>
   </div>
 </section>
 
 <section id="vue-reglages" hidden>
-  <div class="haut"><h1>Réglages</h1></div>
+  <div class="haut"><h1>Settings</h1></div>
   <div class="carte etroite">
-    <h3>Serveur MoaWee</h3>
-    <div class="det">Nom ou adresse IP de la machine, sur le réseau local.</div>
+    <h3>MoaWee server</h3>
+    <div class="det">Name or IP address of the machine, on the local network.</div>
     <div class="ligne">
       <input type="text" id="adresse" spellcheck="false">
-      <button id="enregistrer" class="principal">Enregistrer et tester</button>
+      <button id="enregistrer" class="principal">Save and test</button>
     </div>
     <div class="det" id="essai"></div>
+  </div>
+  <div class="carte etroite" style="margin-top:14px">
+    <h3>Spoken language</h3>
+    <div class="det">The language you speak into the microphone.</div>
+    <div class="ligne"><select id="langparlee"></select></div>
   </div>
 </section>
 </main>

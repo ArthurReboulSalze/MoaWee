@@ -2,14 +2,14 @@
 
 const { invoke, Channel } = window.__TAURI__.core;
 const $ = id => document.getElementById(id);
-// Dans l'ordre d'affichage.
-const NOMS = { transcription: "Transcription", plamo: "Traduction", chat: "Discussion", voix: "Voix" };
-// Langues que les voix savent dire.
+// In display order.
+const NOMS = { transcription: "Speech to text", plamo: "Translation", chat: "Chat", voix: "Text to speech" };
+// Languages the voices can speak.
 const LANGUES_VOIX = ["fr", "en", "es", "de", "it", "nl", "pl", "vi", "zh", "ja", "ko", "ar"];
 
 let serveur = localStorage.getItem("serveur") || "orangepizero3w.local";
 
-// ---------------------------------------------------------------- appels
+// ---------------------------------------------------------------- calls
 
 const passerelle = (methode, chemin, corps) =>
   invoke("appel", { serveur, cible: "passerelle", methode, chemin, corps });
@@ -22,7 +22,7 @@ function flux(chemin, corps, recevoir) {
   return invoke("flux", { serveur, chemin, corps, canal });
 }
 
-/** Une réponse de modèle de texte, morceau par morceau ; rend le texte entier. */
+/** A text model's reply, piece by piece; returns the whole text. */
 async function ecrire(demande, sur_texte) {
   let texte = "";
   await flux("/v1/chat/completions", { ...demande, stream: true }, evenement => {
@@ -43,16 +43,16 @@ function toast(texte, erreur) {
 }
 
 async function copier(texte) {
-  if (!texte.trim()) return toast("rien à copier");
+  if (!texte.trim()) return toast("Nothing to copy");
   try {
     await navigator.clipboard.writeText(texte);
-    toast("copié");
+    toast("Copied");
   } catch (erreur) {
-    toast("copie impossible : " + erreur, true);
+    toast("Copy failed: " + erreur, true);
   }
 }
 
-/** Interrupteur gardé d'une ouverture à l'autre ; rend « est-il actif ? ». */
+/** A switch remembered from one launch to the next; returns "is it on?". */
 function bascule(bouton, cle, eteint) {
   const regler = actif => {
     bouton.setAttribute("aria-checked", actif);
@@ -68,10 +68,10 @@ function bascule(bouton, cle, eteint) {
   return () => !bouton.disabled && bouton.getAttribute("aria-checked") === "true";
 }
 
-/** Ce qu'un modèle « pense » (<think>…</think>) ne s'affiche ni ne se lit. */
+/** What a model "thinks" (<think>…</think>) is neither shown nor read aloud. */
 const sansPensee = t => t.replace(/<think>[^]*?(?:<\/think>|$)/g, "").replace(/<\/?think>/g, "");
 
-// ---------------------------------------------------------------- vues
+// ---------------------------------------------------------------- views
 
 function vue(nom) {
   document.querySelectorAll("nav button").forEach(b => b.classList.toggle("actif", b.dataset.vue === nom));
@@ -80,10 +80,10 @@ function vue(nom) {
 }
 document.querySelectorAll("nav button").forEach(b => b.onclick = () => vue(b.dataset.vue));
 
-// ---------------------------------------------------------------- état
+// ---------------------------------------------------------------- status
 
 const historique = [];
-let occupe = false;   // une action sur un service est en cours
+let occupe = false;   // an action on a service is in progress
 let cartes = "";
 
 function courbe(points) {
@@ -103,7 +103,7 @@ async function rafraichir() {
   } catch (erreur) {
     if (vise !== serveur) return;
     $("liaison").classList.remove("ok");
-    $("pilule").textContent = "serveur injoignable";
+    $("pilule").textContent = "Server unreachable";
     $("pilule").title = String(erreur);
     $("services").innerHTML = "";
     cartes = "";
@@ -122,40 +122,40 @@ function afficher(e) {
   historique.push(pct);
   if (historique.length > 120) historique.shift();
   $("liaison").classList.add("ok");
-  $("pilule").textContent = `${e.memoire.dispo} Mo libres`;
+  $("pilule").textContent = `${e.memoire.dispo} MB free`;
   $("pilule").title = serveur;
   $("voixserveur").textContent = e.voix;
   if (document.activeElement !== $("choixvoix")) $("choixvoix").value = e.voix;
-  $("modele").textContent = e.services.chat.actif ? e.modele.replace(/\.gguf$/, "") : "aucun";
+  $("modele").textContent = e.services.chat.actif ? e.modele.replace(/\.gguf$/, "") : "none";
 
   const nouvelles = Object.keys(NOMS).map(nom => [nom, e.services[nom]]).filter(([, s]) => s).map(([nom, s]) => `
     <div class="carte">
       <h3><span class="point ${s.actif ? "ok" : ""}"></span>${NOMS[nom]}</h3>
-      <div class="det">${s.actif ? "en marche" : s.auto ? "éteint" : "désactivé"}${s.rss ? ` · ${Number(s.rss)} Mo` : ""} · démarrage : ${s.auto ? "oui" : "non"}</div>
+      <div class="det">${s.actif ? "running" : s.auto ? "stopped" : "disabled"}${s.rss ? ` · ${Number(s.rss)} MB` : ""} · starts at boot: ${s.auto ? "yes" : "no"}</div>
       <div class="boutons">
-        <button ${s.actif ? "disabled" : ""} data-service="${nom}" data-action="on">Allumer</button>
-        <button ${s.actif ? "" : "disabled"} data-service="${nom}" data-action="off">Éteindre</button>
-        <button data-service="${nom}" data-action="redemarrer">Redémarrer</button>
-        <button ${s.auto ? "disabled" : ""} data-service="${nom}" data-action="activer">Activer</button>
-        <button ${s.auto ? "" : "disabled"} data-service="${nom}" data-action="desactiver">Désactiver</button>
+        <button ${s.actif ? "disabled" : ""} data-service="${nom}" data-action="on">Start</button>
+        <button ${s.actif ? "" : "disabled"} data-service="${nom}" data-action="off">Stop</button>
+        <button data-service="${nom}" data-action="redemarrer">Restart</button>
+        <button ${s.auto ? "disabled" : ""} data-service="${nom}" data-action="activer">Enable at boot</button>
+        <button ${s.auto ? "" : "disabled"} data-service="${nom}" data-action="desactiver">Disable at boot</button>
       </div>
     </div>`).join("");
-  // Ne redessiner que si quelque chose change : sinon un clic peut tomber entre deux.
+  // Redraw only when something changes: otherwise a click can land between two redraws.
   if (!occupe && nouvelles !== cartes) {
     cartes = nouvelles;
     $("services").innerHTML = nouvelles;
   }
 
-  $("memgros").innerHTML = `${pct} <small>% de ${Number(e.memoire.total)} Mo</small>`;
-  $("memdet").textContent = `${util} Mo utilisées · ${e.memoire.dispo} Mo libres`;
+  $("memgros").innerHTML = `${pct} <small>% of ${Number(e.memoire.total)} MB</small>`;
+  $("memdet").textContent = `${util} MB used · ${e.memoire.dispo} MB free`;
   $("courbe").innerHTML =
     `<polyline points="${courbe(historique)}" fill="none" stroke="#3fb68b" stroke-width="2"/>`;
-  $("swapdet").textContent = `swap : ${e.memoire.swap_util} / ${e.memoire.swap_total} Mo`;
+  $("swapdet").textContent = `Swap: ${e.memoire.swap_util} / ${e.memoire.swap_total} MB`;
   const s = e.systeme;
   $("sysdet").textContent =
-    `température : ${s.temp === null ? "?" : s.temp + " °C"}\n` +
-    `charge : ${s.charge.map(c => c.toFixed(2)).join(" / ")}\n` +
-    `allumé depuis : ${Math.floor(s.uptime / 3600)} h ${Math.floor(s.uptime % 3600 / 60)} min`;
+    `Temperature: ${s.temp === null ? "?" : s.temp + " °C"}\n` +
+    `Load: ${s.charge.map(c => c.toFixed(2)).join(" / ")}\n` +
+    `Uptime: ${Math.floor(s.uptime / 3600)} h ${Math.floor(s.uptime % 3600 / 60)} min`;
 }
 
 async function agir(corps) {
@@ -163,7 +163,7 @@ async function agir(corps) {
   document.querySelectorAll("#vue-etat button").forEach(b => b.disabled = true);
   try {
     const r = await panneau("POST", "/api/action", corps);
-    toast(r.sortie || (r.ok ? "fait" : "échec"), !r.ok);
+    toast(r.sortie || (r.ok ? "Done" : "Failed"), !r.ok);
   } catch (erreur) {
     toast(String(erreur), true);
   } finally {
@@ -179,17 +179,17 @@ $("services").onclick = e => {
   if (!b) return;
   const { service, action } = b.dataset;
   if (action === "desactiver" &&
-      !confirm(`${NOMS[service]} restera éteint même après redémarrage. Continuer ?`)) return;
+      !confirm(`${NOMS[service]} will stay stopped even after a reboot. Continue?`)) return;
   agir({ service, action });
 };
 document.querySelectorAll("[data-tout]").forEach(b =>
   b.onclick = () => agir({ service: "tout", action: b.dataset.tout }));
 $("choisirvoix").onclick = () => agir({ service: "voix", choisir: $("choixvoix").value });
 
-// ---------------------------------------------------------------- voix
+// ---------------------------------------------------------------- speech
 
-const file = [];          // phrases en attente d'être jouées
-let tour = 0;             // « Couper la voix » change de tour : ce qui reste de l'ancien est jeté
+const file = [];          // sentences waiting to be played
+let tour = 0;             // "Stop speech" starts a new turn: what is left of the old one is dropped
 let demandes = Promise.resolve();
 let attendues = 0;
 let son = null;
@@ -213,7 +213,7 @@ async function jouer() {
     const audio = new Audio(URL.createObjectURL(file.shift()));
     son = audio;
     boutonsStop();
-    // play() rend la main au début de la lecture : attendre la fin avant la phrase suivante.
+    // play() returns when playback starts: wait for the end before the next sentence.
     await new Promise(fin => {
       audio.fini = fin;
       audio.onended = audio.onerror = fin;
@@ -225,7 +225,7 @@ async function jouer() {
   boutonsStop();
 }
 
-/** Met un texte dans la file de lecture ; les demandes partent l'une après l'autre. */
+/** Queues a text for playback; the requests go out one after the other. */
 function dire(texte, reglages = {}) {
   if (!/[\p{L}\p{N}]/u.test(texte)) return;
   const monTour = tour;
@@ -241,7 +241,7 @@ function dire(texte, reglages = {}) {
         file.push(new Blob([octets], { type: "audio/ogg" }));
         jouer();
       });
-  }).catch(erreur => toast("voix : " + erreur, true))
+  }).catch(erreur => toast("Speech: " + erreur, true))
     .finally(() => { attendues--; boutonsStop(); });
 }
 
@@ -253,11 +253,11 @@ $("lire").onclick = () => {
   dire(texte, { speed: Number($("vitesse").value), ...(voix && { voice: voix }) });
 };
 
-// ---------------------------------------------------------------- discussion
+// ---------------------------------------------------------------- chat
 
 const messages = [];
 let repond = false;
-let discussion = 0;       // « Nouvelle discussion » abandonne la réponse en cours
+let discussion = 0;       // "New chat" abandons the reply in progress
 
 async function chargerModeles() {
   try {
@@ -265,7 +265,7 @@ async function chargerModeles() {
     const choix = $("modelechat");
     choix.innerHTML = "";
     for (const m of liste.data.filter(m => m.role === "discussion"))
-      choix.add(new Option(m.id + (m.lourd ? " (gros)" : ""), m.id));
+      choix.add(new Option(m.id + (m.lourd ? " (large)" : ""), m.id));
     const garde = localStorage.getItem("modeleChat");
     if ([...choix.options].some(o => o.value === garde)) choix.value = garde;
     aideChat();
@@ -278,14 +278,14 @@ const voixChat = bascule($("chatvoix"), "voixChat", () => couperVoix());
 const voixTrad = bascule($("tradvoix"), "voixTrad", () => couperVoix());
 
 function aideChat() {
-  const lourd = $("modelechat").selectedOptions[0]?.text.endsWith("(gros)");
-  // La voix ne tient pas en mémoire à côté d'un gros modèle : elle le déchargerait.
+  const lourd = $("modelechat").selectedOptions[0]?.text.endsWith("(large)");
+  // Speech does not fit in memory next to a large model: it would unload it.
   $("chatvoix").disabled = lourd;
   $("chatvoix").title = lourd
-    ? "Pas de voix avec un gros modèle : il prend toute la mémoire."
-    : "La voix du serveur lit la réponse phrase par phrase. Elle se charge à la première phrase.";
+    ? "No speech with a large model: it takes all the memory."
+    : "The server voice reads the reply sentence by sentence. It loads on the first sentence.";
   $("aidechat").textContent = lourd
-    ? "Un gros modèle se charge seul : la dictée et la voix s'arrêtent le temps de discuter."
+    ? "A large model loads alone: dictation and speech stop while you chat."
     : "";
 }
 $("modelechat").onchange = () => {
@@ -302,7 +302,7 @@ function bulle(texte, classe) {
   return d;
 }
 
-// Une phrase finie : ponctuation suivie d'un blanc, ou retour à la ligne (pas « 3.5 »).
+// A finished sentence: punctuation followed by whitespace, or a line break (not "3.5").
 const PHRASE = /^[^]*?(?:[.!?…]+[»”")\]]*(?=\s)|[。！？]|\n)/;
 
 async function envoyer() {
@@ -318,9 +318,9 @@ async function envoyer() {
   messages.push({ role: "user", content: texte });
   const attente = bulle("…", "lui");
   const ici = discussion;
-  let dit = 0;          // ce qui est déjà parti vers la voix, dans le texte nettoyé
+  let dit = 0;          // what has already gone to speech, in the cleaned text
   const lireLaSuite = (propre, fin) => {
-    if (!voixChat()) { dit = propre.length; return; }   // coupée en route : on reprend à la phrase suivante
+    if (!voixChat()) { dit = propre.length; return; }   // switched off midway: resume at the next sentence
     let reste = propre.slice(dit), m;
     while ((m = reste.match(PHRASE))) {
       dire(m[0].trim());
@@ -340,14 +340,14 @@ async function envoyer() {
         lireLaSuite(propre, false);
       })).trim();
     if (ici !== discussion) return;
-    attente.textContent = reponse || "(réponse vide)";
+    attente.textContent = reponse || "(empty reply)";
     messages.push({ role: "assistant", content: reponse });
     lireLaSuite(reponse, true);
   } catch (erreur) {
     if (ici !== discussion) return;
     attente.className = "bulle err";
     attente.textContent = String(erreur);
-    messages.pop();   // la question sans réponse ne reste pas dans l'historique
+    messages.pop();   // a question without a reply does not stay in the history
     $("saisie").value = texte;
   } finally {
     repond = false;
@@ -366,7 +366,7 @@ $("nouvelle").onclick = () => {
   couperVoix();
 };
 
-// ---------------------------------------------------------------- traduction
+// ---------------------------------------------------------------- translation
 
 let traduit = false;
 async function traduire() {
@@ -400,38 +400,52 @@ $("source").onkeydown = e => {
 };
 $("copiertrad").onclick = () => copier($("resultat").classList.contains("err") ? "" : $("resultat").textContent);
 
-// ---------------------------------------------------------------- micro
+// ---------------------------------------------------------------- microphone
 
-// Un clic commence l'écoute, un clic l'arrête et envoie à la transcription ; Échap annule.
-// Pendant l'écoute le bouton devient « Arrêter » avec la durée, et la barre montre le son.
-let prise = null;   // l'enregistrement en cours
+// Like Handy's shortcut: hold the button and it listens until you release it; a quick
+// tap locks it, and the next press stops. Esc cancels. The line beside the button says
+// which of the two is happening, and the bar shows the sound.
+let prise = null;          // the recording in progress
+const APPUI_COURT = 350;   // ms: a shorter press is a tap, and locks
 
-function etatMicro(bouton, etat, texte) {
+function etatMicro(bouton, etat) {
+  const p = prise && prise.bouton === bouton ? prise : null;
+  const ecoute = etat === "ecoute";
+  const verrou = ecoute && !!p?.verrou;
+  const depuis = p ? performance.now() - p.debut : 0;
   bouton.dataset.etat = etat;
-  bouton.querySelector(".lib").textContent = texte;
+  bouton.dataset.verrou = verrou ? "1" : "";
   bouton.querySelector("use").setAttribute("href",
-    etat === "ecoute" ? "#i-stop" : etat === "attente" ? "#i-attente" : "#i-micro");
-  bouton.title = etat === "ecoute" ? "Clic : arrêter et transcrire. Échap : annuler."
-    : etat === "attente" ? "" : "Clic : commencer à parler.";
+    etat === "attente" ? "#i-attente" : verrou ? "#i-stop" : "#i-micro");
+  bouton.nextElementSibling.textContent =
+    etat === "attente" ? "Transcribing…"
+    : !ecoute ? "Hold to talk, or tap to lock"
+    : verrou ? `Listening ${duree(depuis)} · tap to stop`
+    : depuis < APPUI_COURT ? "Listening…"
+    : `Listening ${duree(depuis)} · release to send`;
+  bouton.title = verrou ? "Tap to stop and transcribe. Esc cancels."
+    : ecoute ? "Release to stop and transcribe. Esc cancels."
+    : etat === "attente" ? "" : "Hold to talk, or tap to lock the microphone.";
 }
-document.querySelectorAll("button.micro").forEach(b => etatMicro(b, "", "Parler"));
 
 const duree = ms => { const s = Math.floor(ms / 1000); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`; };
 
+document.querySelectorAll("button.micro").forEach(b => etatMicro(b, ""));
+
 async function microDebut(bouton) {
   const p = prise = { bouton, cible: bouton.dataset.cible, blocs: [], debut: performance.now() };
-  etatMicro(bouton, "ecoute", "Arrêter 0:00");
+  etatMicro(bouton, "ecoute");
   try {
     p.flux = await navigator.mediaDevices.getUserMedia({ audio: true });
-    p.contexte = new AudioContext({ sampleRate: 16000 });   // ce que le serveur attend
+    p.contexte = new AudioContext({ sampleRate: 16000 });   // what the server expects
     await p.contexte.audioWorklet.addModule("capture.js");
     await p.contexte.resume();
   } catch (erreur) {
     fermer(p);
     prise = null;
-    return toast("micro indisponible : " + erreur.message, true);
+    return toast("Microphone unavailable: " + erreur.message, true);
   }
-  if (p.fini) return fermer(p);   // annulé pendant que le micro s'ouvrait
+  if (p.fini) return fermer(p);   // canceled while the microphone was opening
   const noeud = new AudioWorkletNode(p.contexte, "capture", { channelCount: 1, channelCountMode: "explicit" });
   const barre = bouton.closest("section").querySelector(".niveau");
   barre.classList.add("visible");
@@ -444,17 +458,17 @@ async function microDebut(bouton) {
     barre.firstElementChild.style.width = Math.min(100, niveau * 500) + "%";
   };
   p.contexte.createMediaStreamSource(p.flux).connect(noeud);
-  noeud.connect(p.contexte.destination);   // sortie muette : le nœud ne fait que copier
-  p.horloge = setInterval(() => etatMicro(bouton, "ecoute", "Arrêter " + duree(performance.now() - p.debut)), 250);
+  noeud.connect(p.contexte.destination);   // silent output: the node only copies
+  p.horloge = setInterval(() => etatMicro(bouton, "ecoute"), 250);
   p.pret = true;
-  if (p.fin) microFin();    // arrêté pendant que le micro s'ouvrait
+  if (p.fin) microFin();    // stopped while the microphone was opening
 }
 
 function fermer(p) {
   clearInterval(p.horloge);
   p.flux?.getTracks().forEach(t => t.stop());
   p.contexte?.close();
-  etatMicro(p.bouton, "", "Parler");
+  etatMicro(p.bouton, "");
   p.bouton.closest("section").querySelector(".niveau").classList.remove("visible");
 }
 
@@ -464,14 +478,14 @@ function microAnnuler() {
   prise = null;
   p.fini = true;
   if (p.pret) fermer(p);
-  toast("écoute annulée");
+  toast("Listening canceled");
 }
 
 function wav(blocs, taux) {
   let max = 0;
   for (const b of blocs) for (const v of b) max = Math.max(max, Math.abs(v));
   if (max < 0.002) return null;
-  const gain = max < 0.5 ? Math.min(10, 0.7 / max) : 1;   // un micro faible est remonté
+  const gain = max < 0.5 ? Math.min(10, 0.7 / max) : 1;   // a quiet microphone is boosted
   const total = blocs.reduce((n, b) => n + b.length, 0);
   const vue = new DataView(new ArrayBuffer(44 + total * 2));
   const texte = (o, s) => { for (let k = 0; k < s.length; k++) vue.setUint8(o + k, s.charCodeAt(k)); };
@@ -495,36 +509,56 @@ async function microFin() {
   const taux = p.contexte.sampleRate;
   fermer(p);
   const audio = wav(p.blocs, taux);
-  if (!audio) return toast("rien entendu : le micro ne capte pas de son", true);
+  if (!audio) return toast("Nothing heard: the microphone picked up no sound", true);
   const dictee = p.cible === "dictee";
-  etatMicro(p.bouton, "attente", "Transcription…");
+  etatMicro(p.bouton, "attente");
   p.bouton.disabled = true;
   try {
     const texte = await invoke("transcrire", audio, { headers: {
       serveur,
-      langue: dictee ? $("langdictee").value : "fr",
+      langue: $("langdictee").value,
       nettoyer: dictee && $("nettoyer").checked ? "1" : "0",
     } });
-    if (!texte) return toast("aucun mot reconnu");
+    if (!texte) return toast("No words recognized");
     const cible = $(p.cible);
     cible.value = (cible.value ? cible.value.trimEnd() + " " : "") + texte;
     cible.focus();
   } catch (erreur) {
-    toast("transcription : " + erreur, true);
+    toast("Transcription: " + erreur, true);
   } finally {
     p.bouton.disabled = false;
-    etatMicro(p.bouton, "", "Parler");
+    etatMicro(p.bouton, "");
     rafraichir();
   }
 }
 
 document.querySelectorAll("button.micro").forEach(bouton => {
-  bouton.onclick = () => {
-    if (bouton.dataset.etat === "attente") return;
-    if (!prise) microDebut(bouton);
-    else if (prise.bouton === bouton) microFin();
-    else toast("un autre micro écoute déjà", true);
+  bouton.onpointerdown = e => {
+    if (e.button !== 0 || bouton.dataset.etat === "attente") return;
+    if (!prise) {
+      bouton.setPointerCapture(e.pointerId);   // the release counts even off the button
+      microDebut(bouton);
+      if (prise) prise.tenu = true;
+    } else if (prise.bouton !== bouton) toast("Another microphone is already listening", true);
+    else if (prise.verrou) microFin();         // locked: this press stops
   };
+  const relache = () => {
+    const p = prise;
+    if (!p || p.bouton !== bouton || !p.tenu) return;
+    p.tenu = false;
+    if (performance.now() - p.debut >= APPUI_COURT) return microFin();   // held: the release stops
+    p.verrou = true;                                                     // tapped: stays on
+    etatMicro(bouton, "ecoute");
+  };
+  bouton.onpointerup = bouton.onpointercancel = relache;
+  bouton.onkeydown = e => {   // keyboard: Enter or Space locks, then stops
+    if (e.repeat || (e.key !== "Enter" && e.key !== " ")) return;
+    e.preventDefault();
+    if (bouton.dataset.etat === "attente") return;
+    if (!prise) { microDebut(bouton); if (prise) prise.verrou = true; }
+    else if (prise.bouton === bouton) microFin();
+  };
+  bouton.onkeyup = e => { if (e.key === " ") e.preventDefault(); };   // no click from Space
 });
 document.addEventListener("keydown", e => {
   if (e.key === "Escape" && prise) e.preventDefault(), microAnnuler();
@@ -533,7 +567,17 @@ document.addEventListener("keydown", e => {
 $("copier").onclick = () => copier($("dictee").value);
 $("effacer").onclick = () => $("dictee").value = "";
 
-// ---------------------------------------------------------------- réglages
+// ---------------------------------------------------------------- settings
+
+// One spoken language for every microphone, kept between sessions.
+$("langparlee").innerHTML = $("langdictee").innerHTML;
+function reglerLangue(langue) {
+  $("langparlee").value = $("langdictee").value = langue;
+  localStorage.setItem("langueParlee", langue);
+}
+reglerLangue(localStorage.getItem("langueParlee") || "fr");
+$("langparlee").onchange = () => reglerLangue($("langparlee").value);
+$("langdictee").onchange = () => reglerLangue($("langdictee").value);
 
 $("adresse").value = serveur;
 $("enregistrer").onclick = async () => {
@@ -543,13 +587,13 @@ $("enregistrer").onclick = async () => {
   historique.length = 0;
   cartes = "";
   $("modelechat").innerHTML = "";
-  $("essai").textContent = "essai en cours…";
+  $("essai").textContent = "Testing…";
   const essayer = (nom, appel) => appel.then(
-    () => `✓ ${nom} répond`,
-    erreur => `✗ ${nom} : ${erreur}`);
+    () => `✓ ${nom} responds`,
+    erreur => `✗ ${nom}: ${erreur}`);
   const lignes = await Promise.all([
-    essayer("la passerelle (port 8884)", passerelle("GET", "/health")),
-    essayer("le panneau (port 8890)", panneau("GET", "/health")),
+    essayer("Gateway (port 8884)", passerelle("GET", "/health")),
+    essayer("Panel (port 8890)", panneau("GET", "/health")),
   ]);
   $("essai").textContent = lignes.join("\n");
   rafraichir();

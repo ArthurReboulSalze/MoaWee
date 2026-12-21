@@ -1,4 +1,4 @@
-//! L'interface MoaWee : un programme de bureau pour piloter et utiliser un serveur MoaWee.
+//! The MoaWee interface: a desktop program to control and use a MoaWee server.
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
@@ -35,7 +35,7 @@ async fn flux(
     .await
 }
 
-/// L'audio arrive tel quel (pas en JSON), les réglages dans les en-têtes.
+/// The audio arrives as is (not as JSON), the settings in the headers.
 #[tauri::command]
 async fn transcrire(client: State<'_, Client>, request: Request<'_>) -> Result<String, String> {
     let entete = |nom: &str| {
@@ -47,7 +47,7 @@ async fn transcrire(client: State<'_, Client>, request: Request<'_>) -> Result<S
             .to_string()
     };
     let InvokeBody::Raw(audio) = request.body() else {
-        return Err("audio attendu".into());
+        return Err("audio expected".into());
     };
     serveur::transcrire(
         &client,
@@ -64,5 +64,5 @@ fn main() {
         .manage(serveur::client())
         .invoke_handler(tauri::generate_handler![appel, flux, transcrire])
         .run(tauri::generate_context!())
-        .expect("démarrage de MoaWee");
+        .expect("starting MoaWee");
 }

@@ -1,6 +1,6 @@
-//! Tout ce qui parle au serveur MoaWee. Les appels partent d'ici et non de la page :
-//! la passerelle refuse les requêtes d'une page web (en-tête `Origin`), et le certificat
-//! du panneau est vérifié avec les autorités de Windows, comme le fait le navigateur.
+//! Everything that talks to the MoaWee server. Calls leave from here and not from the page:
+//! the gateway refuses requests from a web page (`Origin` header), and the panel's
+//! certificate is checked against Windows' authorities, as the browser does.
 
 use std::time::Duration;
 
@@ -8,25 +8,25 @@ use futures_util::StreamExt;
 use reqwest::{multipart, Client, Method, RequestBuilder, Response};
 use serde_json::Value;
 
-/// La passerelle fait le travail (texte, voix) ; le panneau dit l'état et pilote les services.
+/// The gateway does the work (text, speech); the panel reports status and controls the services.
 const PASSERELLE: &str = "http";
 const PORT_PASSERELLE: u16 = 8884;
 const PANNEAU: &str = "https";
 const PORT_PANNEAU: u16 = 8890;
 
-/// Un chargement de modèle, puis la réponse : la passerelle laisse jusqu'à 300 s.
+/// A model load, then the reply: the gateway allows up to 300 s.
 const DELAI: Duration = Duration::from_secs(320);
 
 pub fn client() -> Client {
     Client::builder()
-        .no_proxy() // le serveur est sur le réseau local
+        .no_proxy() // the server is on the local network
         .connect_timeout(Duration::from_secs(8))
         .read_timeout(DELAI)
         .build()
-        .expect("client HTTP")
+        .expect("HTTP client")
 }
 
-/// Adresse d'un chemin du serveur. `serveur` est un nom ou une adresse IP, sans « http:// ».
+/// Address of a path on the server. `serveur` is a name or an IP address, without "http://".
 pub fn adresse(serveur: &str, cible: &str, chemin: &str) -> Result<String, String> {
     let serveur = serveur.trim();
     let nom = !serveur.is_empty()
@@ -38,20 +38,20 @@ pub fn adresse(serveur: &str, cible: &str, chemin: &str) -> Result<String, Strin
         .and_then(|s| s.strip_suffix(']'))
         .is_some_and(|s| s.parse::<std::net::Ipv6Addr>().is_ok());
     if !nom && !ipv6 {
-        return Err(format!("adresse du serveur invalide : « {serveur} »"));
+        return Err(format!("invalid server address: \"{serveur}\""));
     }
     if !chemin.starts_with('/') {
-        return Err(format!("chemin invalide : {chemin}"));
+        return Err(format!("invalid path: {chemin}"));
     }
     let (schema, port) = match cible {
         "passerelle" => (PASSERELLE, PORT_PASSERELLE),
         "panneau" => (PANNEAU, PORT_PANNEAU),
-        _ => return Err(format!("cible inconnue : {cible}")),
+        _ => return Err(format!("unknown target: {cible}")),
     };
     Ok(format!("{schema}://{serveur}:{port}{chemin}"))
 }
 
-/// La raison d'une erreur réseau, sans le charabia de la bibliothèque.
+/// The reason for a network error, without the library's gibberish.
 fn panne(erreur: reqwest::Error) -> String {
     let mut cause: &dyn std::error::Error = &erreur;
     while let Some(suite) = cause.source() {
@@ -62,15 +62,15 @@ fn panne(erreur: reqwest::Error) -> String {
         .map(|u| format!("{}:{}", u.host_str().unwrap_or(""), u.port().unwrap_or(0)))
         .unwrap_or_default();
     if erreur.is_timeout() {
-        format!("{hote} ne répond pas")
+        format!("{hote} is not responding")
     } else if erreur.is_connect() {
-        format!("{hote} injoignable ({cause})")
+        format!("{hote} unreachable ({cause})")
     } else {
-        format!("échange interrompu avec {hote} ({cause})")
+        format!("connection to {hote} interrupted ({cause})")
     }
 }
 
-/// Le message d'une réponse en échec, au format OpenAI (passerelle) ou simple (panneau).
+/// The message of a failed response, in OpenAI format (gateway) or plain (panel).
 pub fn message_erreur(code: u16, corps: &str) -> String {
     serde_json::from_str::<Value>(corps)
         .ok()
@@ -78,7 +78,7 @@ pub fn message_erreur(code: u16, corps: &str) -> String {
             let e = v.get("error")?;
             e.get("message").unwrap_or(e).as_str().map(str::to_string)
         })
-        .unwrap_or_else(|| format!("erreur {code}"))
+        .unwrap_or_else(|| format!("error {code}"))
 }
 
 async fn envoyer(demande: RequestBuilder) -> Result<Response, String> {
@@ -91,7 +91,7 @@ async fn envoyer(demande: RequestBuilder) -> Result<Response, String> {
     Err(message_erreur(code.as_u16(), &corps))
 }
 
-/// Une demande en une fois, réponse JSON.
+/// A one-shot request, JSON response.
 pub async fn appeler(
     client: &Client,
     serveur: &str,
@@ -108,7 +108,7 @@ pub async fn appeler(
     envoyer(demande).await?.json().await.map_err(panne)
 }
 
-/// Découpe un flux SSE en ses données, quel que soit le découpage du réseau.
+/// Splits an SSE stream into its data, however the network chunks it.
 #[derive(Default)]
 pub struct Sse {
     tampon: Vec<u8>,
@@ -129,7 +129,7 @@ impl Sse {
     }
 }
 
-/// Une demande à la passerelle dont la réponse arrive par morceaux.
+/// A request to the gateway whose response arrives in pieces.
 pub async fn suivre(
     client: &Client,
     serveur: &str,
@@ -148,13 +148,13 @@ pub async fn suivre(
             let Ok(evenement) = serde_json::from_str::<Value>(&donnee) else {
                 continue;
             };
-            // Une erreur en plein flux : le code HTTP était déjà parti.
+            // An error mid-stream: the HTTP status had already been sent.
             if let Some(erreur) = evenement.get("error") {
                 return Err(erreur
                     .get("message")
                     .unwrap_or(erreur)
                     .as_str()
-                    .unwrap_or("échec")
+                    .unwrap_or("failed")
                     .to_string());
             }
             recevoir(evenement)?;
@@ -163,7 +163,7 @@ pub async fn suivre(
     Ok(())
 }
 
-/// Un enregistrement (WAV) transformé en texte.
+/// A recording (WAV) turned into text.
 pub async fn transcrire(
     client: &Client,
     serveur: &str,
@@ -190,7 +190,7 @@ pub async fn transcrire(
     reponse["text"]
         .as_str()
         .map(|t| t.trim().to_string())
-        .ok_or_else(|| "réponse sans texte".to_string())
+        .ok_or_else(|| "response has no text".to_string())
 }
 
 #[cfg(test)]
@@ -225,14 +225,14 @@ mod tests {
                 "{serveur}"
             );
         }
-        assert!(adresse("pi.local", "autre", "/health").is_err());
-        assert!(adresse("pi.local", "panneau", "@ailleurs").is_err());
+        assert!(adresse("pi.local", "other", "/health").is_err());
+        assert!(adresse("pi.local", "panneau", "@elsewhere").is_err());
     }
 
     #[test]
     fn flux_coupe_n_importe_ou() {
         let mut sse = Sse::default();
-        let entier = "data: {\"a\":\"é\"}\r\n\r\n: commentaire\ndata:[DONE]\n".as_bytes();
+        let entier = "data: {\"a\":\"é\"}\r\n\r\n: comment\ndata:[DONE]\n".as_bytes();
         let recu: Vec<String> = entier.chunks(1).flat_map(|o| sse.ajouter(o)).collect();
         assert_eq!(recu, ["{\"a\":\"é\"}", "[DONE]"]);
     }
@@ -240,13 +240,13 @@ mod tests {
     #[test]
     fn messages_d_erreur() {
         assert_eq!(
-            message_erreur(503, r#"{"error":{"message":"voix : service éteint"}}"#),
-            "voix : service éteint"
+            message_erreur(503, r#"{"error":{"message":"speech: service stopped"}}"#),
+            "speech: service stopped"
         );
         assert_eq!(
-            message_erreur(403, r#"{"error":"origine refusee"}"#),
-            "origine refusee"
+            message_erreur(403, r#"{"error":"origin refused"}"#),
+            "origin refused"
         );
-        assert_eq!(message_erreur(502, "<html>"), "erreur 502");
+        assert_eq!(message_erreur(502, "<html>"), "error 502");
     }
 }
