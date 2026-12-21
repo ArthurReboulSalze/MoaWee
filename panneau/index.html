@@ -472,14 +472,14 @@ async function microDebut() {
 
 // Micro : clic court = verrou (écoute continue jusqu'au prochain clic) ; appui tenu = écoute
 // et s'arrête au relâchement. La transcription tombe dans la vue qui a pressé le bouton.
-let microCible = "saisie", microPress = 0, microVerrou = false;
+let microCible = "saisie", microAppui = 0, microVerrou = false;
 function microPress(cible) {
   microCible = cible;
-  microPress = performance.now();
+  microAppui = performance.now();
   if (!microEnmarche) microDebut();
 }
 function microRelache() {
-  const tenu = performance.now() - microPress;
+  const tenu = performance.now() - microAppui;
   if (tenu < 300) { microVerrou = !microVerrou; if (!microVerrou) microFin(); }
   else microFin();
 }
