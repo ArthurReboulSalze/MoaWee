@@ -27,7 +27,7 @@ Le modèle de transcription rend son texte d'un coup : son flux ne contient
 qu'un seul morceau. Sans `language`, il suppose du français.
 
 `POST /v1/speak/stream` (8880), le flux de voix actuel, est un format maison.
-Il reste en service pour le panneau tant que celui-ci l'utilise.
+Plus rien ne l'utilise dans ce dépôt : préférer `/v1/audio/speech` avec `stream_format: "sse"`.
 
 ## Les modèles
 

@@ -1,0 +1,100 @@
+{
+  "catalogue": 1,
+  "channels": {
+    "stt": {"role": "transcription", "port": 8882, "default": "cohere-transcribe-2.0-nano"},
+    "tts": {"role": "voix", "port": 8880, "default": "piper"},
+    "translation": {"role": "traduction", "port": 8881, "default": "plamo-3-translate"},
+    "llm": {"role": "discussion", "port": 8883, "default": "lfm3-1.7b"}
+  },
+  "models": {
+    "cohere-transcribe-2.0-nano": {
+      "name": "Cohere Transcribe 2.0 Nano",
+      "channels": ["stt"],
+      "engine": "transcribe.cpp",
+      "files": ["cohere-transcribe-2.0-nano-Q4_K_M.gguf"],
+      "memory_mb": 450,
+      "languages": ["ar", "de", "el", "en", "es", "fr", "it", "ja", "ko", "nl", "pl", "pt", "vi", "zh"]
+    },
+    "piper": {
+      "name": "Piper",
+      "channels": ["tts"],
+      "engine": "piper",
+      "memory_mb": 350,
+      "voices": {
+        "jessica": {"language": "fr", "file": "fr_FR-upmc-medium", "speaker": 0},
+        "pierre": {"language": "fr", "file": "fr_FR-upmc-medium", "speaker": 1},
+        "siwis": {"language": "fr", "file": "fr_FR-siwis-medium"},
+        "tom": {"language": "fr", "file": "fr_FR-tom-medium"},
+        "en-us": {"language": "en", "file": "en_US-lessac-medium"},
+        "es-es": {"language": "es", "file": "es_ES-carlfm-x_low"},
+        "de-de": {"language": "de", "file": "de_DE-thorsten-medium"},
+        "it-it": {"language": "it", "file": "it_IT-riccardo-x_low"},
+        "nl-be": {"language": "nl", "file": "nl_BE-flemishguy-medium"},
+        "pl-pl": {"language": "pl", "file": "pl_PL-darkman-medium"},
+        "vi-vn": {"language": "vi", "file": "vi_VN-vais1000-medium"},
+        "zh-cn": {"language": "zh", "file": "zh_CN-chaowen-medium"},
+        "ja-jp": {"language": "ja", "file": "ja_JP-hi_fi_captain-medium"},
+        "ko-kr": {"language": "ko", "file": "ko_KR-kss-medium"},
+        "ar-jo": {"language": "ar", "file": "ar_JO-clartts-medium"}
+      },
+      "default_voices": {"fr": "jessica", "en": "en-us", "es": "es-es", "de": "de-de", "it": "it-it",
+                         "nl": "nl-be", "pl": "pl-pl", "vi": "vi-vn", "zh": "zh-cn", "ja": "ja-jp",
+                         "ko": "ko-kr", "ar": "ar-jo"}
+    },
+    "kokoro": {
+      "name": "Kokoro",
+      "channels": ["tts"],
+      "engine": "kokoro",
+      "files": ["kokoro-v1.0.int8.onnx", "voices-v1.0.bin"],
+      "memory_mb": 350,
+      "voices": {"kokoro": {"language": "fr", "voice": "ff_siwis"}}
+    },
+    "plamo-3-translate": {
+      "name": "PLaMo 3 Translate 0.8B",
+      "channels": ["translation"],
+      "engine": "llama.cpp",
+      "files": ["plamo-3-translate-0.8b-Q4_K_M.gguf"],
+      "memory_mb": 750,
+      "languages": ["ja", "en", "zh", "zh-hans", "zh-hant", "ko", "ar", "az", "be", "bg", "bn", "ca", "ceb",
+                    "de", "es", "et", "eu", "fa", "fr", "gu", "he", "hi", "hr", "hu", "hy", "id", "it", "jv",
+                    "ka", "kk", "km", "lt", "lv", "ml", "mr", "ms", "my", "ne", "nl", "pa", "pl", "ru", "si",
+                    "sk", "sl", "sr", "sw", "ta", "te", "th", "tl", "ur", "uz", "vi"],
+      "settings": {"load_mode": "none", "context": 4096, "args": ["--no-prefill-assistant"]}
+    },
+    "lfm3-1.7b": {
+      "name": "LFM3 1.7B",
+      "channels": ["llm"],
+      "engine": "llama.cpp",
+      "files": ["LFM3-1.7B-QAD-Q4_0.gguf"],
+      "memory_mb": 1500,
+      "settings": {"load_mode": "none", "context": 4096,
+                   "args": ["--temp", "0.1", "--top-k", "50", "--repeat-penalty", "1.1"]}
+    },
+    "qwen3.5-2b": {
+      "name": "Qwen3.5 2B",
+      "channels": ["llm"],
+      "engine": "llama.cpp",
+      "files": ["Qwen3.5-2B-Q4_0.gguf"],
+      "memory_mb": 1750,
+      "settings": {"load_mode": "none", "context": 4096,
+                   "args": ["--temp", "0.7", "--top-k", "20", "--presence-penalty", "1.0"]}
+    },
+    "ministral-3-3b": {
+      "name": "Ministral 3 3B",
+      "channels": ["llm"],
+      "engine": "llama.cpp",
+      "files": ["Ministral-3-3B-Instruct-2512-Q4_0.gguf"],
+      "memory_mb": 2950,
+      "settings": {"load_mode": "none", "context": 4096, "args": ["--temp", "0.1"]}
+    },
+    "gemma-4-e2b": {
+      "name": "Gemma 4 E2B",
+      "channels": ["llm"],
+      "engine": "llama.cpp",
+      "files": ["gemma-4-E2B_q4_0-it.gguf"],
+      "memory_mb": 3200,
+      "settings": {"load_mode": "mmap", "context": 4096,
+                   "args": ["--temp", "1.0", "--top-p", "0.95", "--top-k", "64"]}
+    }
+  }
+}

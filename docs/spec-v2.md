@@ -1,0 +1,124 @@
+# MoaWee interface, version 2 (draft)
+
+Target of the [standardisation](standardisation.md). Version 1
+([`FORMAT.md`](../FORMAT.md)) is what runs today; everything in it stays valid.
+
+## Principles
+
+1. **One address**: `http://<machine>:8884/v1`. A client knows neither the
+   other ports nor the engines.
+2. **OpenAI's format wherever it exists**, so existing programs work by
+   entering MoaWee's address.
+3. **Four channels**: `stt`, `tts`, `translation`, `llm`. A client names a
+   channel and gets its active model, or names a model.
+4. **The machine decides what fits.** A client never has to know how much
+   memory the server has.
+
+## Routes
+
+| Route | Channel | Notes |
+|---|---|---|
+| `POST /v1/audio/transcriptions` | `stt` | OpenAI format |
+| `POST /v1/audio/speech` | `tts` | OpenAI format |
+| `POST /v1/chat/completions` | `llm`, `translation` | OpenAI format |
+| `POST /v1/pipeline` | all | several channels in one call, unchanged from v1 |
+| `GET /v1/models` | – | OpenAI list, with MoaWee fields |
+| `GET /v1/capabilities` | – | what this machine serves |
+| `GET /health` | – | `{"status": "ok", "version"}` |
+
+## Naming a model
+
+The `model` field takes, in every route:
+
+| Value | Meaning |
+|---|---|
+| `stt`, `tts`, `llm` | the channel's active model |
+| `translation:en` | translate to English with the channel's active model |
+| a model id from `/v1/models` | that model, loaded if it fits |
+
+Accepted aliases, for good: `transcription` = `stt`, `voix` = `tts`,
+`discussion` = `llm`, `traduction` = `translation`, and the names some
+programs send by default (`whisper-1`, `tts-1`…).
+
+## `GET /v1/models`
+
+One entry per model of the catalogue, in OpenAI's shape plus:
+
+| Field | Meaning |
+|---|---|
+| `channels` | channels the model can serve, e.g. `["llm"]` or `["stt", "llm", "tts"]` |
+| `memory_mb` | memory needed at the loading peak |
+| `installed` | its files are on the machine |
+| `active` | channels it is the active model of |
+| `loaded` | in memory now |
+| `exclusive` | on this machine it only fits alone |
+| `languages` | languages it handles, when the list is closed |
+| `voices` | for `tts`: voice names and their language |
+
+Version 1 fields stay, with the same values: `role`, `memoire_mo`, `lourd`.
+The channel entries of version 1 (`transcription`, `voix`) stay in the list.
+
+## `GET /v1/capabilities`
+
+```json
+{
+  "server": "moawee",
+  "version": "0.2.0",
+  "spec": 2,
+  "machine": {"os": "linux", "arch": "aarch64", "cores": 8, "memory_mb": 3847, "tier": "tiny"},
+  "channels": {
+    "stt": {"model": "cohere-transcribe-2.0-nano", "models": ["cohere-transcribe-2.0-nano"]},
+    "tts": {"model": "piper", "models": ["piper", "kokoro"]},
+    "translation": {"model": "plamo-3-translate", "models": ["plamo-3-translate"]},
+    "llm": {"model": "lfm3-1.7b", "models": ["lfm3-1.7b", "qwen3.5-2b"]}
+  }
+}
+```
+
+`models` lists what is installed. A channel with no installed model is absent:
+a machine may serve only some channels.
+
+Tiers, from the memory a machine can give to models (GPU memory will count
+when GPUs are supported):
+
+| Tier | Memory | Example |
+|---|---|---|
+| `tiny` | up to 4 GB | Orange Pi Zero 3W, a phone |
+| `small` | up to 8 GB | Raspberry Pi 5, a mini PC |
+| `medium` | up to 16 GB | a laptop |
+| `large` | more | a workstation |
+
+## Choosing the active model
+
+Changing a channel's active model is an administration action, not a client
+one: it goes through the panel (port 8890), not the gateway. A client that
+wants a given model names it in its request.
+
+## The catalogue
+
+`catalogue/models.json` is the only place a model is described.
+
+| Field | Meaning |
+|---|---|
+| `name` | display name |
+| `channels` | one or several of the four channels |
+| `engine` | `llama.cpp`, `transcribe.cpp`, `piper`, `kokoro` |
+| `files` | file names, never the files themselves |
+| `memory_mb` | measured at the loading peak |
+| `settings` | what the engine needs: sampling, load mode, threads |
+| `languages`, `voices` | as in `/v1/models` |
+
+Adding a model is adding an entry and its files. Thread counts measured on a
+given board go in `catalogue/machines/`, not in the model's entry.
+
+## Unchanged from version 1
+
+The streaming format (SSE), `/v1/pipeline` and its fields, audio formats,
+error format, the `insufficient_memory` refusal, the optional key and the
+`Origin` rule.
+
+## Still open
+
+- Audio sent while speaking: `/v1/realtime` over WebSocket, with OpenAI's
+  events.
+- Whether a general model may be the active model of `translation`.

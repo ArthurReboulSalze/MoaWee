@@ -124,6 +124,11 @@ the server on your local network, don't expose it to the Internet.
 
 ## Roadmap
 
+MoaWee is being standardised around four channels (speech to text, text to
+speech, translation, chat) so that it runs on bigger machines and on Linux
+x86-64 and Windows: see [the plan](docs/standardisation.md) and
+[the target interface](docs/spec-v2.md).
+
 - **Interfaces:** polish the web panel and the desktop app, and add screenshots
   here.
 - **Other machines:** other boards, and a phone, each measured and tuned core by
