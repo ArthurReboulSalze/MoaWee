@@ -1,17 +1,16 @@
 #!/usr/bin/env python3
-"""Panneau web de MoaWee : etat des services, actions, memoire, discussion, traduction.
+"""Panneau web de MoaWee : surveillance seulement. État des services, actions, mémoire.
 
-Aucune dependance : stdlib uniquement. Sert index.html et /api/*, sur 0.0.0.0:8890.
-En HTTPS si tls/panneau.crt et tls/panneau.key existent (voir outils/certificats.py) :
-le micro du navigateur n'est permis que sur une page securisee.
+La discussion, la dictée et la traduction se font dans l'appli MoaWee (interface/),
+qui n'appelle ici que GET /api/etat, POST /api/action et GET /health.
+
+Aucune dépendance : stdlib uniquement. Sert index.html et /api/*, sur 0.0.0.0:8890.
+En HTTPS si tls/panneau.crt et tls/panneau.key existent (voir outils/certificats.py).
 """
-import base64
 import json
 import socket
 import ssl
-import struct
 import subprocess
-import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -21,9 +20,6 @@ SERVICES = {"voix": "voixctl", "plamo": "plamoctl", "chat": "chatctl", "transcri
 PORT = 8890
 MAX_BODY = 10_000
 TLS = HOME / "panneau" / "tls"
-PASSERELLE = "http://127.0.0.1:8884/v1/chat/completions"
-ECOUTE = "http://127.0.0.1:8884/v1/audio/transcriptions"
-VOIX = "http://127.0.0.1:8884/v1/audio/speech"
 
 
 def meminfo():
@@ -92,89 +88,6 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(corps)
 
-    def relais(self, chemin):
-        """Relais vers la passerelle (8884), qui charge le modèle demandé."""
-        try:
-            longueur = int(self.headers.get("Content-Length", "0"))
-            corps = self.rfile.read(longueur) if longueur else b""
-        except ValueError:
-            return self.envoyer(400, {"error": "corps invalide"})
-        try:
-            # Tout passe par la passerelle : elle recharge la transcription et la voix si un
-            # gros modèle de discussion les a remplacées.
-            if chemin == "/api/parler/stream":  # voix phrase par phrase : un fichier Ogg par phrase,
-                donnees = json.loads(corps)       # préfixé par sa taille sur 4 octets
-                req = urllib.request.Request(VOIX, data=json.dumps({
-                    "input": str(donnees.get("text", "")), "lang": str(donnees.get("lang", "")),
-                    "response_format": "opus", "stream_format": "sse"}).encode(),
-                    headers={"Content-Type": "application/json"})
-                with urllib.request.urlopen(req, timeout=300) as r:
-                    self.send_response(200)
-                    self.send_header("Content-Type", "application/octet-stream")
-                    self.end_headers()
-                    for ligne in r:
-                        if not ligne.startswith(b"data:"):
-                            continue
-                        evenement = json.loads(ligne[5:])
-                        if evenement.get("type") == "speech.audio.delta":
-                            audio = base64.b64decode(evenement["audio"])
-                            self.wfile.write(struct.pack(">I", len(audio)) + audio)
-                            self.wfile.flush()
-                return
-            # Discussion et traduction passent par la passerelle : elle charge le modèle
-            # demandé et décharge l'autre, la mémoire n'en tenant qu'un.
-            if chemin == "/api/chat/stream":
-                req = urllib.request.Request(PASSERELLE,
-                                             data=corps, headers={"Content-Type": "application/json"})
-                with urllib.request.urlopen(req, timeout=300) as r:
-                    self.send_response(200)
-                    self.send_header("Content-Type", "text/event-stream")
-                    self.send_header("Cache-Control", "no-cache")
-                    self.end_headers()
-                    while True:  # relaie le flux de tokens au fur et à mesure
-                        bloc = r.read1(2048)
-                        if not bloc:
-                            break
-                        self.wfile.write(bloc)
-                        self.wfile.flush()
-                return
-            if chemin == "/api/traduire":  # traduction PLaMo, même appel que le pipeline (target_lang)
-                donnees = json.loads(corps)
-                texte = str(donnees.get("text", ""))[:20_000]
-                langue = str(donnees.get("langue", "en"))
-                if not texte.strip():
-                    return self.envoyer(400, {"error": "texte vide"})
-                req = urllib.request.Request(PASSERELLE,
-                    data=json.dumps({"model": f"traduction:{langue}",
-                                     "messages": [{"role": "user", "content": texte}]}).encode(),
-                    headers={"Content-Type": "application/json"})
-                with urllib.request.urlopen(req, timeout=120) as r:
-                    resultat = json.loads(r.read())["choices"][0]["message"]["content"].strip()
-                return self.envoyer(200, {"result": resultat})
-            if chemin == "/api/chat":
-                req = urllib.request.Request(PASSERELLE,
-                                             data=corps, headers={"Content-Type": "application/json"})
-                with urllib.request.urlopen(req, timeout=300) as r:
-                    reponse = json.loads(r.read())
-                return self.envoyer(200, {"reponse": reponse["choices"][0]["message"]["content"]})
-            if chemin == "/api/entendre":
-                bord = "moawee-panneau"
-                formulaire = (f"--{bord}\r\nContent-Disposition: form-data; name=\"language\"\r\n\r\nfr\r\n"
-                              f"--{bord}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"micro.wav\"\r\n"
-                              "Content-Type: audio/wav\r\n\r\n").encode() + corps + f"\r\n--{bord}--\r\n".encode()
-                req = urllib.request.Request(ECOUTE, data=formulaire,
-                                             headers={"Content-Type": f"multipart/form-data; boundary={bord}"})
-                with urllib.request.urlopen(req, timeout=300) as r:
-                    return self.envoyer(200, json.loads(r.read()))
-            donnees = json.loads(corps)  # /api/parler : la voix d'un texte entier, en wav
-            donnees["response_format"] = "wav"
-            req = urllib.request.Request(VOIX, data=json.dumps(donnees).encode(),
-                                         headers={"Content-Type": "application/json"})
-            with urllib.request.urlopen(req, timeout=300) as r:
-                self.envoyer(200, r.read(), "audio/wav")
-        except Exception as erreur:  # service éteint, délai, etc.
-            self.envoyer(502, {"error": f"{chemin} : {erreur}"})
-
     def do_GET(self):
         chemin = self.path.split("?", 1)[0]
         if chemin == "/health":  # pour panneauctl, comme les autres services
@@ -194,14 +107,6 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         if self.autre_site():
             return self.envoyer(403, {"error": "origine refusee"})
-        if self.path in ("/api/chat", "/api/chat/stream", "/api/entendre", "/api/parler", "/api/parler/stream",
-                         "/api/traduire"):
-            return self.relais(self.path)
-        if self.path == "/api/garder":
-            longueur = int(self.headers.get("Content-Length", "0"))
-            corps = self.rfile.read(longueur)
-            (HOME / "panneau" / "dernier.wav").write_bytes(corps)
-            return self.envoyer(200, {"ok": True, "octets": len(corps)})
         if self.path != "/api/action":
             return self.envoyer(404, {"error": "chemin inconnu"})
         try:

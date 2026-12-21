@@ -27,8 +27,6 @@
   nav button:hover { color:var(--texte); }
   .options { display:flex; flex-direction:column; gap:8px; border-top:1px solid var(--bord); padding-top:12px; }
   .options button { width:100%; }
-  .switch { display:flex; align-items:center; gap:8px; font-size:12.5px; color:var(--doucement); cursor:pointer; }
-  .switch input { accent-color:var(--vert); width:15px; height:15px; flex:none; }
   .pied { margin-top:auto; font-size:11.5px; color:var(--doucement); border-top:1px solid var(--bord); padding-top:10px; }
   main { margin-left:var(--lat); padding:22px 26px; transition:margin-left .18s; }
   body.plie main { margin-left:58px; }
@@ -52,22 +50,6 @@
   .gros { font-size:26px; font-weight:700; }
   .gros small { font-size:13px; color:var(--doucement); font-weight:400; }
   svg.courbe { width:100%; height:56px; margin-top:8px; }
-  .chat { display:flex; flex-direction:column; gap:14px; max-height:55vh; overflow-y:auto; min-height:120px; }
-  .bulle { max-width:80%; padding:8px 12px; border-radius:12px; font-size:14px; white-space:pre-wrap; }
-  .bulle.lui { align-self:flex-start; background:#1a2b25; border:1px solid #2c4a3e; border-bottom-left-radius:4px; }
-  .bulle.err { align-self:center; background:none; color:var(--rouge); font-size:12.5px; }
-  .chat-haut { display:flex; gap:12px; align-items:baseline; margin-bottom:8px; }
-  .chat-haut b { font-size:16px; }
-  nav button.grise { opacity:.45; }
-  .niv { height:6px; background:#22302b; border-radius:3px; overflow:hidden; margin-top:8px; display:none; }
-  .niv i { display:block; height:100%; width:0; background:linear-gradient(90deg, var(--vert), #7de2a8); transition:width .06s linear; }
-  .icône { width:36px; height:30px; padding:0; display:grid; place-items:center; }
-  .icône svg { display:block; }
-  .icône.on { color:var(--vert); border-color:var(--vert); background:#1a2b25; }
-  .icône.off { color:var(--doucement); }
-  .icône .barre-slash { stroke:var(--rouge); display:none; }
-  .icône.off .barre-slash { display:block; }
-  .icône.off .ondes { display:none; }
   #toasts { position:fixed; bottom:18px; right:18px; display:flex; flex-direction:column; gap:8px; z-index:9; }
   .toast { background:#262d35; border:1px solid var(--bord); border-left:3px solid var(--vert);
            border-radius:8px; padding:8px 14px; font-size:13.5px; max-width:60vw; animation:apparait .2s ease-out; }
@@ -79,7 +61,7 @@
 <aside>
   <div class="marque">
     <span class="logo">MW</span>
-    <span class="titre">MoaWee<small>écouter · traduire · discuter · parler</small></span>
+    <span class="titre">MoaWee<small>état du serveur</small></span>
   </div>
   <button id="bouton" onclick="plier()" title="Replier / déplier la barre">
     <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">
@@ -89,8 +71,6 @@
   </button>
   <nav>
     <button data-vue="services" class="actif" onclick="vue('services')">▤ <span>Services</span></button>
-    <button data-vue="discussion" class="grise" onclick="vue('discussion')" title="Dans l'interface MoaWee">💬 <span>Discussion</span></button>
-    <button data-vue="traduction" onclick="vue('traduction')">🌍 <span>Traduction</span></button>
     <button data-vue="moniteur" onclick="vue('moniteur')">◉ <span>Moniteur</span></button>
   </nav>
   <div class="options">
@@ -101,6 +81,7 @@
 </aside>
 
 <main>
+<p class="det" style="margin:0 0 16px">La discussion, la dictée et la traduction se font dans l'appli MoaWee.</p>
 <section id="vue-services">
   <h2 class="section">Services</h2>
   <div class="grille" id="services"></div>
@@ -135,68 +116,8 @@
     <div class="carte">
       <h3>Discussion</h3>
       <div class="det">En mémoire : <b id="modele">…</b></div>
-      <div class="det" style="margin-bottom:0">Le modèle se choisit dans l'interface MoaWee.</div>
+      <div class="det" style="margin-bottom:0">Le modèle se choisit dans l'appli MoaWee.</div>
     </div>
-  </div>
-</section>
-
-<section id="vue-discussion" hidden>
-  <h2 class="section">Discussion</h2>
-  <div class="carte" style="max-width:640px">
-    <h3>La discussion se fait dans l'interface MoaWee</h3>
-    <div class="det" style="margin-bottom:0">Le programme de bureau MoaWee, sur ton PC, discute avec le serveur : réponses au fil de l'eau, micro et lecture à voix haute. Le panneau web garde les services, la traduction et le moniteur.</div>
-  </div>
-</section>
-
-<section id="vue-traduction" hidden>
-  <div class="chat-haut"><b>Traduction</b><span class="det" id="tradet" style="margin:0">PLaMo, même contrat que Handy · la voix ne part qu'à l'appui sur « Traduire »</span></div>
-  <div class="carte" style="max-width:760px">
-    <textarea id="tradsaisie" rows="6" placeholder="Texte à traduire…"
-      style="width:100%;background:none;border:1px solid var(--bord);border-radius:8px;color:var(--texte);font:inherit;padding:8px;outline:none;resize:vertical"
-      oninput="tradSurSaisie()"></textarea>
-    <div class="ligne" style="margin-top:8px">
-      <select id="tradlangue" title="Langue cible">
-        <option value="en">Anglais</option>
-        <option value="es">Espagnol</option>
-        <option value="de">Allemand</option>
-        <option value="it">Italien</option>
-        <option value="nl">Néerlandais</option>
-        <option value="pl">Polonais</option>
-        <option value="vi">Vietnamien</option>
-        <option value="zh">Chinois</option>
-        <option value="ja">Japonais</option>
-        <option value="ko">Coréen</option>
-        <option value="ar">Arabe</option>
-      </select>
-      <label class="switch" title="Traduit phrase par phrase pendant que tu écris ; décoché = tout d'un coup">
-        <input type="checkbox" id="tradvolée" checked> à la volée
-      </label>
-      <button id="tradvoixbtn" class="icône off" onclick="tradVoixBascule()" title="Voix : éteinte">
-        <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">
-          <path d="M2.5 6v4h3l3.5 3V3l-3.5 3z" fill="none" stroke="currentColor" stroke-width="1.4"/>
-          <path class="ondes" d="M11 5.5a3.5 3.5 0 0 1 0 5M12.8 3.8a6 6 0 0 1 0 8.4" fill="none" stroke="currentColor" stroke-width="1.4"/>
-          <line class="barre-slash" x1="2.5" y1="13.5" x2="13.5" y2="2.5" stroke-width="1.4"/>
-        </svg>
-      </button>
-      <button id="mictrad" class="icône" onpointerdown="this.setPointerCapture(event.pointerId); microPress('tradsaisie')"
-        onpointerup="microRelache()" onpointercancel="microRelache()"
-        title="Micro : clic court = verrou ouvert, appui tenu = écoute et s'arrête en relâchant">
-        <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">
-          <rect x="5.5" y="1.5" width="5" height="8" rx="2.5" fill="none" stroke="currentColor" stroke-width="1.4"/>
-          <path d="M3.5 7.5a4.5 4.5 0 0 0 9 0M8 12v2.5" fill="none" stroke="currentColor" stroke-width="1.4"/>
-          <line class="barre-slash" x1="2.5" y1="13.5" x2="13.5" y2="2.5" stroke-width="1.4"/>
-        </svg>
-      </button>
-      <button onclick="tradEnvoyer()" title="Traduire et parler">
-        <svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true" style="vertical-align:-2px">
-          <path d="M2.5 6v4h3l3.5 3V3l-3.5 3z" fill="none" stroke="currentColor" stroke-width="1.4"/>
-          <path d="M11 5.5a3.5 3.5 0 0 1 0 5M12.8 3.8a6 6 0 0 1 0 8.4" fill="none" stroke="currentColor" stroke-width="1.4"/>
-        </svg>
-        Traduire et parler
-      </button>
-    </div>
-    <div id="niv" class="niv"><i></i></div>
-    <div class="chat" id="tradsortie" style="margin-top:10px;max-height:30vh"></div>
   </div>
 </section>
 
@@ -233,8 +154,6 @@ function plier() { document.body.classList.toggle("plie"); }
 function vue(nom) {
   document.querySelectorAll("nav button").forEach(b => b.classList.toggle("actif", b.dataset.vue === nom));
   document.getElementById("vue-services").hidden = nom !== "services";
-  document.getElementById("vue-discussion").hidden = nom !== "discussion";
-  document.getElementById("vue-traduction").hidden = nom !== "traduction";
   document.getElementById("vue-moniteur").hidden = nom !== "moniteur";
 }
 
@@ -332,297 +251,6 @@ async function tout(action) {
     headers:{"Content-Type":"application/json"}, body:JSON.stringify({service:"tout", action})})).json();
   toast(r.sortie || (r.ok ? "fait" : "échec"), !r.ok);
   rafraichir();
-}
-
-
-
-let microEnmarche = false, fluxMicro = null, contexteMicro = null, noeudMicro = null, blocsMicro = [];
-function wavDe(blocs, taux) {
-  const total = blocs.reduce((n, b) => n + b.length, 0);
-  const donnees = new Int16Array(total);
-  let i = 0;
-  for (const b of blocs) for (const v of b) donnees[i++] = Math.max(-1, Math.min(1, v)) * 32767;
-  const tete = new DataView(new ArrayBuffer(44));
-  const ecrire = (o, s) => { for (let k = 0; k < s.length; k++) tete.setUint8(o + k, s.charCodeAt(k)); };
-  ecrire(0, "RIFF"); tete.setUint32(4, 36 + donnees.length * 2, true); ecrire(8, "WAVE");
-  ecrire(12, "fmt "); tete.setUint32(16, 16, true); tete.setUint16(20, 1, true); tete.setUint16(22, 1, true);
-  tete.setUint32(24, taux, true); tete.setUint32(28, taux * 2, true); tete.setUint16(32, 2, true); tete.setUint16(34, 16, true);
-  ecrire(36, "data"); tete.setUint32(40, donnees.length * 2, true);
-  return new Blob([tete.buffer, donnees], { type: "audio/wav" });
-}
-
-async function microDebut() {
-  if (microEnmarche) return;
-  try {
-    const ancien = navigator.getUserMedia || navigator.webkitGetUserMedia;
-    fluxMicro = navigator.mediaDevices
-      ? await navigator.mediaDevices.getUserMedia({ audio: true })
-      : ancien
-        ? await new Promise((ok, ko) => ancien.call(navigator, { audio: true }, ok, ko))
-        : (() => { throw new Error("micro indisponible : ouvre le panneau en https://orangepizero3w.local:8890"); })();
-  } catch (err) {
-    return toast("micro refusé : " + err.message, true);
-  }
-  contexteMicro = new AudioContext();
-  if (contexteMicro.state !== "running") await contexteMicro.resume();
-  blocsMicro = [];
-  let travail = false;
-  try {
-    const code = 'class Capture extends AudioWorkletProcessor{process(entrees){const c=entrees[0]&&entrees[0][0];if(c)this.port.postMessage(new Float32Array(c));return true;}}registerProcessor("capture",Capture);';
-    await contexteMicro.audioWorklet.addModule(URL.createObjectURL(new Blob([code], { type: "text/javascript" })));
-    noeudMicro = new AudioWorkletNode(contexteMicro, "capture", { channelCount: 1, channelCountMode: "explicit" });
-    noeudMicro.port.onmessage = e => {
-      const b = e.data;
-      blocsMicro.push(b);
-      let m = 0;
-      for (let i = 0; i < b.length; i += 64) { const a = Math.abs(b[i]); if (a > m) m = a; }
-      nivMaj(m);
-    };
-    contexteMicro.createMediaStreamSource(fluxMicro).connect(noeudMicro);
-    const muet = contexteMicro.createGain();
-    muet.gain.value = 0;
-    noeudMicro.connect(muet);
-    muet.connect(contexteMicro.destination);
-    travail = true;
-  } catch (err) {
-    // repli : ScriptProcessor si l'AudioWorklet échoue
-    noeudMicro = contexteMicro.createScriptProcessor(4096, 1, 1);
-    noeudMicro.onaudioprocess = e => {
-      const b = new Float32Array(e.inputBuffer.getChannelData(0));
-      blocsMicro.push(b);
-      let m = 0;
-      for (let i = 0; i < b.length; i += 64) { const a = Math.abs(b[i]); if (a > m) m = a; }
-      nivMaj(m);
-    };
-    contexteMicro.createMediaStreamSource(fluxMicro).connect(noeudMicro);
-    noeudMicro.connect(contexteMicro.destination);
-    travail = true;
-  }
-  microEnmarche = true;
-  boutonsMicro().forEach(b => b.classList.add("on"));
-  boutonsMicro().forEach(b => b.title = "Micro : écoute… (clic court pour verrouiller, appui tenu pour relâcher)");
-  document.getElementById("niv").style.display = "block";
-}
-
-// Micro : clic court = verrou (écoute continue jusqu'au prochain clic) ; appui tenu = écoute
-// et s'arrête au relâchement. La transcription tombe dans la vue qui a pressé le bouton.
-let microCible = "tradsaisie", microAppui = 0, microVerrou = false;
-function microPress(cible) {
-  microCible = cible;
-  microAppui = performance.now();
-  if (!microEnmarche) microDebut();
-}
-function microRelache() {
-  const tenu = performance.now() - microAppui;
-  if (tenu < 300) { microVerrou = !microVerrou; if (!microVerrou) microFin(); }
-  else microFin();
-}
-function boutonsMicro() { return document.querySelectorAll("#mictrad"); }
-
-let nivDernier = 0;
-function nivMaj(m) {
-  nivDernier = Math.max(nivDernier * 0.85, m);
-  document.querySelector("#niv i").style.width = Math.min(100, nivDernier * 500) + "%";
-}
-
-async function envoyerWav(wav, tentative = 0) {
-  const MAX_RETRIES = 1;
-  try {
-    const reponse = await fetch("/api/entendre", { method: "POST", body: wav, headers: { "Content-Type": "audio/wav" } });
-    const brut = await reponse.text();
-    let donnees;
-    try { donnees = JSON.parse(brut); }
-    catch (e) { throw new Error("réponse non JSON (HTTP " + reponse.status + ") : " + brut.slice(0, 300)); }
-    if (!reponse.ok) {
-      const message = donnees.error || donnees.detail || "erreur HTTP " + reponse.status;
-      if (reponse.status >= 500 && tentative < MAX_RETRIES) {
-        await new Promise(ok => setTimeout(ok, 500));
-        return envoyerWav(wav, tentative + 1);
-      }
-      throw Object.assign(new Error(message), { client: reponse.status < 500 });
-    }
-    const texte = donnees.texte || donnees.text || "";
-    return typeof texte === "string" ? texte.trim() : "";
-  } catch (erreur) {
-    if (tentative < MAX_RETRIES && !erreur.client) {
-      await new Promise(ok => setTimeout(ok, 500));
-      return envoyerWav(wav, tentative + 1);
-    }
-    throw erreur;
-  }
-}
-
-async function microFin() {
-  if (!microEnmarche) {
-    for (let i = 0; i < 20 && !microEnmarche; i++) await new Promise(r => setTimeout(r, 100));
-    if (!microEnmarche) return;
-  }
-  microEnmarche = false;
-  const piste0 = fluxMicro.getAudioTracks()[0];
-  const diagnostic = `blocs ${blocsMicro.length}, contexte ${contexteMicro.state}, piste ${piste0 ? piste0.label + " " + piste0.readyState + (piste0.muted ? " muette" : "") : "aucune"}`;
-  fluxMicro.getTracks().forEach(t => t.stop());
-  noeudMicro.disconnect();
-  boutonsMicro().forEach(b => { b.classList.remove("on"); b.title = "Micro : clic court = verrou, appui tenu = parle et s'arrête en relâchant"; });
-  document.getElementById("niv").style.display = "none";
-  nivDernier = 0;
-  let max = 0;
-  for (const b of blocsMicro) for (const v of b) { const a = Math.abs(v); if (a > max) max = a; }
-  if (max > 0 && max < 0.5) {
-    const g = Math.min(10, 0.7 / max);
-    for (const b of blocsMicro) for (let i = 0; i < b.length; i++) b[i] *= g;
-  }
-  const wav = wavDe(blocsMicro, contexteMicro.sampleRate);
-  blocsMicro = [];
-  contexteMicro.close().catch(() => {});
-  if (max < 0.002) {
-    return toast("signal trop faible (" + max.toFixed(3) + ") — " + diagnostic, true);
-  }
-  try {
-    const texte = await envoyerWav(wav);
-    if (!texte) return toast("aucun mot reconnu");
-    const cible = document.getElementById(microCible);
-    cible.value = (cible.value ? cible.value + " " : "") + texte;
-    cible.focus();
-    tradSurSaisie();  // pré-traduit la phrase transcrite
-  } catch (erreur) {
-    fetch("/api/garder", { method: "POST", body: wav }).catch(() => {});
-    toast("erreur transcription : " + erreur.message, true);
-  }
-}
-
-// Voix en flux : file de chunks Ogg, lus un par un ; chaque chunk préfixé par sa taille (4 octets).
-const fileVoix = [];
-let voixEnCours = false, t0Chat = 0, tPremierSon = 0;
-function joindre(a, b) { const c = new Uint8Array(a.length + b.length); c.set(a); c.set(b, a.length); return c; }
-async function joueFile() {
-  if (voixEnCours) return;
-  voixEnCours = true;
-  try {
-    while (fileVoix.length) {
-      const a = new Audio(URL.createObjectURL(fileVoix.shift()));
-      if (!tPremierSon) {
-        tPremierSon = performance.now();
-        console.info("premier son :", Math.round(tPremierSon - t0Chat), "ms après le premier mot");
-      }
-      // play() se résout au DÉMARRAGE de la lecture, pas à sa fin : sans attendre
-      // « ended », tous les chunks partaient en même temps (voix empilées).
-      await new Promise(fin => { a.onended = fin; a.onerror = fin; a.play().catch(fin); });
-      URL.revokeObjectURL(a.src);
-    }
-  } finally {
-    voixEnCours = false;
-    if (fileVoix.length) joueFile();  // chunk arrivé entre le dernier test et la remise à false
-  }
-}
-async function parlerStream(texte, langue) {
-  try {
-    // Par le panneau : une page en HTTPS ne peut pas appeler le port 8880 en clair.
-    const r = await fetch("/api/parler/stream",
-      { method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ text: texte, lang: langue || "" }) });
-    const rd = r.body.getReader();
-    let tampon = new Uint8Array(0);
-    for (;;) {
-      const { done, value } = await rd.read();
-      if (done) break;
-      tampon = joindre(tampon, value);
-      while (tampon.length >= 4) {
-        const n = ((tampon[0] << 24) | (tampon[1] << 16) | (tampon[2] << 8) | tampon[3]) >>> 0;
-        if (tampon.length < 4 + n) break;
-        fileVoix.push(new Blob([tampon.slice(4, 4 + n)], { type: "audio/ogg" }));
-        tampon = tampon.slice(4 + n);
-        joueFile();
-      }
-    }
-  } catch (e) { console.warn("flux voix :", e); }
-}
-
-// --- Vue Traduction : PLaMo (même appel que le pipeline de Handy), pré-traduction
-// pendant la frappe, voix déclenchée seulement à l'appui sur « Traduire et parler ».
-let tradVoix = false;
-const cacheTrad = new Map();   // phrase + langue -> promesse de traduction (pré-travail)
-let tradTimer = 0;
-
-function tradVoixBascule() {
-  tradVoix = !tradVoix;
-  const b = document.getElementById("tradvoixbtn");
-  b.classList.toggle("on", tradVoix);
-  b.classList.toggle("off", !tradVoix);
-  b.title = "Voix : " + (tradVoix ? "allumée" : "éteinte");
-}
-
-async function traduireTexte(texte) {
-  const langue = document.getElementById("tradlangue").value;
-  const r = await (await fetch("/api/traduire", { method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ text: texte, langue }) })).json();
-  if (r.error) throw new Error(r.error);
-  return r.result;
-}
-
-function traduirePhrase(p) {  // mémoïsé : la pré-traduction pendant la frappe sert au renvoi
-  const cle = p + "\u0000" + document.getElementById("tradlangue").value;
-  if (!cacheTrad.has(cle)) {
-    // en cas d'échec, la promesse est retirée du cache : la prochaine tentative refetch
-    const prom = traduireTexte(p).catch(e => { cacheTrad.delete(cle); throw e; });
-    cacheTrad.set(cle, prom);
-  }
-  return cacheTrad.get(cle);
-}
-
-const phrasesDe = t => t.match(/[^.!?…\n]*[.!?…\n]+/g) || [];
-
-function tradSurSaisie() {  // pré-traduit les phrases complètes pendant que tu écris
-  clearTimeout(tradTimer);
-  tradTimer = setTimeout(async () => {
-    for (const p of phrasesDe(document.getElementById("tradsaisie").value))
-      await traduirePhrase(p).catch(() => {});
-  }, 500);
-}
-
-let tradEnCours = false;
-async function tradEnvoyer() {
-  if (tradEnCours) return;  // pas de double-clic : deux boucles parleraient en parallèle
-  tradEnCours = true;
-  const texte = document.getElementById("tradsaisie").value.trim();
-  if (!texte) { tradEnCours = false; return; }
-  const langue = document.getElementById("tradlangue").value;  // la voix parle la langue cible
-  const sortie = document.getElementById("tradsortie");
-  sortie.innerHTML = "";
-  const d = document.createElement("div");
-  d.className = "bulle lui";
-  sortie.append(d);
-  t0Chat = performance.now(); tPremierSon = 0;
-  try {
-    let traduit = "";
-    if (document.getElementById("tradvolée").checked) {
-      const phrases = phrasesDe(texte);
-      const reste = texte.slice(phrases.reduce((n, p) => n + p.length, 0));
-      for (const p of phrases) {           // déjà traduites pour la plupart : quasi immédiat
-        let t;
-        try { t = await traduirePhrase(p); }
-        catch (e) { d.textContent = traduit + "… (traduction interrompue : " + e.message + ")"; break; }
-        traduit += t + " ";
-        d.textContent = traduit;
-        if (tradVoix) parlerStream(t, langue);     // la voix part phrase par phrase, dans la langue cible
-      }
-      if (reste.trim()) {
-        const t = await traduireTexte(reste);
-        traduit += t;
-        d.textContent = traduit;
-        if (tradVoix) parlerStream(t, langue);
-      }
-    } else {
-      const t = await traduireTexte(texte);
-      d.textContent = t;
-      if (tradVoix) parlerStream(t, langue);
-    }
-  } catch (err) {
-    d.className = "bulle err";
-    d.textContent = "traduction injoignable (PLaMo éteint ?) : " + err;
-  } finally {
-    tradEnCours = false;
-  }
 }
 
 rafraichir();
