@@ -29,6 +29,29 @@ everything from one address, and `panneau` (8890), the web panel, at
 MoaWee doesn't depend on any one program: anything that speaks the OpenAI API
 can use it. The exchange format is described in [FORMAT.md](FORMAT.md).
 
+## The desktop app
+
+[`interface/`](interface) is MoaWee's own desktop client, written in Rust with
+[Tauri](https://tauri.app/). Its interface is in French, like the web panel's.
+
+- **State**: services, memory, temperature; start, stop, restart, enable at boot.
+- **Chat** with any chat model on the server, streamed and optionally read aloud.
+  The web panel's Chat view is greyed out and points here.
+- **Dictation**, **translation** and **text-to-speech**.
+- **Settings**: the server's name or IP address (`orangepizero3w.local` by default).
+
+It calls the gateway (port 8884) for models and the panel's API (port 8890, HTTPS)
+for services. The panel's certificate is checked against the system's trusted
+authorities, so the authority described below must be installed on the computer.
+Only a server on the local network is supported for now.
+
+Build and run it on the computer, not on the server (Windows; needs
+[Rust](https://rustup.rs/)):
+
+    cd interface
+    cargo build --release
+    .\target\release\moawee-interface.exe
+
 ## With Handy
 
 [Our version of Handy](https://github.com/ArthurReboulSalze/Handy), the dictation
@@ -44,13 +67,14 @@ them to the Internet.
 
 ## Contents
 
-The folders mirror the `orangepi` account's on the machine.
+Apart from `interface/`, the folders mirror the `orangepi` account's on the machine.
 
 | Folder | On the machine |
 |---|---|
 | `transcription/`, `voix/`, `chat/`, `pipeline/`, `panneau/` | `~/` |
 | `bin/` (`serviceictl`, `menu-pi`) | `~/.local/bin/` |
 | `systemd/` | `~/.config/systemd/user/` |
+| `interface/` | not on the machine: the desktop app |
 
 Models, Python environments, `llama.cpp` and `.env` files aren't in the
 repository. `voixctl`, `plamoctl`, `chatctl` and `transcriptionctl` are links
@@ -62,8 +86,8 @@ The machine doesn't have the memory to keep the translator and a chat model
 loaded together. The gateway loads the one asked for and unloads the other.
 Speech loads only on its first request. A large model (Ministral, Gemma) loads
 alone: transcription and speech stop, then come back on the first request that
-needs them. The model picker in the panel's Chat view goes through the gateway
-too.
+needs them. The model picker in the desktop app's Chat view goes through the
+gateway too.
 
 Before each load, the gateway reads the machine's free memory and the model's
 entry (`CATALOGUE` in `pipeline/passerelle.py`, memory measured at the loading
@@ -99,6 +123,7 @@ In any program compatible with the OpenAI API: address
 ## Tests
 
     python -m unittest discover tests
+    cargo test --manifest-path interface/Cargo.toml
 
 The tests use fake services: no model or machine needed.
 

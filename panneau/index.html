@@ -54,21 +54,11 @@
   svg.courbe { width:100%; height:56px; margin-top:8px; }
   .chat { display:flex; flex-direction:column; gap:14px; max-height:55vh; overflow-y:auto; min-height:120px; }
   .bulle { max-width:80%; padding:8px 12px; border-radius:12px; font-size:14px; white-space:pre-wrap; }
-  .bulle.moi { align-self:flex-end; background:#2c343d; border-bottom-right-radius:4px; }
   .bulle.lui { align-self:flex-start; background:#1a2b25; border:1px solid #2c4a3e; border-bottom-left-radius:4px; }
   .bulle.err { align-self:center; background:none; color:var(--rouge); font-size:12.5px; }
-  #vue-discussion { display:flex; flex-direction:column; height:calc(100vh - 44px); }
-  #vue-discussion[hidden] { display:none; }
   .chat-haut { display:flex; gap:12px; align-items:baseline; margin-bottom:8px; }
   .chat-haut b { font-size:16px; }
-  #vue-discussion .chat { flex:1; max-height:none; min-height:0; padding:6px 2px; }
-  #vue-discussion .bulle { max-width:75%; font-size:14.5px; line-height:1.5; padding:0 4px; }
-  #vue-discussion .bulle.moi { background:#262d35; border-radius:14px; padding:10px 14px; }
-  .compositeur { background:var(--carte); border:1px solid var(--bord); border-radius:14px;
-                 padding:10px 12px; margin-top:10px; }
-  .compositeur input { width:100%; background:none; border:none; color:var(--texte);
-                       font-size:14.5px; outline:none; }
-  .compositeur .ligne { margin-top:8px; }
+  nav button.grise { opacity:.45; }
   .niv { height:6px; background:#22302b; border-radius:3px; overflow:hidden; margin-top:8px; display:none; }
   .niv i { display:block; height:100%; width:0; background:linear-gradient(90deg, var(--vert), #7de2a8); transition:width .06s linear; }
   .icône { width:36px; height:30px; padding:0; display:grid; place-items:center; }
@@ -78,7 +68,6 @@
   .icône .barre-slash { stroke:var(--rouge); display:none; }
   .icône.off .barre-slash { display:block; }
   .icône.off .ondes { display:none; }
-  #vue-discussion .bulle.lui { background:none; border:none; padding:2px 4px; }
   #toasts { position:fixed; bottom:18px; right:18px; display:flex; flex-direction:column; gap:8px; z-index:9; }
   .toast { background:#262d35; border:1px solid var(--bord); border-left:3px solid var(--vert);
            border-radius:8px; padding:8px 14px; font-size:13.5px; max-width:60vw; animation:apparait .2s ease-out; }
@@ -100,7 +89,7 @@
   </button>
   <nav>
     <button data-vue="services" class="actif" onclick="vue('services')">▤ <span>Services</span></button>
-    <button data-vue="discussion" onclick="vue('discussion')">💬 <span>Discussion</span></button>
+    <button data-vue="discussion" class="grise" onclick="vue('discussion')" title="Dans l'interface MoaWee">💬 <span>Discussion</span></button>
     <button data-vue="traduction" onclick="vue('traduction')">🌍 <span>Traduction</span></button>
     <button data-vue="moniteur" onclick="vue('moniteur')">◉ <span>Moniteur</span></button>
   </nav>
@@ -146,47 +135,16 @@
     <div class="carte">
       <h3>Discussion</h3>
       <div class="det">En mémoire : <b id="modele">…</b></div>
-      <div class="ligne">
-        <select id="choixmodele" onchange="choisirModeleChat()" title="Modèle de la vue Discussion, chargé à la première question">
-          <option value="lfm3-1.7b">LFM3 1.7B</option>
-          <option value="qwen3.5-2b">Qwen3.5 2B</option>
-          <option value="ministral-3-3b">Ministral 3 3B (gros)</option>
-          <option value="gemma-4-e2b">Gemma 4 E2B (gros)</option>
-        </select>
-      </div>
-      <div class="det" style="margin-bottom:0">Un gros modèle se charge seul : la dictée et la voix s'arrêtent le temps de discuter. Le micro ou la voix les rechargent à sa place.</div>
+      <div class="det" style="margin-bottom:0">Le modèle se choisit dans l'interface MoaWee.</div>
     </div>
   </div>
 </section>
 
 <section id="vue-discussion" hidden>
-  <div class="chat-haut"><b>Discussion</b><span class="det" id="chatdet" style="margin:0"></span></div>
-  <div class="chat" id="chat"></div>
-  <div class="compositeur">
-    <input id="saisie" type="text" placeholder="Écrire à MoaWee…" onkeydown="if(event.key==='Enter')envoyer()">
-    <div class="ligne">
-      <button id="voixbtn" class="icône off" onclick="voixBascule()" title="Voix : éteinte">
-        <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">
-          <path d="M2.5 6v4h3l3.5 3V3l-3.5 3z" fill="none" stroke="currentColor" stroke-width="1.4"/>
-          <path class="ondes" d="M11 5.5a3.5 3.5 0 0 1 0 5M12.8 3.8a6 6 0 0 1 0 8.4" fill="none" stroke="currentColor" stroke-width="1.4"/>
-          <line class="barre-slash" x1="2.5" y1="13.5" x2="13.5" y2="2.5" stroke-width="1.4"/>
-        </svg>
-      </button>
-      <label class="switch" title="Réponse affichée et lue au fur et à mesure ; décoché = échange standard en une fois">
-        <input type="checkbox" id="flux" checked> flux
-      </label>
-      <span style="flex:1"></span>
-      <button id="mic" class="icône" onpointerdown="microPress('saisie')" onpointerup="microRelache()"
-        title="Micro : clic court = verrou ouvert, appui tenu = écoute et s'arrête en relâchant">
-        <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">
-          <rect x="5.5" y="1.5" width="5" height="8" rx="2.5" fill="none" stroke="currentColor" stroke-width="1.4"/>
-          <path d="M3.5 7.5a4.5 4.5 0 0 0 9 0M8 12v2.5" fill="none" stroke="currentColor" stroke-width="1.4"/>
-          <line class="barre-slash" x1="2.5" y1="13.5" x2="13.5" y2="2.5" stroke-width="1.4"/>
-        </svg>
-      </button>
-      <button onclick="envoyer()">Envoyer</button>
-    </div>
-    <div id="niv" class="niv"><i></i></div>
+  <h2 class="section">Discussion</h2>
+  <div class="carte" style="max-width:640px">
+    <h3>La discussion se fait dans l'interface MoaWee</h3>
+    <div class="det" style="margin-bottom:0">Le programme de bureau MoaWee, sur ton PC, discute avec le serveur : réponses au fil de l'eau, micro et lecture à voix haute. Le panneau web garde les services, la traduction et le moniteur.</div>
   </div>
 </section>
 
@@ -236,6 +194,7 @@
         Traduire et parler
       </button>
     </div>
+    <div id="niv" class="niv"><i></i></div>
     <div class="chat" id="tradsortie" style="margin-top:10px;max-height:30vh"></div>
   </div>
 </section>
@@ -266,14 +225,7 @@
 
 <script>
 const NOMS = {voix:"Voix", plamo:"Traduction", chat:"Discussion", transcription:"Transcription"};
-// Modèle de la vue Discussion : la passerelle le charge à la première question.
-let modeleChat = localStorage.getItem("modeleChat") || "lfm3-1.7b";
-function choisirModeleChat() {
-  modeleChat = document.getElementById("choixmodele").value;
-  localStorage.setItem("modeleChat", modeleChat);
-  toast("Discussion : " + document.getElementById("choixmodele").selectedOptions[0].text + ", chargé à la prochaine question");
-}
-const historique = [];
+const historique = [];  // mémoire utilisée, pour la courbe
 
 function plier() { document.body.classList.toggle("plie"); }
 
@@ -317,10 +269,6 @@ async function rafraichir() {
   document.getElementById("voix").textContent = e.voix;
   document.getElementById("choixvoix").value = e.voix;
   document.getElementById("modele").textContent = e.services.chat.actif ? e.modele : "aucun modèle de discussion";
-  document.getElementById("choixmodele").value = modeleChat;
-
-  document.getElementById("chatdet").textContent =
-    `modèle : ${document.getElementById("choixmodele").selectedOptions[0].text} · voix : ${e.voix} · mémoire : ${e.memoire.dispo} Mo libres`;
   document.getElementById("services").innerHTML = Object.entries(e.services).map(([nom, s]) => `
     <div class="carte">
       <h3><span class="point ${s.actif ? "ok" : ""}"></span>${NOMS[nom]}</h3>
@@ -387,19 +335,7 @@ async function tout(action) {
 
 
 
-const historiqueChat = [];
 let microEnmarche = false, fluxMicro = null, contexteMicro = null, noeudMicro = null, blocsMicro = [], workletPret = false;
-let voixActive = false;
-
-function bulle(texte, classe) {
-  const d = document.createElement("div");
-  d.className = "bulle " + classe;
-  d.textContent = texte;
-  document.getElementById("chat").append(d);
-  d.scrollIntoView({ block: "end" });
-  return d;
-}
-
 function wavDe(blocs, taux) {
   const total = blocs.reduce((n, b) => n + b.length, 0);
   const donnees = new Int16Array(total);
@@ -472,7 +408,7 @@ async function microDebut() {
 
 // Micro : clic court = verrou (écoute continue jusqu'au prochain clic) ; appui tenu = écoute
 // et s'arrête au relâchement. La transcription tombe dans la vue qui a pressé le bouton.
-let microCible = "saisie", microAppui = 0, microVerrou = false;
+let microCible = "tradsaisie", microAppui = 0, microVerrou = false;
 function microPress(cible) {
   microCible = cible;
   microAppui = performance.now();
@@ -483,15 +419,13 @@ function microRelache() {
   if (tenu < 300) { microVerrou = !microVerrou; if (!microVerrou) microFin(); }
   else microFin();
 }
-function boutonsMicro() { return document.querySelectorAll("#mic, #mictrad"); }
+function boutonsMicro() { return document.querySelectorAll("#mictrad"); }
 
 let nivDernier = 0;
 function nivMaj(m) {
   nivDernier = Math.max(nivDernier * 0.85, m);
   document.querySelector("#niv i").style.width = Math.min(100, nivDernier * 500) + "%";
 }
-
-function boutonMicro() { return document.getElementById("mic"); }  // conservé : utilisé par les tests manuels
 
 async function envoyerWav(wav, tentative = 0) {
   const MAX_RETRIES = 1;
@@ -550,30 +484,10 @@ async function microFin() {
     const cible = document.getElementById(microCible);
     cible.value = (cible.value ? cible.value + " " : "") + texte;
     cible.focus();
-    if (microCible === "tradsaisie") tradSurSaisie();  // pré-traduit la phrase transcrite
+    tradSurSaisie();  // pré-traduit la phrase transcrite
   } catch (erreur) {
     fetch("/api/garder", { method: "POST", body: wav }).catch(() => {});
     toast("erreur transcription : " + erreur.message, true);
-  }
-}
-
-async function voixBascule() {
-  voixActive = !voixActive;
-  const b = document.getElementById("voixbtn");
-  b.classList.toggle("on", voixActive);
-  b.classList.toggle("off", !voixActive);
-  b.title = "Voix : " + (voixActive ? "allumée" : "éteinte");
-}
-
-async function dire(texte) {
-  try {
-    const r = await fetch("/api/parler", { method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ input: texte, response_format: "wav" }) });
-    if (!r.ok) throw new Error(await r.text());
-    new Audio(URL.createObjectURL(await r.blob())).play();
-  } catch (err) {
-    toast("voix injoignable : " + err, true);
   }
 }
 
@@ -622,73 +536,6 @@ async function parlerStream(texte, langue) {
       }
     }
   } catch (e) { console.warn("flux voix :", e); }
-}
-
-async function envoyer(depuisMicro = false) {
-  const saisie = document.getElementById("saisie");
-  const texte = saisie.value.trim();
-  if (!texte) return;
-  if (!depuisMicro) bulle(texte, "moi");
-  saisie.value = "";
-  historiqueChat.push({ role: "user", content: texte });
-  const attente = bulle("…", "lui");
-  if (!document.getElementById("flux").checked) {
-    // échange standard, sans streaming : une seule réponse, puis la voix entière
-    try {
-      const r = await (await fetch("/api/chat", { method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ model: modeleChat, messages: historiqueChat, max_tokens: 400 }) })).json();
-      attente.textContent = r.reponse;
-      historiqueChat.push({ role: "assistant", content: r.reponse });
-      if (voixActive) dire(r.reponse);
-    } catch (err) {
-      attente.className = "bulle err";
-      attente.textContent = "discussion injoignable ou éteinte : " + err;
-    }
-    return;
-  }
-  let brut = "", tamponLignes = "";
-  t0Chat = 0; tPremierSon = 0;
-  try {
-    const r = await fetch("/api/chat/stream", { method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ model: modeleChat, messages: historiqueChat, max_tokens: 400, stream: true }) });
-    const rd = r.body.getReader();
-    const dec = new TextDecoder();
-    for (;;) {
-      const { done, value } = await rd.read();
-      if (done) break;
-      tamponLignes += dec.decode(value, { stream: true });
-      let fin;
-      while ((fin = tamponLignes.indexOf("\n")) >= 0) {
-        const ligne = tamponLignes.slice(0, fin).trim();
-        tamponLignes = tamponLignes.slice(fin + 1);
-        if (!ligne.startsWith("data:")) continue;
-        const charge = ligne.slice(5).trim();
-        if (charge === "[DONE]") continue;
-        let delta;
-        try { delta = JSON.parse(charge).choices[0].delta.content; } catch { continue; }
-        if (!delta) continue;
-        if (!t0Chat) t0Chat = performance.now();
-        brut += delta;
-        attente.textContent = brut;
-        // phrase complète = audio qui part tout de suite, pendant que le reste se génère
-        for (;;) {
-          const m = brut.match(/[^.!?…\n]*[.!?…\n]+/);
-          if (!m) break;
-          const phrase = m[0].trim();
-          brut = brut.slice(m[0].length);
-          if (voixActive && phrase) parlerStream(phrase);
-        }
-      }
-    }
-    attente.textContent = brut || "(réponse vide)";
-    historiqueChat.push({ role: "assistant", content: brut });
-    if (voixActive && brut.trim()) parlerStream(brut.trim());
-  } catch (err) {
-    attente.className = "bulle err";
-    attente.textContent = "discussion injoignable ou éteinte : " + err;
-  }
 }
 
 // --- Vue Traduction : PLaMo (même appel que le pipeline de Handy), pré-traduction

@@ -1,0 +1,211 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<title>MoaWee</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<aside>
+  <div class="marque"><img src="logo.svg" alt="MoaWee"></div>
+  <nav>
+    <button data-vue="etat" class="actif">▤ <span>État</span></button>
+    <button data-vue="discussion">💬 <span>Discussion</span></button>
+    <button data-vue="dictee">🎙 <span>Dictée</span></button>
+    <button data-vue="traduction">🌍 <span>Traduction</span></button>
+    <button data-vue="voix">🔊 <span>Voix</span></button>
+    <button data-vue="reglages">⚙ <span>Réglages</span></button>
+  </nav>
+  <div class="pied">
+    <span class="point" id="liaison"></span><span id="pilule">connexion…</span>
+  </div>
+</aside>
+
+<main>
+<section id="vue-etat">
+  <div class="haut">
+    <h1>État</h1>
+    <span style="flex:1"></span>
+    <button data-tout="on">Tout charger</button>
+    <button data-tout="off">Tout décharger</button>
+  </div>
+  <div class="grille" id="services"></div>
+  <div class="grille" style="margin-top:14px">
+    <div class="carte">
+      <h3>Mémoire</h3>
+      <div class="gros" id="memgros">…</div>
+      <div class="det" id="memdet"></div>
+      <svg class="courbe" id="courbe" viewBox="0 0 300 56" preserveAspectRatio="none"></svg>
+      <div class="det" id="swapdet"></div>
+    </div>
+    <div class="carte">
+      <h3>Système</h3>
+      <div class="det" id="sysdet"></div>
+    </div>
+    <div class="carte">
+      <h3>Voix du serveur</h3>
+      <div class="det">Actuelle : <b id="voixserveur">…</b></div>
+      <div class="ligne">
+        <select id="choixvoix">
+          <option value="jessica">Jessica (fr)</option>
+          <option value="pierre">Pierre (fr)</option>
+          <option value="siwis">Siwis (fr)</option>
+          <option value="tom">Tom (fr)</option>
+          <option value="kokoro">Kokoro</option>
+        </select>
+        <button id="choisirvoix">Choisir</button>
+      </div>
+      <div class="det">Modèle de discussion en mémoire : <b id="modele">…</b></div>
+    </div>
+  </div>
+</section>
+
+<section id="vue-discussion" class="pleine" hidden>
+  <div class="haut">
+    <h1>Discussion</h1>
+    <select id="modelechat" title="Chargé à la première question"></select>
+    <span style="flex:1"></span>
+    <button id="nouvelle">Nouvelle discussion</button>
+  </div>
+  <div class="det" id="aidechat"></div>
+  <div class="chat" id="chat"></div>
+  <div class="compositeur">
+    <textarea id="saisie" rows="2" placeholder="Écrire à MoaWee… (Entrée envoie, Maj + Entrée va à la ligne)"></textarea>
+    <div class="ligne">
+      <label class="case"><input type="checkbox" id="chatvoix"> lire les réponses</label>
+      <button class="stop" hidden>Couper la voix</button>
+      <span style="flex:1"></span>
+      <button class="micro" data-cible="saisie">🎙 Micro</button>
+      <button id="envoyer" class="principal">Envoyer</button>
+    </div>
+    <div class="niveau"><i></i></div>
+  </div>
+</section>
+
+<section id="vue-dictee" class="pleine" hidden>
+  <div class="haut">
+    <h1>Dictée</h1>
+    <span style="flex:1"></span>
+    <label class="case">Langue parlée
+      <select id="langdictee">
+        <option value="fr">Français</option>
+        <option value="en">Anglais</option>
+        <option value="es">Espagnol</option>
+        <option value="de">Allemand</option>
+        <option value="it">Italien</option>
+        <option value="nl">Néerlandais</option>
+        <option value="pl">Polonais</option>
+        <option value="pt">Portugais</option>
+        <option value="el">Grec</option>
+        <option value="vi">Vietnamien</option>
+        <option value="zh">Chinois</option>
+        <option value="ja">Japonais</option>
+        <option value="ko">Coréen</option>
+        <option value="ar">Arabe</option>
+      </select>
+    </label>
+    <label class="case"><input type="checkbox" id="nettoyer"> enlever les hésitations</label>
+  </div>
+  <textarea id="dictee" class="grand" placeholder="Le texte dicté arrive ici."></textarea>
+  <div class="ligne">
+    <button class="micro principal" data-cible="dictee">🎙 Dicter</button>
+    <span class="det">Clic court : écoute jusqu'au clic suivant. Bouton tenu : écoute jusqu'au relâchement.</span>
+    <span style="flex:1"></span>
+    <button id="copier">Copier</button>
+    <button id="effacer">Effacer</button>
+  </div>
+  <div class="niveau"><i></i></div>
+</section>
+
+<section id="vue-traduction" class="pleine" hidden>
+  <div class="haut">
+    <h1>Traduction</h1>
+    <span style="flex:1"></span>
+    <label class="case">Vers
+      <select id="langtrad">
+        <option value="en">Anglais</option>
+        <option value="fr">Français</option>
+        <option value="es">Espagnol</option>
+        <option value="de">Allemand</option>
+        <option value="it">Italien</option>
+        <option value="nl">Néerlandais</option>
+        <option value="pl">Polonais</option>
+        <option value="vi">Vietnamien</option>
+        <option value="zh">Chinois</option>
+        <option value="ja">Japonais</option>
+        <option value="ko">Coréen</option>
+        <option value="ar">Arabe</option>
+      </select>
+    </label>
+  </div>
+  <textarea id="source" class="grand" placeholder="Texte à traduire…"></textarea>
+  <div class="ligne">
+    <button class="micro" data-cible="source">🎙 Micro</button>
+    <label class="case"><input type="checkbox" id="tradvoix"> lire la traduction</label>
+    <button class="stop" hidden>Couper la voix</button>
+    <span style="flex:1"></span>
+    <button id="copiertrad">Copier</button>
+    <button id="traduire" class="principal">Traduire</button>
+  </div>
+  <div class="niveau"><i></i></div>
+  <div class="sortie" id="resultat"></div>
+</section>
+
+<section id="vue-voix" class="pleine" hidden>
+  <div class="haut">
+    <h1>Voix</h1>
+    <span style="flex:1"></span>
+    <label class="case">Voix
+      <select id="voixlire">
+        <option value="">Celle du serveur</option>
+        <option value="jessica">Jessica (fr)</option>
+        <option value="pierre">Pierre (fr)</option>
+        <option value="siwis">Siwis (fr)</option>
+        <option value="tom">Tom (fr)</option>
+        <option value="en-us">Lessac (en)</option>
+        <option value="es-es">Carlfm (es)</option>
+        <option value="de-de">Thorsten (de)</option>
+        <option value="it-it">Riccardo (it)</option>
+        <option value="nl-be">Flemishguy (nl)</option>
+        <option value="pl-pl">Darkman (pl)</option>
+        <option value="vi-vn">Vais1000 (vi)</option>
+        <option value="zh-cn">Chaowen (zh)</option>
+        <option value="ja-jp">Hi-Fi Captain (ja)</option>
+        <option value="ko-kr">Kss (ko)</option>
+        <option value="ar-jo">Clartts (ar)</option>
+      </select>
+    </label>
+    <label class="case">Vitesse
+      <select id="vitesse">
+        <option value="0.8">lente</option>
+        <option value="1" selected>normale</option>
+        <option value="1.2">rapide</option>
+      </select>
+    </label>
+  </div>
+  <textarea id="alire" class="grand" placeholder="Texte à lire à voix haute…"></textarea>
+  <div class="ligne">
+    <span style="flex:1"></span>
+    <button class="stop" hidden>Couper la voix</button>
+    <button id="lire" class="principal">Lire</button>
+  </div>
+</section>
+
+<section id="vue-reglages" hidden>
+  <div class="haut"><h1>Réglages</h1></div>
+  <div class="carte etroite">
+    <h3>Serveur MoaWee</h3>
+    <div class="det">Nom ou adresse IP de la machine, sur le réseau local.</div>
+    <div class="ligne">
+      <input type="text" id="adresse" spellcheck="false">
+      <button id="enregistrer" class="principal">Enregistrer et tester</button>
+    </div>
+    <div class="det" id="essai"></div>
+  </div>
+</section>
+</main>
+
+<div id="toasts"></div>
+<script src="app.js"></script>
+</body>
+</html>
