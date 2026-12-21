@@ -2,7 +2,9 @@
 Description=Traduction PLaMo 3 Translate 0.8B (Q4_K_M) gardee en memoire, 127.0.0.1:8881
 
 [Service]
-ExecStart=%h/llama.cpp/build/bin/llama-server -m %h/plamo/models/plamo-3-translate-0.8b-Q4_K_M.gguf --alias plamo-3-translate --host 127.0.0.1 --port 8881 -c 4096 --parallel 1 -t 4 --jinja --no-prefill-assistant --load-mode none --cache-ram 0 --poll 0
+# 2 cœurs : PLaMo est limité par la mémoire, pas par le calcul. Mesuré sur l'Orange Pi (21/12/2026),
+# une phrase : 2,5 s avec 2 cœurs, 3,0 s avec 4, 2,9 s avec 8 ; et il laisse la place à la transcription.
+ExecStart=%h/llama.cpp/build/bin/llama-server -m %h/plamo/models/plamo-3-translate-0.8b-Q4_K_M.gguf --alias plamo-3-translate --host 127.0.0.1 --port 8881 -c 4096 --parallel 1 -t 2 --jinja --no-prefill-assistant --load-mode none --cache-ram 0 --poll 0
 Restart=on-failure
 RestartSec=10
 # Plafond : PLaMo occupe environ 720 Mo ; au-delà, il est arrêté seul.
