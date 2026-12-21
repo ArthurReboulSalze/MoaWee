@@ -1,6 +1,12 @@
 # MoaWee
 
-Un petit serveur qui réunit quatre modèles d'IA sur une seule machine légère :
+**Un petit serveur d'IA à la maison : il écoute, traduit, discute et parle, sur une machine de 4 Go.**
+
+*In English: MoaWee is a small self-hosted model server (speech-to-text, translation, chat, text-to-speech)
+behind a single OpenAI-compatible address, built to run on a 4 GB Orange Pi Zero 3W. Its first client is
+[this fork of Handy](https://github.com/ArthurReboulSalze/Handy).*
+
+## Les quatre rôles
 
 | Rôle | Service | Port | Modèle par défaut |
 |---|---|---|---|
@@ -13,9 +19,17 @@ S'y ajoutent `pipeline` (8884), la passerelle qui donne accès à tout par une
 seule adresse, et `panneau` (8890), l'interface web, en
 `https://orangepizero3w.local:8890`.
 
-MoaWee ne dépend d'aucun programme. Handy (version modifiée) est son premier
-client ; tout programme qui sait parler à l'API d'OpenAI doit pouvoir devenir
-le suivant. Le format d'échange est décrit dans [FORMAT.md](FORMAT.md).
+MoaWee ne dépend d'aucun programme : tout ce qui sait parler à l'API d'OpenAI
+peut s'y brancher. Le format d'échange est décrit dans [FORMAT.md](FORMAT.md).
+
+## Avec Handy
+
+[Notre version de Handy](https://github.com/ArthurReboulSalze/Handy), l'application
+de dictée de [cjpais](https://github.com/cjpais/Handy), est le premier client de MoaWee :
+
+- la dictée est transcrite par le serveur, en streaming pendant qu'on parle ;
+- le texte peut ensuite être traduit par PLaMo ou reformulé par un modèle de discussion ;
+- quand la mémoire ne suffit pas, Handy l'explique dans la langue de l'utilisateur.
 
 Machine actuelle : Orange Pi Zero 3W (4 Go de RAM), sur le réseau local
 seulement. Le réseau n'est pas chiffré et les services n'ont pas de mot de
@@ -53,6 +67,21 @@ les services de modèles ont un plafond de mémoire (`MemoryMax`) : celui qui
 déborde est arrêté seul. Au démarrage, seul le traducteur est chargé ; `chat.service` n'a pas
 de démarrage automatique, et allumer l'un à la main éteint l'autre.
 
+## Cœurs et vitesse
+
+Mesuré sur l'Orange Pi Zero 3W (8 cœurs Cortex-A55), modèles déchargés :
+
+| Service | Cœurs | Pourquoi |
+|---|---|---|
+| Transcription | tous | 17,9 s d'audio en 5,3 s (7,0 s avec 4 cœurs) |
+| Voix | tous | 11 s de parole en 1,7 s |
+| PLaMo | 2 | limité par la mémoire ; avec plus, il gêne la transcription |
+| Discussion, lire la demande | tous | plus de cœurs, plus vite |
+| Discussion, écrire la réponse | 2 (Ministral : 6) | plus de cœurs, plus lent |
+
+`TRANSCRIBE_THREADS`, `VOIX_THREADS` et `CHAT_THREADS` (écriture) changent ces
+réglages sur une autre machine : les bons chiffres dépendent d'elle.
+
 ## Brancher un programme
 
 Dans un programme compatible avec l'API d'OpenAI : adresse
@@ -66,18 +95,24 @@ Dans un programme compatible avec l'API d'OpenAI : adresse
 
 Les tests utilisent de faux services : ni modèle ni machine nécessaires.
 
-## Installer la passerelle sur la machine
+## Installer sur une machine
 
-Pas encore fait. Copier `pipeline/passerelle.py`, `voix/server.py` (MP3),
-`panneau/serveur.py`, `bin/serviceictl`, `systemd/pipeline.service` et
-`systemd/chat.service` à leur place, puis :
+Le dépôt contient le code et les services, pas le reste. À préparer d'abord :
 
-    systemctl --user disable chat voix
+- `llama.cpp` compilé dans `~/llama.cpp` ;
+- un environnement Python dans `~/transcription/venv` (`transcribe-cpp`, `numpy`,
+  `soundfile`, `soxr`) et un autre dans `~/piper/venv` pour la voix (Piper,
+  `onnxruntime`, `numpy`, `soundfile`, `soxr`) ;
+- les modèles dans `~/transcription/models`, `~/plamo/models`, `~/chat/models`
+  et `~/piper/voix`.
+
+Puis copier les dossiers à leur place (tableau ci-dessus) et lancer :
+
     systemctl --user daemon-reload
-    systemctl --user restart voix pipeline panneau
+    systemctl --user enable --now transcription plamo pipeline
 
-Pour revenir en arrière, remettre les trois anciens fichiers et relancer les
-mêmes commandes.
+`voix` et `chat` restent désactivés : la passerelle les charge à la demande.
+`systemd/panneau.service` est à adapter (voir Points connus).
 
 ## Panneau en HTTPS
 
@@ -105,4 +140,5 @@ donc servi en HTTPS, avec un certificat signé par une autorité propre à ce PC
 ## Licences des modèles
 
 PLaMo est sous licence PLaMo Community (usage personnel et non commercial
-gratuit). À vérifier pour chaque modèle avant de rendre le projet public.
+gratuit). Aucun modèle n'est distribué ici : chacun garde sa licence, à lire avant
+de l'utiliser.

@@ -1,8 +1,7 @@
 # Format d'échange de MoaWee
 
-**Version 1.** Réalisée par `pipeline/passerelle.py` et testée depuis le PC avec
-les vrais modèles le 20/12/2026. **Pas encore installée sur la machine**, qui
-utilise toujours l'ancien `pipeline.py`.
+**Version 1.** Réalisée par `pipeline/passerelle.py`, installée sur la machine et utilisée
+par Handy.
 
 ## Principe
 
