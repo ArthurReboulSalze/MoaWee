@@ -14,6 +14,11 @@ of models, one of which is active.
 | `translation` | dedicated translation models | `traduction` | PLaMo 3 Translate |
 | `llm` | general chat models | `discussion` | LFM3, Qwen, Ministral, Gemma |
 
+MoaWee's strength stays the small machine, and what makes a small machine
+usable is **streaming**: the first words in a second, not the whole answer in
+ten. Standardising must not lose it. Every step keeps each route streaming
+where it helps, and checks it on the machine.
+
 The target interface is in [spec-v2.md](spec-v2.md). Version 1, the one in
 service, stays in [`FORMAT.md`](../FORMAT.md) until version 2 is done.
 
@@ -46,6 +51,11 @@ or the board, not a channel.
 roles) are in French. There is no server version, and no route that says what
 a machine can do.
 
+**Streaming.** Text and speech stream, alone and chained in `/v1/pipeline`.
+Speech to text does not: the model returns its text in one piece, and audio
+cannot be sent while the user is still speaking. No test checks that a
+stream really arrives piece by piece.
+
 **Loose ends.** Audio sent while speaking (`/v1/realtime`); the API key Handy
 does not send; `transcriptionctl modele q8` and `voixctl choisir audio8` name
 models nothing else knows; no `LICENSE`; tests cover the gateway only.
@@ -61,8 +71,11 @@ stay accepted.
      scripts against it until step 3 replaces them.
    - `GET /v1/models` complete: channels, memory, installed, active.
    - `GET /v1/capabilities`: server version, spec version, channels, machine.
-   - The panel on one page: server stats, the four channels, a model choice
-     for each.
+   - The panel becomes the server's administration page, on one page: server
+     stats, the four channels, a model choice for each. Using the models
+     stays in the desktop app.
+   - Tests that streams arrive piece by piece, and `streaming` in
+     `/v1/capabilities`.
 2. **Machine profile**
    - Memory, cores, architecture and OS read at start (GPU later), with named
      tiers that the model watch can reuse.

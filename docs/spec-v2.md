@@ -13,6 +13,9 @@ Target of the [standardisation](standardisation.md). Version 1
    channel and gets its active model, or names a model.
 4. **The machine decides what fits.** A client never has to know how much
    memory the server has.
+5. **Streaming first.** On a small machine a full answer takes seconds, its
+   first words a fraction of that. Every route that can send its result
+   piece by piece does, and a chain passes each piece on as it arrives.
 
 ## Routes
 
@@ -25,6 +28,23 @@ Target of the [standardisation](standardisation.md). Version 1
 | `GET /v1/models` | – | OpenAI list, with MoaWee fields |
 | `GET /v1/capabilities` | – | what this machine serves |
 | `GET /health` | – | `{"status": "ok", "version"}` |
+
+## Streaming
+
+Asked for with `stream` (`stream_format: "sse"` for speech), always as
+server-sent events. `/v1/capabilities` gives each channel's grain in
+`streaming`.
+
+| Channel | Grain | What arrives |
+|---|---|---|
+| `llm`, `translation` | `tokens` | text as it is written |
+| `tts` | `sentences` | one audio file per sentence, playable at once |
+| `stt` | `whole` | the text in one piece: today's model does not give partial results |
+| `/v1/pipeline` | per step | the transcript, then text token by token, then speech sentence by sentence while the text is still being written |
+
+A model that can do better raises its channel's grain; nothing else changes
+for the client. Streaming audio in, while the user is still speaking, is the
+missing piece (see Still open).
 
 ## Naming a model
 
@@ -67,10 +87,10 @@ The channel entries of version 1 (`transcription`, `voix`) stay in the list.
   "spec": 2,
   "machine": {"os": "linux", "arch": "aarch64", "cores": 8, "memory_mb": 3847, "tier": "tiny"},
   "channels": {
-    "stt": {"model": "cohere-transcribe-2.0-nano", "models": ["cohere-transcribe-2.0-nano"]},
-    "tts": {"model": "piper", "models": ["piper", "kokoro"]},
-    "translation": {"model": "plamo-3-translate", "models": ["plamo-3-translate"]},
-    "llm": {"model": "lfm3-1.7b", "models": ["lfm3-1.7b", "qwen3.5-2b"]}
+    "stt": {"model": "cohere-transcribe-2.0-nano", "models": ["cohere-transcribe-2.0-nano"], "streaming": "whole"},
+    "tts": {"model": "piper", "models": ["piper", "kokoro"], "streaming": "sentences"},
+    "translation": {"model": "plamo-3-translate", "models": ["plamo-3-translate"], "streaming": "tokens"},
+    "llm": {"model": "lfm3-1.7b", "models": ["lfm3-1.7b", "qwen3.5-2b"], "streaming": "tokens"}
   }
 }
 ```
@@ -91,7 +111,8 @@ when GPUs are supported):
 ## Choosing the active model
 
 Changing a channel's active model is an administration action, not a client
-one: it goes through the panel (port 8890), not the gateway. A client that
+one: it goes through the panel (port 8890), the server's administration
+page, not the gateway. A client that
 wants a given model names it in its request.
 
 ## The catalogue
