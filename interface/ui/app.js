@@ -52,6 +52,25 @@ async function copier(texte) {
   }
 }
 
+/** Interrupteur gardé d'une ouverture à l'autre ; rend « est-il actif ? ». */
+function bascule(bouton, cle, eteint) {
+  const regler = actif => {
+    bouton.setAttribute("aria-checked", actif);
+    bouton.querySelector("use").setAttribute("href", actif ? "#i-voix" : "#i-voix-off");
+    localStorage.setItem(cle, actif ? "1" : "");
+  };
+  regler(localStorage.getItem(cle) === "1");
+  bouton.onclick = () => {
+    const actif = bouton.getAttribute("aria-checked") !== "true";
+    regler(actif);
+    if (!actif && eteint) eteint();
+  };
+  return () => !bouton.disabled && bouton.getAttribute("aria-checked") === "true";
+}
+
+/** Ce qu'un modèle « pense » (<think>…</think>) ne s'affiche ni ne se lit. */
+const sansPensee = t => t.replace(/<think>[^]*?(?:<\/think>|$)/g, "").replace(/<\/?think>/g, "");
+
 // ---------------------------------------------------------------- vues
 
 function vue(nom) {
@@ -255,8 +274,16 @@ async function chargerModeles() {
   }
 }
 
+const voixChat = bascule($("chatvoix"), "voixChat", () => couperVoix());
+const voixTrad = bascule($("tradvoix"), "voixTrad", () => couperVoix());
+
 function aideChat() {
   const lourd = $("modelechat").selectedOptions[0]?.text.endsWith("(gros)");
+  // La voix ne tient pas en mémoire à côté d'un gros modèle : elle le déchargerait.
+  $("chatvoix").disabled = lourd;
+  $("chatvoix").title = lourd
+    ? "Pas de voix avec un gros modèle : il prend toute la mémoire."
+    : "La voix du serveur lit la réponse phrase par phrase. Elle se charge à la première phrase.";
   $("aidechat").textContent = lourd
     ? "Un gros modèle se charge seul : la dictée et la voix s'arrêtent le temps de discuter."
     : "";
@@ -291,26 +318,31 @@ async function envoyer() {
   messages.push({ role: "user", content: texte });
   const attente = bulle("…", "lui");
   const ici = discussion;
-  let reste = "";
+  let dit = 0;          // ce qui est déjà parti vers la voix, dans le texte nettoyé
+  const lireLaSuite = (propre, fin) => {
+    if (!voixChat()) { dit = propre.length; return; }   // coupée en route : on reprend à la phrase suivante
+    let reste = propre.slice(dit), m;
+    while ((m = reste.match(PHRASE))) {
+      dire(m[0].trim());
+      dit += m[0].length;
+      reste = reste.slice(m[0].length);
+    }
+    if (fin) dire(reste.trim());
+  };
   try {
-    const reponse = await ecrire(
+    const reponse = sansPensee(await ecrire(
       { model: $("modelechat").value, messages, max_tokens: 400 },
-      (entier, morceau) => {
+      entier => {
         if (ici !== discussion) return;
-        attente.textContent = entier;
+        const propre = sansPensee(entier);
+        attente.textContent = propre || "…";
         attente.scrollIntoView({ block: "end" });
-        if (!$("chatvoix").checked) return;
-        reste += morceau;
-        let m;
-        while ((m = reste.match(PHRASE))) {
-          dire(m[0].trim());
-          reste = reste.slice(m[0].length);
-        }
-      });
+        lireLaSuite(propre, false);
+      })).trim();
     if (ici !== discussion) return;
     attente.textContent = reponse || "(réponse vide)";
     messages.push({ role: "assistant", content: reponse });
-    if ($("chatvoix").checked) dire(reste.trim());
+    lireLaSuite(reponse, true);
   } catch (erreur) {
     if (ici !== discussion) return;
     attente.className = "bulle err";
@@ -352,7 +384,7 @@ async function traduire() {
       { model: "traduction:" + langue, messages: [{ role: "user", content: texte }] },
       entier => sortie.textContent = entier);
     sortie.textContent = resultat.trim();
-    if ($("tradvoix").checked && LANGUES_VOIX.includes(langue)) dire(resultat.trim(), { lang: langue });
+    if (voixTrad() && LANGUES_VOIX.includes(langue)) dire(resultat.trim(), { lang: langue });
   } catch (erreur) {
     sortie.className = "sortie err";
     sortie.textContent = String(erreur);
@@ -370,11 +402,25 @@ $("copiertrad").onclick = () => copier($("resultat").classList.contains("err") ?
 
 // ---------------------------------------------------------------- micro
 
-// Clic court : écoute jusqu'au clic suivant. Bouton tenu : écoute jusqu'au relâchement.
+// Un clic commence l'écoute, un clic l'arrête et envoie à la transcription ; Échap annule.
+// Pendant l'écoute le bouton devient « Arrêter » avec la durée, et la barre montre le son.
 let prise = null;   // l'enregistrement en cours
 
+function etatMicro(bouton, etat, texte) {
+  bouton.dataset.etat = etat;
+  bouton.querySelector(".lib").textContent = texte;
+  bouton.querySelector("use").setAttribute("href",
+    etat === "ecoute" ? "#i-stop" : etat === "attente" ? "#i-attente" : "#i-micro");
+  bouton.title = etat === "ecoute" ? "Clic : arrêter et transcrire. Échap : annuler."
+    : etat === "attente" ? "" : "Clic : commencer à parler.";
+}
+document.querySelectorAll("button.micro").forEach(b => etatMicro(b, "", "Parler"));
+
+const duree = ms => { const s = Math.floor(ms / 1000); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`; };
+
 async function microDebut(bouton) {
-  const p = prise = { bouton, cible: bouton.dataset.cible, blocs: [], appui: performance.now(), verrou: false };
+  const p = prise = { bouton, cible: bouton.dataset.cible, blocs: [], debut: performance.now() };
+  etatMicro(bouton, "ecoute", "Arrêter 0:00");
   try {
     p.flux = await navigator.mediaDevices.getUserMedia({ audio: true });
     p.contexte = new AudioContext({ sampleRate: 16000 });   // ce que le serveur attend
@@ -385,6 +431,7 @@ async function microDebut(bouton) {
     prise = null;
     return toast("micro indisponible : " + erreur.message, true);
   }
+  if (p.fini) return fermer(p);   // annulé pendant que le micro s'ouvrait
   const noeud = new AudioWorkletNode(p.contexte, "capture", { channelCount: 1, channelCountMode: "explicit" });
   const barre = bouton.closest("section").querySelector(".niveau");
   barre.classList.add("visible");
@@ -398,16 +445,26 @@ async function microDebut(bouton) {
   };
   p.contexte.createMediaStreamSource(p.flux).connect(noeud);
   noeud.connect(p.contexte.destination);   // sortie muette : le nœud ne fait que copier
+  p.horloge = setInterval(() => etatMicro(bouton, "ecoute", "Arrêter " + duree(performance.now() - p.debut)), 250);
   p.pret = true;
-  bouton.classList.add("ecoute");
-  if (p.fin) microFin();    // relâché pendant que le micro s'ouvrait
+  if (p.fin) microFin();    // arrêté pendant que le micro s'ouvrait
 }
 
 function fermer(p) {
+  clearInterval(p.horloge);
   p.flux?.getTracks().forEach(t => t.stop());
   p.contexte?.close();
-  p.bouton.classList.remove("ecoute");
+  etatMicro(p.bouton, "", "Parler");
   p.bouton.closest("section").querySelector(".niveau").classList.remove("visible");
+}
+
+function microAnnuler() {
+  const p = prise;
+  if (!p) return;
+  prise = null;
+  p.fini = true;
+  if (p.pret) fermer(p);
+  toast("écoute annulée");
 }
 
 function wav(blocs, taux) {
@@ -438,8 +495,9 @@ async function microFin() {
   const taux = p.contexte.sampleRate;
   fermer(p);
   const audio = wav(p.blocs, taux);
-  if (!audio) return toast("rien entendu : signal trop faible", true);
+  if (!audio) return toast("rien entendu : le micro ne capte pas de son", true);
   const dictee = p.cible === "dictee";
+  etatMicro(p.bouton, "attente", "Transcription…");
   p.bouton.disabled = true;
   try {
     const texte = await invoke("transcrire", audio, { headers: {
@@ -455,33 +513,21 @@ async function microFin() {
     toast("transcription : " + erreur, true);
   } finally {
     p.bouton.disabled = false;
+    etatMicro(p.bouton, "", "Parler");
     rafraichir();
   }
 }
 
 document.querySelectorAll("button.micro").forEach(bouton => {
-  bouton.onpointerdown = e => {
-    if (e.button !== 0) return;
-    bouton.setPointerCapture(e.pointerId);
-    if (!prise) return microDebut(bouton);
-    if (prise.bouton === bouton && prise.verrou) prise.verrou = false;   // deuxième clic : arrêter au relâchement
-  };
-  const relache = () => {
-    if (!prise || prise.bouton !== bouton || prise.verrou) return;
-    if (!prise.court && performance.now() - prise.appui < 300) {
-      prise.verrou = prise.court = true;
-      return;
-    }
-    microFin();
-  };
-  bouton.onpointerup = relache;
-  bouton.onpointercancel = relache;
-  bouton.onkeydown = e => {           // au clavier : Entrée ou Espace démarre puis arrête
-    if (e.repeat || (e.key !== "Enter" && e.key !== " ")) return;
-    e.preventDefault();
-    if (!prise) { microDebut(bouton); prise.verrou = prise.court = true; }
+  bouton.onclick = () => {
+    if (bouton.dataset.etat === "attente") return;
+    if (!prise) microDebut(bouton);
     else if (prise.bouton === bouton) microFin();
+    else toast("un autre micro écoute déjà", true);
   };
+});
+document.addEventListener("keydown", e => {
+  if (e.key === "Escape" && prise) e.preventDefault(), microAnnuler();
 });
 
 $("copier").onclick = () => copier($("dictee").value);

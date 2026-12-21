@@ -83,11 +83,14 @@ Both are in French for now. The gateway (`pipeline`, port 8884) serves every
 model from one address; each model is its own service (`transcription` 8882,
 `plamo` 8881, `chat` 8883, `voix` 8880).
 
-- **Web panel** (`panneau`), at `https://orangepizero3w.local:8890`: services,
-  translation and memory monitor, from any browser on the network.
+- **Web panel** (`panneau`), at `https://orangepizero3w.local:8890`: monitoring
+  only. It shows the services, memory and system, starts and stops services and
+  unloads models, from any browser on the network.
 - **Desktop app**, in [`interface/`](interface), written in Rust with
-  [Tauri](https://tauri.app/): service control, chat, dictation, translation and
-  text-to-speech. The web panel's Chat view is greyed out and points to it.
+  [Tauri](https://tauri.app/): everything you use MoaWee for, chat, dictation,
+  translation and text-to-speech, plus the same monitoring. Click **Parler** (talk) once to
+  speak and again to stop; chat replies and translations can be read aloud by the
+  server's voice, which loads on demand.
 
 The app calls the gateway (port 8884) for models and the panel's API (port 8890,
 HTTPS) for services. The panel's certificate is checked against the system's
@@ -176,8 +179,8 @@ Then copy the folders to their place (table above) and run:
 
 ## Panel over HTTPS
 
-Browsers only allow the microphone on a secure page, so the panel is served
-over HTTPS, with a certificate signed by an authority of this PC's own.
+The panel is served over HTTPS, with a certificate signed by an authority of
+this PC's own. The desktop app checks it too.
 
 - `outils/certificats.py` creates the authority once (`~/.moawee/ca`; its key
   never leaves the PC) and the panel's certificate. It can only sign for
