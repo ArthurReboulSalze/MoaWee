@@ -47,8 +47,10 @@ The desktop app is only built for Windows.
 **Names.** `plamo.service`, `chat.service`, `plamoctl`, `menu-pi` name a model
 or the board, not a channel.
 
-**The spec.** `FORMAT.md` and its identifiers (`lourd`, `memoire_mo`, the
-roles) are in French. There is no server version, and no route that says what
+**The language.** MoaWee is a server: everything in it is in English, with no
+translation system. `FORMAT.md`, its identifiers (`lourd`, `memoire_mo`, the
+roles), the gateway's error messages, the code and the scripts' output are
+still in French. There is no server version, and no route that says what
 a machine can do.
 
 **Streaming.** Text and speech stream, alone and chained in `/v1/pipeline`.
@@ -73,7 +75,7 @@ stay accepted.
    - `GET /v1/capabilities`: server version, spec version, channels, machine.
    - The panel becomes the server's administration page, on one page: server
      stats, the four channels, a model choice for each. Using the models
-     stays in the desktop app.
+     stays in the desktop app. Both interfaces in English.
    - Tests that streams arrive piece by piece, and `streaming` in
      `/v1/capabilities`.
 2. **Machine profile**
@@ -91,5 +93,6 @@ stay accepted.
    - Multi-channel models, starting with LFM3-Omni-2B (too slow on the
      Orange Pi: 82 s against 19 s for the same request).
 5. **Spec version 2 published**
-   - English identifiers with the French ones kept as aliases, `FORMAT.md`
-     replaced by `docs/spec-v2.md`, then `/v1/realtime`.
+   - English identifiers with the French ones kept as aliases, error messages
+     in English with their codes unchanged (clients rely on the codes, not on
+     the text), `FORMAT.md` replaced by `docs/spec-v2.md`, then `/v1/realtime`.
