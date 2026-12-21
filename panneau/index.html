@@ -178,7 +178,8 @@
           <line class="barre-slash" x1="2.5" y1="13.5" x2="13.5" y2="2.5" stroke-width="1.4"/>
         </svg>
       </button>
-      <button id="mictrad" class="icône" onpointerdown="microPress('tradsaisie')" onpointerup="microRelache()"
+      <button id="mictrad" class="icône" onpointerdown="this.setPointerCapture(event.pointerId); microPress('tradsaisie')"
+        onpointerup="microRelache()" onpointercancel="microRelache()"
         title="Micro : clic court = verrou ouvert, appui tenu = écoute et s'arrête en relâchant">
         <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">
           <rect x="5.5" y="1.5" width="5" height="8" rx="2.5" fill="none" stroke="currentColor" stroke-width="1.4"/>
@@ -335,7 +336,7 @@ async function tout(action) {
 
 
 
-let microEnmarche = false, fluxMicro = null, contexteMicro = null, noeudMicro = null, blocsMicro = [], workletPret = false;
+let microEnmarche = false, fluxMicro = null, contexteMicro = null, noeudMicro = null, blocsMicro = [];
 function wavDe(blocs, taux) {
   const total = blocs.reduce((n, b) => n + b.length, 0);
   const donnees = new Int16Array(total);
@@ -367,12 +368,9 @@ async function microDebut() {
   blocsMicro = [];
   let travail = false;
   try {
-    if (!workletPret) {
-      const code = 'class Capture extends AudioWorkletProcessor{process(entrees){for(const c of entrees)if(c&&c.length)this.port.postMessage(new Float32Array(c));return true;}}registerProcessor("capture",Capture);';
-      await contexteMicro.audioWorklet.addModule(URL.createObjectURL(new Blob([code], { type: "text/javascript" })));
-      workletPret = true;
-    }
-    noeudMicro = new AudioWorkletNode(contexteMicro, "capture");
+    const code = 'class Capture extends AudioWorkletProcessor{process(entrees){const c=entrees[0]&&entrees[0][0];if(c)this.port.postMessage(new Float32Array(c));return true;}}registerProcessor("capture",Capture);';
+    await contexteMicro.audioWorklet.addModule(URL.createObjectURL(new Blob([code], { type: "text/javascript" })));
+    noeudMicro = new AudioWorkletNode(contexteMicro, "capture", { channelCount: 1, channelCountMode: "explicit" });
     noeudMicro.port.onmessage = e => {
       const b = e.data;
       blocsMicro.push(b);
@@ -441,13 +439,12 @@ async function envoyerWav(wav, tentative = 0) {
         await new Promise(ok => setTimeout(ok, 500));
         return envoyerWav(wav, tentative + 1);
       }
-      throw new Error(message);
+      throw Object.assign(new Error(message), { client: reponse.status < 500 });
     }
     const texte = donnees.texte || donnees.text || "";
-    if (typeof texte !== "string" || !texte.trim()) throw new Error("STT sans texte : " + JSON.stringify(donnees).slice(0, 200));
-    return texte.trim();
+    return typeof texte === "string" ? texte.trim() : "";
   } catch (erreur) {
-    if (tentative < MAX_RETRIES && !erreur.message.startsWith("STT sans texte")) {
+    if (tentative < MAX_RETRIES && !erreur.client) {
       await new Promise(ok => setTimeout(ok, 500));
       return envoyerWav(wav, tentative + 1);
     }
@@ -476,11 +473,13 @@ async function microFin() {
   }
   const wav = wavDe(blocsMicro, contexteMicro.sampleRate);
   blocsMicro = [];
+  contexteMicro.close().catch(() => {});
   if (max < 0.002) {
     return toast("signal trop faible (" + max.toFixed(3) + ") — " + diagnostic, true);
   }
   try {
     const texte = await envoyerWav(wav);
+    if (!texte) return toast("aucun mot reconnu");
     const cible = document.getElementById(microCible);
     cible.value = (cible.value ? cible.value + " " : "") + texte;
     cible.focus();
