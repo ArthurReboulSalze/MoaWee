@@ -55,7 +55,7 @@ WAIT_LINE = 5      # seconds a request waits for a line when all are busy
 CODE_LIFE = 600    # seconds a pairing code works
 ASK_AGAIN = 5      # seconds between two questions of a node that waits to be accepted
 LOADING = 240      # seconds a node has to load the model of a channel it is told to lock
-MAX_BODY = 2_000_000
+MAX_BODY = 500_000
 MAX_MODELS = 500
 ALPHABET = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ"  # 32 signs, without those mistaken for another
 ROLES = ("standalone", "host", "node")
@@ -260,7 +260,6 @@ class Host:
         nonce, given, name = data.get("nonce"), data.get("proof"), keys.label(data.get("name"), "which machine this is")
         if not isinstance(nonce, str) or not 16 <= len(nonce) <= 128:
             raise Error(400, "invalid_body", "« nonce » is a random text of 16 signs at least")
-        spec = self.network.spec()
         with self.changed:
             now = time.monotonic()
             self.codes = [kept for kept in self.codes if kept[1] > now]
@@ -273,6 +272,7 @@ class Host:
             if not of:
                 raise Error(403, "pairing_refused", "this code is wrong, already used or older than ten minutes, "
                             "or the network password is missing or wrong")
+            spec = self.network.spec()  # asks the engines: only for a machine that proved something
             said = data.get("capabilities") if isinstance(data.get("capabilities"), dict) else {}
             if said.get("spec") != spec:
                 raise Error(409, "spec_mismatch", f"this host speaks version {spec} of the "
