@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Service de transcription (Cohere Transcribe 2.0 Nano), modèle gardé en mémoire, ouvert au LAN.
+"""Service de transcription (Cohere Transcribe 2.0 Nano), modèle gardé en mémoire. N'écoute que la machine :
+tout client passe par la passerelle (TRANSCRIBE_HOST=0.0.0.0 pour l'ouvrir au réseau, à éviter).
 
 GET  /health                    -> {"status": "ok", "model": ...}
 GET  /v1/models                 -> {"data": [{"id": ...}]} (format llama.cpp, pour Handy)
@@ -27,6 +28,7 @@ import transcribe_cpp
 MODEL = Path(__file__).resolve().parent / "models" / os.environ.get(
     "TRANSCRIBE_MODEL", "cohere-transcribe-2.0-nano-Q4_K_M.gguf")
 LANGUAGE = os.environ.get("TRANSCRIBE_LANGUAGE", "fr")
+HOTE = os.environ.get("TRANSCRIBE_HOST", "127.0.0.1")
 PORT = int(os.environ.get("TRANSCRIBE_PORT", "8882"))
 # Tous les cœurs : 17,9 s d'audio en 5,3 s avec 8 cœurs, 7,0 s avec 4 (Orange Pi, 21/12/2026).
 # Avec PLaMo sur 2 cœurs, les deux en même temps restent corrects (8,6 s).
@@ -117,6 +119,6 @@ if __name__ == "__main__":
     model = transcribe_cpp.Model(str(MODEL), no_mmap=True)  # tout le modele en memoire
     SESSION = model.session(n_threads=THREADS)
     transcribe(np.zeros(16000 * 10, dtype=np.float32), LANGUAGE)  # échauffement sur 10 s : la 1re vraie demande sera aussi rapide
-    server = ThreadingHTTPServer(("0.0.0.0", PORT), Handler)  # ouvert au LAN pour Handy et le pipeline
-    print(f"pret en {time.perf_counter() - started:.1f}s : {MODEL.name}, 0.0.0.0:{PORT}", flush=True)
+    server = ThreadingHTTPServer((HOTE, PORT), Handler)
+    print(f"pret en {time.perf_counter() - started:.1f}s : {MODEL.name}, {HOTE}:{PORT}", flush=True)
     server.serve_forever()

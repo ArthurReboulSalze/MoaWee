@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Service de voix (Piper ou Kokoro), modèle gardé en mémoire, ouvert au LAN (Handy consommera le flux).
+"""Service de voix (Piper ou Kokoro), modèle gardé en mémoire. N'écoute que la machine : tout client passe par la passerelle
+(VOIX_HOST=0.0.0.0 pour l'ouvrir au réseau, à éviter).
 
 Voix choisie par la variable VOIX (jessica, pierre, siwis, tom) ou par langue via le
 champ `lang`/`voice` (VOIX_LANG : en, es, de, it, nl, pl, vi, zh, ja, ko, ar), ou kokoro.
@@ -43,6 +44,7 @@ PIPER = {"jessica": ("fr_FR-upmc-medium", 0), "pierre": ("fr_FR-upmc-medium", 1)
 VOIX_LANG = {"fr": "jessica", "en": "en-us", "es": "es-es", "de": "de-de", "it": "it-it",
              "nl": "nl-be", "pl": "pl-pl", "vi": "vi-vn", "zh": "zh-cn",
              "ja": "ja-jp", "ko": "ko-kr", "ar": "ar-jo"}
+HOTE = os.environ.get("VOIX_HOST", "127.0.0.1")
 PORT = int(os.environ.get("VOIX_PORT", "8880"))
 MAX_BODY = 100_000
 FORMATS = {"wav": ("WAV", "PCM_16", "audio/wav"),
@@ -241,6 +243,6 @@ if __name__ == "__main__":
     started = time.perf_counter()
     KOKORO = load_kokoro() if VOIX == "kokoro" else None
     synthesize("Prêt.", 1.0, "wav")  # échauffement : la première vraie demande sera aussi rapide
-    server = ThreadingHTTPServer(("0.0.0.0", PORT), Handler)  # ouvert au LAN pour Handy (flux /v1/speak/stream)
-    print(f"pret en {time.perf_counter() - started:.1f}s : voix {VOIX}, 0.0.0.0:{PORT}", flush=True)
+    server = ThreadingHTTPServer((HOTE, PORT), Handler)
+    print(f"pret en {time.perf_counter() - started:.1f}s : voix {VOIX}, {HOTE}:{PORT}", flush=True)
     server.serve_forever()

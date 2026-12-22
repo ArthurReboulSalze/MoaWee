@@ -210,8 +210,6 @@ The tests use fake services: no model or machine needed.
 
 - The panel has no password: any device on the network can start or stop the
   services.
-- `systemd/transcription.service` says `127.0.0.1` in its description, while
-  the service listens on the whole local network.
 - `systemd/panneau.service` has the `/home/orangepi` path hard-coded.
 
 ## Logo
