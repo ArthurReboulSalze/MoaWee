@@ -1189,8 +1189,8 @@ def modele_a_relier(canal, nom):
     if not trouve:
         if isinstance(nom, str) and "/" in nom:
             raise Erreur(404, "model_not_found", f"no connection of this machine gives « {nom} »")
-        raise Erreur(400, "invalid_body", "« model » takes a connected model, such as lmstudio/gemma-4-e4b, or null "
-                     "for the machine's own, which are chosen from its administration page")
+        raise Erreur(400, "invalid_body", "« model » takes one of this machine's models, such as lfm3-1.7b, a connected "
+                     "one, such as lmstudio/gemma-4-e4b, or null to leave a connected one")
     if not relies.lists(*trouve):
         raise Erreur(404, "model_not_found", f"{trouve[0]['name']} has no model « {trouve[1]} »")
     if canal not in relies.channels_of(*trouve):
