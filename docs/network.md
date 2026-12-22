@@ -375,7 +375,8 @@ a host, each of these is relayed like any other request. The host adds two
 things:
 
 - **One session, one node.** The host remembers which node a session was
-  opened on and sends every piece there. The node cuts at pauses, as on one
+  opened on and sends every piece there, until the session closes (by
+  itself after 60 seconds without audio, in spec v2). The node cuts at pauses, as on one
   machine; the host cuts nothing.
 - Each piece is delayed by the relay's 1 to 10 ms, nothing more.
 
@@ -464,7 +465,7 @@ MoaWee's own is how keys are made, scoped, stored and revoked.
 | Administration page | Always HTTPS, local network only. |
 
 It holds by construction, not by configuration: the plain port refuses any
-caller whose address is not a private one; a paired node listens on the
+caller that is not local, as spec v2 defines local; a paired node listens on the
 network for nobody; the router only ever forwards the TLS port.
 
 ### Opening MoaWee to the Internet
@@ -527,9 +528,10 @@ production. Two layers answer that.
 
 **A VPN** between your devices (WireGuard, Tailscale) remains the safer
 option: nothing is opened and a phone on mobile data behaves as at home. It
-is an option the user sets up. MoaWee needs one thing for it: the plain
-port must accept the VPN's addresses, and some (Tailscale's) are outside the
-usual private ranges, so the accepted ranges are a setting.
+is an option the user sets up. MoaWee needs one thing for it: a VPN's
+addresses are not always in the usual private ranges (Tailscale's are not),
+so they are added to what counts as local (`MOAWEE_LOCAL_NETWORKS`, spec
+v2), or the plain port refuses them.
 
 **Never reachable from the Internet:** the plain port, the panel, an engine
 port, a node, a connection's program. A node sees the audio and the text it
@@ -580,16 +582,6 @@ For the owner:
 4. **Generated files**: they stay on the node that made them, 24 hours by
    default, so that node must stay on until they are fetched. Should the
    host keep a copy when it has the disk for it?
-
-With the spec, agreed in principle, to be written on both sides:
-
-- A job whose node is out of reach is `stale`, not `failed`: it fails with
-  `node_lost` only when the node comes back without it, or when its keeping
-  time runs out.
-- Job and session ids are random, so that they stay unique across nodes: the
-  host passes them on unchanged.
-- An audio session closes by itself after a silence, so the host's table of
-  sessions empties.
 
 For the implementation:
 
