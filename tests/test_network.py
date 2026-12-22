@@ -104,6 +104,8 @@ class Machine:
         asked = (data or {}).get("model")
         if asked == "refused":
             raise connections.Error(503, "insufficient_memory", "refused needs 900 MB: 100 MB are free")
+        if asked == "slow":
+            self.gate.wait(5)
         if asked not in ("stream", "cut", "long"):
             return handler.envoyer(200, {"echo": data})
         handler.send_response(200)
@@ -536,14 +538,15 @@ class Lines(Encrypted):
         super().setUp()
         self.host = self.machine("host")
         self.node = self.machine("node", model("piper", "tts"), model("stream", "llm"), model("refused", "llm"),
-                                 model("cut", "llm"), model("long", "llm"), model("lmstudio/gemma", "llm", connection="lmstudio"),
+                                 model("cut", "llm"), model("long", "llm"), model("slow", "llm"),
+                                 model("lmstudio/gemma", "llm", connection="lmstudio"),
                                  {"id": "transcription", "object": "model"}, model("missing", "tts", installed=False))
         self.pair(self.host, self.node)
         self.elsewhere = self.host.network.elsewhere(Nothing())
 
     def test_the_models_of_a_node_are_served_under_their_own_names(self):
         listed = {entry["id"]: (channels, node["name"]) for node, entry, channels in self.elsewhere.listed()}
-        self.assertEqual(set(listed), {"piper", "stream", "refused", "cut", "long", "lmstudio/gemma"})
+        self.assertEqual(set(listed), {"piper", "stream", "refused", "cut", "long", "slow", "lmstudio/gemma"})
         self.assertEqual(listed["piper"], (["tts"], "pc"))
         self.assertEqual([entry["id"] for _, entry, _ in self.elsewhere.listed("tts")], ["piper"])
         node, name = self.elsewhere.find("LMStudio/Gemma")
@@ -701,6 +704,42 @@ class Lines(Encrypted):
         self.refused("node_offline", self.open, self.host, "piper")
         self.node.gate.set()
 
+    @unittest.mock.patch.object(network, "WORKING", 0.1)
+    @unittest.mock.patch.object(network, "SILENT", 1.2)
+    def test_a_request_is_taken_back_from_a_silent_node_only_if_another_can_do_it(self):
+        host, answers = self.host.network.host, []
+
+        def slow(again):
+            entry = dict(host.nodes["pc"].entry, again=again)
+            try:
+                with host.open(entry, "/chat/completions", b'{"model": "slow"}', timeout=20) as answer:
+                    answers.append(json.loads(answer.read())["echo"]["model"])
+            except connections.Error as error:
+                answers.append(error.code)
+
+        def start(again):
+            self.node.gate.clear()
+            thread = threading.Thread(target=slow, args=(again,), daemon=True)
+            thread.start()
+            self.addCleanup(thread.join, 10)
+            return thread
+
+        busy = start(True)
+        time.sleep(3)  # far longer than a silence: the node says that it works
+        self.assertEqual(answers, [])
+        self.node.gate.set()
+        busy.join(10)
+        self.assertEqual(answers, ["slow"])
+
+        waited, taken = start(False), start(True)
+        until(lambda: len(host.nodes["pc"].busy) == 2)
+        self.node.network.link.stopped.set()  # it vanishes, and its lines stay open
+        taken.join(5)
+        self.assertEqual(answers, ["slow", "node_lost"])
+        self.node.gate.set()
+        waited.join(10)
+        self.assertEqual(answers, ["slow", "node_lost", "slow"])
+
     def test_the_host_hears_what_changes_on_a_node(self):
         self.node.models[0]["loaded"] = True
         self.node.models.append(model("kokoro", "tts"))
@@ -784,7 +823,7 @@ class Lines(Encrypted):
         both = self.host.network.elsewhere(One())
         self.assertNotIn("node", both.find("lmstudio/gemma")[0])
         self.assertEqual([entry["id"] for _, entry, _ in both.listed("llm")],
-                         ["gemma", "stream", "refused", "cut", "long"])
+                         ["gemma", "stream", "refused", "cut", "long", "slow"])
 
 
 class Discovery(Encrypted):

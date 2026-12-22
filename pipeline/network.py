@@ -48,6 +48,8 @@ from connections import Error
 PORT = int(os.environ.get("MOAWEE_TLS_PORT", "8885"))  # TCP, encrypted; UDP, to be found at home
 BEAT = 10          # seconds between two signs of life of a node
 AWAY = 30          # seconds without one before it is offline
+WORKING = 2        # seconds between two of them while a node works on a request
+SILENT = 8         # seconds without one before a request that another machine can do is taken back
 LINES = 2          # idle lines a node keeps open to its host
 MOST_LINES = 16    # lines of a node, busy ones included
 IDLE = 300         # seconds an idle line is kept before it is renewed
@@ -147,6 +149,17 @@ def holds(line):
         return False
 
 
+def await_answer(line, timeout):
+    """Waits for the first bytes of an answer. Windows does not wake a read whose line is cut by another
+    thread: this looks every second whether it was."""
+    end = time.monotonic() + timeout
+    while not select.select([line], [], [], min(1, max(0, end - time.monotonic())))[0]:
+        if time.monotonic() >= end:
+            raise socket.timeout("no answer in time")
+    if line.fileno() < 0:
+        raise ConnectionError("its line was cut")
+
+
 class Node:
     """A paired node: what is kept of it, and its state now."""
 
@@ -159,7 +172,8 @@ class Node:
         self.unsaved = False         # its models changed and the file does not say so yet
         self.out = False             # it failed a request: replaced where it can be, until its next sign of life
         self.idle = collections.deque()
-        self.busy = set()
+        self.busy = {}               # line -> (since when, may the request be taken back)
+        self.quick = False           # it gives signs of life every WORKING seconds while it works
 
     @property
     def online(self):
@@ -342,7 +356,7 @@ class Host:
         with self.changed:
             if self.nodes.get(node.id) is not node:  # revoked meanwhile
                 raise Error(401, "invalid_api_key", "missing or wrong key")
-            node.out = False
+            node.out, node.quick = False, data.get("quick") is True
             node.seen, node.rtt_ms = time.monotonic(), rtt if isinstance(rtt, (int, float)) else None
             if isinstance(data.get("capabilities"), dict):
                 node.capabilities = data["capabilities"]
@@ -369,7 +383,7 @@ class Host:
                 return self.changed.notify_all()
         tls.cut(line)
 
-    def take(self, node):
+    def take(self, node, again=False):
         """An idle line that still holds, waiting a little for one when all are busy."""
         end = time.monotonic() + WAIT_LINE
         with self.changed:
@@ -377,7 +391,7 @@ class Host:
                 while node.idle:
                     line = node.idle.popleft()
                     if holds(line):
-                        node.busy.add(line)
+                        node.busy[line] = (time.monotonic(), again)
                         return line
                     tls.cut(line)
                 left = end - time.monotonic()
@@ -406,7 +420,7 @@ class Host:
     def release(self, node, line, whole):
         with self.changed:
             held = line in node.busy
-            node.busy.discard(line)
+            node.busy.pop(line, None)
             if whole and held:
                 node.idle.append(line)
                 return self.changed.notify_all()
@@ -426,22 +440,29 @@ class Host:
 
     def watch(self):
         """A machine that falls asleep or loses its network says nothing: its silence is what tells."""
-        while not self.stopped.wait(2):
+        while not self.stopped.wait(min(1, SILENT / 4)):
+            now = time.monotonic()
             with self.changed:
                 for node in self.nodes.values():
                     if not node.online and (node.idle or node.busy):
                         self.cut(node)
+                    for line, (since, again) in list(node.busy.items()) if node.quick else ():
+                        if again and now - max(since, node.seen) > SILENT:  # someone waits, and another can do it
+                            tls.cut(line)
 
-    def ask(self, node, method, path, body=None, mime="application/json", timeout=connections.SHORT):
-        """Sends a node a request on one of its lines, and returns its open answer."""
+    def ask(self, node, method, path, body=None, mime="application/json", timeout=connections.SHORT,
+            again=False):
+        """Sends a node a request on one of its lines, and returns its open answer. `again`: the request can
+        be done elsewhere, so a node that falls silent before it answers is not waited for."""
         started = time.monotonic()
         while True:
-            line = self.take(node)
+            line = self.take(node, again)
             try:
                 client = http.client.HTTPConnection("node")
                 client.auto_open, client.sock = 0, line  # this line or nothing
                 line.settimeout(timeout)
                 client.request(method, path, body, {"Content-Type": mime} if body is not None else {})
+                await_answer(line, timeout)
                 response = client.getresponse()
                 break
             except (OSError, ValueError, http.client.HTTPException) as error:
@@ -449,6 +470,9 @@ class Host:
                 # A line that closed as it was taken: nothing was done with the request, another serves it.
                 if isinstance(error, socket.timeout) or time.monotonic() - started > 1:
                     raise (lost(node, error) if node.online else self.away(node)) from None
+        with self.changed:
+            if line in node.busy:  # it answers: from now on the client has a part of it
+                node.busy[line] = (started, False)
         answer = Answer(self, node, line, response)
         if response.status < 400:
             return answer
@@ -482,7 +506,7 @@ class Host:
             node = self.nodes.get(one["node"])
             if node and model.lower() == str(name).strip().lower():
                 there = not one["fallback"] or model in node.models and self.there(node)
-                return (node.entry, model) if there else None
+                return (dict(node.entry, again=one["fallback"]), model) if there else None
         return None
 
     def listed(self, channel=None):
@@ -512,7 +536,8 @@ class Host:
         return model in node.models
 
     def open(self, entry, path, body=None, mime="application/json", timeout=connections.SHORT, root=None):
-        return self.ask(self.get(entry["id"]), "GET" if body is None else "POST", "/v1" + path, body, mime, timeout)
+        return self.ask(self.get(entry["id"]), "GET" if body is None else "POST", "/v1" + path, body, mime, timeout,
+                        again=entry.get("again", False))
 
     # --- administration
 
@@ -811,6 +836,7 @@ class Link:
         self.wake = threading.Event()    # something happened to a line: give a sign of life now
         self.lock = threading.Lock()
         self.open, self.free = set(), 0  # every line, and how many wait for a request or are being opened
+        self.work = 0                    # requests this machine is working on
         self.said = None                 # what the machine says of itself, read apart: an engine may be slow
         self.handler = self.answering(network.handler)
         for work in (self.describe, self.live):
@@ -841,7 +867,9 @@ class Link:
     def count(self, change):
         with self.lock:
             self.free += change
+            self.work -= change
         if change < 0:
+            self.wake.set()  # from now on, signs of life come more often: a client waits
             self.supply()
 
     def supply(self):
@@ -926,7 +954,8 @@ class Link:
                 started = time.monotonic()
                 capabilities, models = self.said
                 status, answer = post(sock, "/moawee/v1/link/heartbeat",
-                                      {"capabilities": capabilities, "models": models, "rtt_ms": rtt}, self.host["key"])
+                                      {"capabilities": capabilities, "models": models, "rtt_ms": rtt, "quick": True},
+                                      self.host["key"])
                 if status == 401:  # nothing opens by itself: the machine stays closed until it leaves
                     self.status, self.why = "revoked", "the host no longer accepts this machine"
                     print("network: the host revoked this machine", flush=True)
@@ -939,7 +968,7 @@ class Link:
                     print(f"network: connected to {self.host['name']}", flush=True)
                 self.status, self.why, failed = "online", None, 0
                 self.supply()
-                self.wake.wait(BEAT)
+                self.wake.wait(min(BEAT, WORKING) if self.work else BEAT)
                 self.wake.clear()
             except (OSError, ValueError, http.client.HTTPException) as error:
                 if sock:

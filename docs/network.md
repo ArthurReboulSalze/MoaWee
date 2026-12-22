@@ -304,7 +304,9 @@ away. Without an assignment, a host serves by itself every model it has.
 Built so far: `assigned` and that `fallback`. A node that closes its lines is
 replaced at once; one that vanishes without a word (Wi-Fi lost) is replaced
 after 30 s. A request it had is done again without it, unless its answer had
-begun to reach the client. `suggested`, and choosing between
+begun to reach the client. While it works on a request, a node gives a sign
+of life every 2 s instead of 10: after 8 s without one, a request that
+another machine can do is taken back. `suggested`, and choosing between
 several nodes, come with stage 3.
 
 **MoaWee only proposes**, for whatever the user has not assigned, and always
