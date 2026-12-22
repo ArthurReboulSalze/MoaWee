@@ -156,7 +156,11 @@ stay accepted.
      the final text must not be worse than sending the whole recording.
 5. **Linux x86-64, Windows and accelerators**
    - One launcher in Python that starts and stops the engines itself; systemd
-     becomes optional. Services and commands named by channel.
+     becomes optional. Written on 22/12/2026, ahead of its step: a phone
+     (Galaxy A70, Termux) needs it, and so does the benchmark, which has to
+     start the engines with other settings. Tried with the real engines on
+     the Orange Pi; the phone and Windows are next.
+   - Services and commands named by channel.
    - Each engine checked on both platforms, an install guide, the app built
      for Linux.
    - Accelerators per engine, as planned in [acceleration.md](acceleration.md):

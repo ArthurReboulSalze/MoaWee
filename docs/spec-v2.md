@@ -33,7 +33,7 @@ refers to the other instead of saying it again.
 | `GET /v1/models` | – | OpenAI list, with MoaWee fields |
 | `POST /moawee/v1/pipeline` | all | several channels in one call, unchanged from v1 |
 | `GET /moawee/v1/capabilities` | – | what this machine serves |
-| `PUT /moawee/v1/channels/<channel>` | – | lock a channel or keep it warm; from the machine itself only |
+| `PUT /moawee/v1/channels/<channel>` | – | lock a channel, keep it warm, load or stop it, change its model; from the machine itself only |
 | `GET /health` | – | `{"status": "ok", "version"}` |
 
 `/v1/` holds only the routes OpenAI defines, in OpenAI's shape: extra
@@ -164,6 +164,38 @@ locked ones are loaded on demand and unloaded for each other, which adds a
 loading time to each switch (little with small models and a fast disk). A
 model that no longer fits at all cannot be served while the lock holds, and
 the warning says so.
+
+## Driving an engine
+
+Where the gateway starts and stops the engines, a channel also says
+`"managed": true`, `running` (its engine is up, even while a connection serves
+the channel), `memory_used_mb` where the system gives it, and `voice` for `tts`.
+The same `PUT /moawee/v1/channels/<channel>` then takes:
+
+| Body | Does |
+|---|---|
+| `{"loaded": true}` | loads the channel's model, as a request would: another model may leave to make room, a locked one never |
+| `{"loaded": false}` | stops it, once its requests are over. A warm channel stopped by hand stays stopped until something loads it |
+| `{"restart": true}` | stops it, then loads it again |
+| `{"model": "qwen3.5-2b"}` | makes another of the machine's models the channel's, at once if its engine is running; with `"voice"` for `tts` |
+
+Refusals: `channel_locked` (409) to stop or change a locked channel,
+`not_managed` (409) where the gateway does not start the engines, and those of
+a request about memory.
+
+The engines are systemd's services where there is a `systemctl`. Elsewhere (a
+phone, Windows) they are the gateway's own processes, started from the
+catalogue and an optional `~/.config/moawee/machine.json`:
+
+```json
+{"llama_server": "/path/llama-server",
+ "python": {"stt": "/path/python", "tts": "/path/python"},
+ "threads": {"lfm3-1.7b": {"write": 2, "read": 8}},
+ "cores": {"lfm3-1.7b": [6, 7]}}
+```
+
+Without figures, the fast cores write and all of them read. Figures measured
+on known boards are in `catalogue/machines/`.
 
 ## Connections
 
@@ -300,10 +332,13 @@ Read from the environment when the gateway starts.
 | `MOAWEE_CATALOGUE` | the catalogue file |
 | `MOAWEE_STATE`, `MOAWEE_CONNECTIONS` | the files holding the channel states and the connections (`~/.config/moawee/`) |
 | `MOAWEE_LOCAL_NETWORKS` | networks that count as local, beyond the private ones |
-| `MOAWEE_PILOTE` | `1`: the gateway starts and stops the engines itself (systemd). `0`: engines are assumed to answer at their addresses. Unset: only what is installed or connected is served |
+| `MOAWEE_HOME` | the folder that holds `chat/`, `plamo/`, `transcription/`, `piper/`… with their models (the home folder) |
+| `MOAWEE_LAUNCHER` | `systemd` or `own`: who holds the engines, when the presence of `systemctl` is not the answer |
+| `MOAWEE_MACHINE` | the machine file (`~/.config/moawee/machine.json`) |
+| `MOAWEE_PILOTE` | `1`: the gateway loads and unloads the engines. `0`: engines are assumed to answer at their addresses. Unset: only what is installed or connected is served |
 
-On Windows there is no engine of MoaWee's own yet: the gateway serves what
-its connections offer.
+On Windows no engine has been tried yet: without `MOAWEE_PILOTE=1`, the
+gateway serves what its connections offer.
 
 ## Unchanged from version 1
 

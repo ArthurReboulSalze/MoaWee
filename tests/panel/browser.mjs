@@ -1,8 +1,8 @@
-// Shared by the drivers: one tab of the headless Edge on port 9334, real clicks and keys, console
+// Shared by the drivers: one tab of the headless Edge on port BENCH_BROWSER, real clicks and keys, console
 // errors collected, screenshots.
 import { writeFileSync } from "node:fs";
 export async function ouvrirOnglet() {
-  const cible = await (await fetch("http://127.0.0.1:9334/json/new?about:blank", { method: "PUT" })).json();
+  const cible = await (await fetch(`http://127.0.0.1:${process.env.BENCH_BROWSER}/json/new?about:blank`, { method: "PUT" })).json();
   const ws = new WebSocket(cible.webSocketDebuggerUrl);
   await new Promise((ok, ko) => { ws.onopen = ok; ws.onerror = ko; });
   let n = 0;

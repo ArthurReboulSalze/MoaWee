@@ -1,10 +1,10 @@
-// Drives the panel page in headless Edge through its debugging port (9334): real clicks, console
+// Drives the panel page in headless Edge through its debugging port: real clicks, console
 // errors collected, screenshots at 1280 px and at 390 px. Started by run.py, with machine.py.
 import { writeFileSync } from "node:fs";
-const BASE = "http://127.0.0.1:8899";
+const BASE = `http://127.0.0.1:${process.env.BENCH_PANEL}`;
 const ICI = process.env.MOAWEE_BENCH;
 // Its own tab, so that nothing else in the browser is touched or listened to.
-const cible = await (await fetch("http://127.0.0.1:9334/json/new?about:blank", { method: "PUT" })).json();
+const cible = await (await fetch(`http://127.0.0.1:${process.env.BENCH_BROWSER}/json/new?about:blank`, { method: "PUT" })).json();
 const ws = new WebSocket(cible.webSocketDebuggerUrl);
 await new Promise((ok, ko) => { ws.onopen = ok; ws.onerror = ko; });
 let n = 0;

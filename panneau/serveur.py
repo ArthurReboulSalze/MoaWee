@@ -45,9 +45,12 @@ from pathlib import Path
 import access
 
 HOME = Path.home()
+MAISON = Path(os.environ.get("MOAWEE_HOME") or HOME)  # where the models and the two choices are, as for the gateway
 ICI = Path(__file__).resolve().parent
 WINDOWS = os.name == "nt"
-SANS_SYSTEMD = shutil.which("systemctl") is None  # Windows, Android: no service to drive from here
+# Windows, Android: no services and no commands. The gateway starts the engines itself, and is asked
+# for what the commands do elsewhere.
+SANS_SYSTEMD = (os.environ.get("MOAWEE_LAUNCHER") or ("systemd" if shutil.which("systemctl") else "own")) != "systemd"
 BIN = HOME / ".local/bin"
 # The four services the machine has always had, and the command that drives each.
 SERVICES = {"voix": "voixctl", "plamo": "plamoctl", "chat": "chatctl", "transcription": "transcriptionctl"}
@@ -178,8 +181,16 @@ def ctl_du(service):
 
 
 def en_place(service):
-    """Does this machine have the command that drives this service?"""
-    return not SANS_SYSTEMD and bool(service) and (BIN / ctl_du(service)).is_file()
+    """Can this service be driven from here: by its command, or by the gateway where it starts the engines?"""
+    if SANS_SYSTEMD:
+        return moteur_tenu(service) is not None
+    return bool(service) and (BIN / ctl_du(service)).is_file()
+
+
+def moteur_tenu(service):
+    """(channel, what the gateway says of it) for a service whose engine it starts itself, else None."""
+    return next(((canal, etat) for canal, etat in etats_passerelle()[1].items()
+                 if service and service_du(canal) == service and etat.get("managed")), None)
 
 
 def services_connus(cat):
@@ -199,8 +210,11 @@ def titre_du_service(service, cat):
 
 def unite(nom):
     """What systemd says of a service, and the memory it holds."""
-    if SANS_SYSTEMD:  # nothing runs as a service of this machine
-        return dict(SANS_SERVICE)
+    if SANS_SYSTEMD:
+        tenu = moteur_tenu(nom)
+        if not tenu:
+            return dict(SANS_SERVICE)
+        return {"actif": tenu[1]["running"], "auto": tenu[1]["warm"], "demande": not tenu[1]["warm"], "rss": tenu[1]["memory"]}
     actif = subprocess.run(["systemctl", "--user", "-q", "is-active", f"{nom}.service"]).returncode == 0
     r = subprocess.run(["systemctl", "--user", "is-enabled", f"{nom}.service"], capture_output=True, text=True)
     # "static": a unit with no [Install] section. systemd counts it as enabled (code 0), yet nothing
@@ -261,7 +275,9 @@ def etats_lus(code, reponse):
     return {canal: {"locked": bool(c.get("locked")), "warm": bool(c.get("warm")),
                     "model": c["model"] if isinstance(c.get("model"), str) else None,
                     "models": [m for m in c["models"] if isinstance(m, str)] if isinstance(c.get("models"), list) else [],
-                    "name": c["name"] if isinstance(c.get("name"), str) and c["name"] else None}
+                    "name": c["name"] if isinstance(c.get("name"), str) and c["name"] else None,
+                    "managed": c.get("managed") is True, "running": c.get("running") is True,
+                    "memory": c["memory_used_mb"] if isinstance(c.get("memory_used_mb"), int) else None}
             for canal, c in fiches.items()}
 
 
@@ -701,9 +717,9 @@ def modeles_du_canal(cat, canal):
 def dossier(canal, fiche):
     """Where a model's files live on the machine (see the start scripts and systemd/)."""
     if canal == "tts":
-        return HOME / "piper" / "voix" if fiche.get("engine") == "piper" else HOME / "kokoro" / "models"
+        return MAISON / "piper" / "voix" if fiche.get("engine") == "piper" else MAISON / "kokoro" / "models"
     service = service_du(canal)  # ~/transcription/models, ~/plamo/models, ~/chat/models
-    return HOME / service / "models" if service else None
+    return MAISON / service / "models" if service else None
 
 
 def installe(canal, fiche):
@@ -757,7 +773,7 @@ def canaux(services, voix, fichier_chat, cat, etats):
             c["voix"] = voix
             c["modele"] = next((i for i, f in fiches.items() if voix in f.get("voices", {})), None)
             continue
-        fichier = {"llm": fichier_chat, "stt": lire_env(HOME / "transcription" / "modele.env")}.get(canal)
+        fichier = {"llm": fichier_chat, "stt": lire_env(MAISON / "transcription" / "modele.env")}.get(canal)
         if fichier:
             c["modele"] = next((i for i, f in fiches.items() if fichier in f.get("files", ())), None)
         else:  # nothing chosen on the machine: the service runs the channel's default model
@@ -799,11 +815,11 @@ def commande_du_choix(donnees):
 def modele_propre(canal, cat):
     """(model, voice) the machine's own service of this channel is set to, as canaux() says."""
     if canal == "tts":
-        voix = lire_env(HOME / "voix" / "voix.env") or "jessica"
+        voix = lire_env(MAISON / "voix" / "voix.env") or "jessica"
         return next((i for i, f in modeles_du_canal(cat, canal).items() if voix in f.get("voices", {})), None), voix
     fiches = modeles_du_canal(cat, canal)
-    fichier = {"llm": lire_env(HOME / "chat" / "chat.env"),
-               "stt": lire_env(HOME / "transcription" / "modele.env")}.get(canal)
+    fichier = {"llm": lire_env(MAISON / "chat" / "chat.env"),
+               "stt": lire_env(MAISON / "transcription" / "modele.env")}.get(canal)
     if fichier:
         return next((i for i, f in fiches.items() if fichier in f.get("files", ())), None), None
     defaut = cat.get("channels", {}).get(canal, {}).get("default")
@@ -882,7 +898,7 @@ def victime(service, cat):
     Title of a locked channel that would be stopped this way, None when there is none."""
     autres = {service_du(canal): titre for canal, titre in verrouilles(cat).items()}
     autres.pop(service, None)
-    if not autres:
+    if not autres or SANS_SYSTEMD:  # the gateway refuses by itself, in its own words
         return None
     r = subprocess.run(["systemctl", "--user", "show", "-p", "Conflicts", "-p", "ConflictedBy", "--value",
                         f"{service}.service"], capture_output=True, text=True)
@@ -913,8 +929,40 @@ def refus(service, action, cat):
 
 
 def lancer(ctl, *arguments):
+    """Runs a service's command, or asks the gateway for the same. Returns (ok, what it says)."""
+    if SANS_SYSTEMD:
+        return demander_moteur(next(s for s in {*SERVICES, Path(ctl).name[:-3]} if ctl_du(s) == Path(ctl).name), *arguments)
     r = subprocess.run([str(BIN / ctl), *arguments], capture_output=True, text=True)
     return r.returncode == 0, (r.stdout + r.stderr).strip()
+
+
+def demander_moteur(service, action, choix=None):
+    """What a command does, asked of the gateway that starts the engines itself."""
+    tenu, cat = moteur_tenu(service), catalogue()
+    if not tenu:
+        return False, "this machine has no service to drive"
+    canal = tenu[0]
+    titre = titre_du(canal, canaux_declares(cat))
+    corps, dit = {"on": ({"loaded": True}, "is ready"), "off": ({"loaded": False}, "is stopped"),
+                  "redemarrer": ({"restart": True}, "is ready"), "choisir": ({}, "is set to")}.get(action, (None, ""))
+    if corps is None:
+        raise ValueError(f"unknown action here: {action}")
+    if action == "choisir":
+        fiches = modeles_du_canal(cat, canal) if cat else {}
+        ident = choix if choix in fiches else next((i for i, f in fiches.items() if choix in f.get("voices", {})), None)
+        if not ident:
+            raise ValueError(f"unknown model for {canal}: {choix}")
+        corps = {"model": ident, **({"voice": choix} if choix != ident and choix in fiches[ident].get("voices", {}) else {})}
+        dit += " " + (majuscule(choix) if "voice" in corps else fiches[ident].get("name", ident))
+    reponse, non = relayer("PUT", "/channels/" + urllib.parse.quote(canal, safe=""), corps, DELAI_RELAIS)
+    if non:
+        return False, non["sortie"]
+    oublier()
+    return True, f"{titre} {dit}."
+
+
+def majuscule(mot):
+    return mot[:1].upper() + mot[1:]
 
 
 def regler(canal, donnees, cat):
@@ -934,7 +982,7 @@ def regler(canal, donnees, cat):
         return False, SANS_ETATS[statut]
     titre, service = titre_du(canal, canaux_declares(cat)), service_du(canal)
     demarrage = None  # the service's start at boot follows "warm"
-    if "warm" in corps and en_place(service):
+    if "warm" in corps and not SANS_SYSTEMD and en_place(service):
         u = unite(service)
         if not u["demande"] and u["auto"] != corps["warm"]:
             demarrage = "oui" if corps["warm"] else "non"
@@ -970,7 +1018,7 @@ def tout(action, cat):
     loaded on demand in place of the translation. A locked channel is left as it is."""
     sorties, laisses = [], []
     for service, ctl in services_connus(cat).items():
-        if (service == "chat" and action == "on") or not (BIN / ctl).is_file():
+        if (service == "chat" and action == "on") or not en_place(service):
             continue
         non = refus(service, action, cat)
         if non and action in ("off", "desactiver"):
@@ -1013,7 +1061,7 @@ def agir(donnees):
                 raise ValueError(f"{canal} is not set up on this machine")
         else:
             service = donnees["service"]
-        if SANS_SYSTEMD:
+        if not en_place(service):
             raise ValueError("this machine has no service to drive")
         ctl = services_connus(cat)[service]
         action = "choisir" if "choisir" in donnees else str(donnees["action"])
@@ -1021,8 +1069,8 @@ def agir(donnees):
     non = refus(service, action, cat)
     if non:
         return {"ok": False, "sortie": "\n".join(s for s in (avant, non) if s)}
-    r = subprocess.run(cmd, capture_output=True, text=True)
-    return {"ok": r.returncode == 0, "sortie": "\n".join(s for s in (avant, (r.stdout + r.stderr).strip()) if s)}
+    ok, sortie = lancer(*cmd)
+    return {"ok": ok, "sortie": "\n".join(s for s in (avant, sortie) if s)}
 
 
 def etat():
@@ -1030,8 +1078,8 @@ def etat():
     cat = catalogue()
     statut, etats = etats_passerelle()
     services = {nom: unite(nom) for nom in services_connus(cat)}
-    voix = lire_env(HOME / "voix" / "voix.env") or "jessica"
-    modele = lire_env(HOME / "chat" / "chat.env")
+    voix = lire_env(MAISON / "voix" / "voix.env") or "jessica"
+    modele = lire_env(MAISON / "chat" / "chat.env")
     try:
         par_canal = canaux(services, voix, modele, cat, etats)
     except (AttributeError, KeyError, TypeError):  # a catalogue that does not have the expected shape

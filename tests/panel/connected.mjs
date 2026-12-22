@@ -2,7 +2,7 @@
 // a connected model is the active one, and the way back to the machine's own model.
 import { writeFileSync } from "node:fs";
 import { ouvrirOnglet } from "./browser.mjs";
-const BASE = "http://127.0.0.1:8899", FAUSSE = "http://127.0.0.1:8898";
+const BASE = `http://127.0.0.1:${process.env.BENCH_PANEL}`, FAUSSE = `http://127.0.0.1:${process.env.BENCH_GATEWAY}`;
 const ICI = process.env.MOAWEE_BENCH, IMAGES = ICI;
 const o = await ouvrirOnglet();
 const { js, clic, pause, jusqua, capture, ecran, cdp } = o;

@@ -2,7 +2,7 @@
 // set, asked for by another browser, wrong, changed, signed out; at 1280 px, then at 390 px.
 import { writeFileSync } from "node:fs";
 import { ouvrirOnglet } from "./browser.mjs";
-const BASE = "http://127.0.0.1:8899", BENCH = process.env.MOAWEE_BENCH;
+const BASE = `http://127.0.0.1:${process.env.BENCH_PANEL}`, BENCH = process.env.MOAWEE_BENCH;
 const o = await ouvrirOnglet();
 const { js, clic, pause, jusqua, taper, touche, capture, ecran, cdp } = o;
 const report = {};
