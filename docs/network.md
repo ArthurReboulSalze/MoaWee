@@ -382,11 +382,17 @@ about 1 ms more per request, encryption included, and 4 to 6 ms with 600 kB
 of audio.
 
 Measured at home on 22 December 2026, a PC asking an Orange Pi whose node is
-a Galaxy A70, both on Wi-Fi: 1.97 s to transcribe a 5 s sentence instead of
-1.79 s from the phone directly, so about 0.2 s for the relay. A few requests
-took up to 3.8 s without a known cause; the phone's signal is weak (-75 dBm
-at 2.4 GHz). Those of about 8 s waited for the phone to finish another
-transcription, or to load its model again after a restart.
+a Galaxy A70, both on 2.4 GHz Wi-Fi (the phone at -55 dBm), medians:
+
+| Request | The Pi alone | The phone, by the Pi |
+|---|---|---|
+| Transcribe a 5 s sentence | 1.57 s | 1.83 s |
+| Say it | 1.56 s | 1.48 s |
+| Chat, LFM3 1.7B | 8.4 tokens/s (its own benchmark) | 9.0 to 10.3 pieces/s, the first after 0.7 to 1.0 s |
+
+None of the 50 short requests of that series took more than 2.03 s. The phone
+frozen in the middle of a transcription, the Pi took it back and answered
+after 9.8 s in all, and no request failed.
 
 In short: well under 1 % on a text answer, a few percent on a short
 dictation, and a real wait only for big files over Wi-Fi.
@@ -632,7 +638,7 @@ other way round, the PC's MoaWee can borrow every model of the board.
 | c. **Pairing** | A code made on the host by a command, `network.py join` on the node, a node listed and revoked. | done |
 | d. **Lines and heartbeat** | The node's models are in the host's list and serve its channels, streaming included; a node that sleeps is seen. | done |
 | e. **Panel** | Add, list, revoke a node. The panel's password came first: without it, whoever is on the Wi-Fi could add a node that hears the voice. | to do |
-| f. **Discovery** | No address to type. | done, not tried between two devices |
+| f. **Discovery** | No address to type. | done |
 
 **The smallest useful network is a to d**: the board as host, the PC as
 node, its models usable by every client of the board, LM Studio answering
