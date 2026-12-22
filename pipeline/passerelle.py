@@ -358,6 +358,9 @@ def connecte(canal, nom=None):
     choisi = relies.find(etats()[canal].get("model", "") if nom is None else nom)
     if choisi and canal in relies.channels_of(*choisi):
         return choisi
+    ici = modele_actif(canal)
+    if ici in MODELES and installe(ici) and reseau().placed(ici):
+        return reseau().placed(ici)  # this machine has it too: the user put it on a node
     if any(canal in m["channels"] and installe(modele) for modele, m in MODELES.items()):
         return None
     offerts = sorted(relies.listed(canal), key=lambda offert: not offert[1]["loaded"])  # in memory first
@@ -1340,8 +1343,9 @@ def relie(modele, attendu):
             raise Erreur(404, "model_not_found", f"{trouve[0]['name']} has no model « {trouve[1]} »")
         return (*trouve, attendu, "")
     role, langue, _ = modele_de(modele, attendu)
-    lie = connecte(CANAL[role])
-    if lie and nom.lower().partition(":")[0] not in MODELES:
+    nomme_ici = nom.lower().partition(":")[0]
+    lie = reseau().placed(nomme_ici) if nomme_ici in MODELES else connecte(CANAL[role])
+    if lie:
         return (*lie, role, langue)
     if not MOTEURS:
         raise Erreur(503, "service_unavailable", f"nothing serves {CANAUX[CANAL[role]]['name']} on this machine: "
@@ -1563,13 +1567,13 @@ def liste_modeles():
     def fiche(nom):
         if nom not in MODELES:  # « transcription » and « voix » stay as version 1 gave them
             return {}
-        modele, seul = MODELES[nom], est_lourd(nom)
+        modele, seul, place = MODELES[nom], est_lourd(nom), reseau().placed(nom)
         actif = [c for c in modele["channels"] if actifs[c] == nom]
         # The names of version 1, with their values, then those of version 2.
         return {"role": role_de(nom), "memoire_mo": modele["memory_mb"], **({"lourd": True} if seul else {}),
                 "channels": modele["channels"], "memory_mb": modele["memory_mb"],
                 "installed": installe(nom), "active": actif,
-                "loaded": nom in charges, "exclusive": seul,
+                "loaded": ailleurs().loaded(*place) if place else nom in charges, "exclusive": seul,
                 # The states of the channels it is the active model of.
                 **({cle: any(etats()[c][cle] for c in actif) for cle in ("locked", "warm")} if actif else {}),
                 **({"measured": mesures().of(nom)} if mesures().of(nom) else {}),
@@ -1646,7 +1650,7 @@ class Handler(BaseHTTPRequestHandler):
         chemin = chemin[len("/moawee"):] if chemin.startswith("/moawee/") else chemin
         reseau().check(self, admin=local(self.client_address[0]) and chemin.startswith(
             ("/v1/capabilities", "/v1/models", "/v1/channels/", "/v1/connections", "/v1/benchmarks", "/v1/keys", "/v1/nodes",
-             "/v1/network")))
+             "/v1/network", "/v1/placement")))
 
     def corps(self, maximum):
         try:
