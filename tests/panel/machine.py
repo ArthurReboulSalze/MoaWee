@@ -51,7 +51,7 @@ for chemin in PRESENTS:
     (MAISON / chemin).write_bytes(b"")
 (MAISON / "voix").mkdir(exist_ok=True)
 serveur.HOME = MAISON
-serveur.WINDOWS = False  # this bench plays a Linux machine, wherever it runs
+serveur.WINDOWS = serveur.SANS_SYSTEMD = False  # this bench plays a Linux machine, wherever it runs
 serveur.BIN = MAISON / ".local/bin"
 VRAI_CATALOGUE = serveur.CATALOGUE
 

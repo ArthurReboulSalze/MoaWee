@@ -1262,6 +1262,7 @@ class Handler(BaseHTTPRequestHandler):
     server_version = "MoaWee"
     protocol_version = "HTTP/1.1"  # la connexion reste ouverte entre deux demandes
     timeout = 60
+    disable_nagle_algorithm = True  # headers and body leave in two writes: the second must not wait
 
     def log_message(self, *args):  # ne pas journaliser les demandes ni les textes
         pass

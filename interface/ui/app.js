@@ -176,11 +176,12 @@ function afficher(e) {
   $("memdet").textContent = `${util} MB used · ${e.memoire.dispo} MB free`;
   $("courbe").innerHTML =
     `<polyline points="${courbe(historique)}" fill="none" stroke="#3fb68b" stroke-width="2"/>`;
-  $("swapdet").textContent = `Swap: ${e.memoire.swap_util} / ${e.memoire.swap_total} MB`;
+  // A machine that does not give a figure (Windows, a phone) leaves it out.
+  $("swapdet").textContent = e.memoire.swap_total ? `Swap: ${e.memoire.swap_util} / ${e.memoire.swap_total} MB` : "";
   const s = e.systeme;
   $("sysdet").textContent =
-    `Temperature: ${s.temp === null ? "?" : s.temp + " °C"}\n` +
-    `Load: ${s.charge.map(c => c.toFixed(2)).join(" / ")}\n` +
+    (s.temp === undefined ? "" : `Temperature: ${s.temp === null ? "?" : s.temp + " °C"}\n`) +
+    (s.charge ? `Load: ${s.charge.map(c => c.toFixed(2)).join(" / ")}\n` : s.coeurs ? `Cores: ${s.coeurs}\n` : "") +
     `Uptime: ${Math.floor(s.uptime / 3600)} h ${Math.floor(s.uptime % 3600 / 60)} min`;
 }
 

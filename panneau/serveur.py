@@ -12,13 +12,14 @@ No dependency: standard library only. Serves index.html, logo.svg and /api/*, on
 Over HTTPS if tls/panneau.crt and tls/panneau.key exist (see outils/certificats.py).
 
 On Linux the panel drives the machine's services (systemd, the ctl commands) and listens on
-0.0.0.0. On Windows there is none of that: it shows the machine, the channels and the connections,
-and listens on 127.0.0.1. MOAWEE_PANEL_HOST and MOAWEE_PANEL_PORT give another address and port.
+0.0.0.0. Without systemd (Windows, Android) it shows the machine, the channels and the
+connections. On Windows it listens on 127.0.0.1. MOAWEE_PANEL_HOST and MOAWEE_PANEL_PORT give another address and port.
 """
 import http.client
 import json
 import os
 import re
+import shutil
 import socket
 import ssl
 import subprocess
@@ -32,7 +33,8 @@ from pathlib import Path
 
 HOME = Path.home()
 ICI = Path(__file__).resolve().parent
-WINDOWS = os.name == "nt"  # no systemd, no /proc, no ctl command: no service to drive
+WINDOWS = os.name == "nt"
+SANS_SYSTEMD = shutil.which("systemctl") is None  # Windows, Android: no service to drive from here
 BIN = HOME / ".local/bin"
 # The four services the machine has always had, and the command that drives each.
 SERVICES = {"voix": "voixctl", "plamo": "plamoctl", "chat": "chatctl", "transcription": "transcriptionctl"}
@@ -164,7 +166,7 @@ def ctl_du(service):
 
 def en_place(service):
     """Does this machine have the command that drives this service?"""
-    return not WINDOWS and bool(service) and (BIN / ctl_du(service)).is_file()
+    return not SANS_SYSTEMD and bool(service) and (BIN / ctl_du(service)).is_file()
 
 
 def services_connus(cat):
@@ -184,7 +186,7 @@ def titre_du_service(service, cat):
 
 def unite(nom):
     """What systemd says of a service, and the memory it holds."""
-    if WINDOWS:  # no systemd: nothing runs as a service of this machine
+    if SANS_SYSTEMD:  # nothing runs as a service of this machine
         return dict(SANS_SERVICE)
     actif = subprocess.run(["systemctl", "--user", "-q", "is-active", f"{nom}.service"]).returncode == 0
     r = subprocess.run(["systemctl", "--user", "is-enabled", f"{nom}.service"], capture_output=True, text=True)
@@ -998,7 +1000,7 @@ def agir(donnees):
                 raise ValueError(f"{canal} is not set up on this machine")
         else:
             service = donnees["service"]
-        if WINDOWS:
+        if SANS_SYSTEMD:
             raise ValueError("this machine has no service to drive")
         ctl = services_connus(cat)[service]
         action = "choisir" if "choisir" in donnees else str(donnees["action"])
@@ -1035,22 +1037,26 @@ def etat():
 
 
 def systeme():
-    """Temperature, load and uptime, with the number of cores. Windows gives no temperature or
-    load without another program: left out, the page then shows the cores instead."""
+    """Temperature, load and uptime, with the number of cores. What the machine does not give is left
+    out, and the page then shows the cores instead: Windows has no temperature or load without
+    another program, Android keeps its load and /proc/uptime to itself."""
     if WINDOWS:
         import ctypes
         ctypes.windll.kernel32.GetTickCount64.restype = ctypes.c_ulonglong
         return {"uptime": int(ctypes.windll.kernel32.GetTickCount64() // 1000), "coeurs": os.cpu_count()}
-    temp = None
+    systeme = {"temp": None, "coeurs": os.cpu_count()}
     for zone in sorted(Path("/sys/class/thermal").glob("thermal_zone*/temp")):
         try:
-            temp = int(zone.read_text().strip()) // 1000
+            systeme["temp"] = int(zone.read_text().strip()) // 1000
             break
         except (OSError, ValueError):
             continue
-    charge = os.getloadavg()
-    uptime = int(float(Path("/proc/uptime").read_text().split()[0]))
-    return {"temp": temp, "charge": list(charge), "uptime": uptime, "coeurs": os.cpu_count()}
+    try:
+        systeme["charge"] = list(os.getloadavg())
+    except (AttributeError, OSError):
+        pass
+    systeme["uptime"] = int(time.clock_gettime(time.CLOCK_BOOTTIME))  # what /proc/uptime says
+    return systeme
 
 
 class Handler(BaseHTTPRequestHandler):
