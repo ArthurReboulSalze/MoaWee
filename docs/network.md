@@ -309,9 +309,10 @@ anything itself. A node that answers `model_locked` or
 `insufficient_memory` is skipped; the refusal reaches the client only when
 no node is left.
 
-**Measures come from the node's own benchmark** (`measured`), started from
-the host's panel. The host adds only what it sees itself: the network delay
-to each node.
+**Measures start from the node's own benchmark** (`measured`, read as spec
+v2 gives it), started from the host's panel. The host then refines them with
+what it sees through the relay on real requests (time to the first piece,
+speed): that includes the network and how busy the node is.
 
 **Downloads** happen on an admin's click only, never by themselves. The
 catalogue would need, per file, where to get it and its SHA-256; the node
@@ -526,7 +527,9 @@ production. Two layers answer that.
 
 **A VPN** between your devices (WireGuard, Tailscale) remains the safer
 option: nothing is opened and a phone on mobile data behaves as at home. It
-is an option the user sets up; MoaWee needs nothing special for it.
+is an option the user sets up. MoaWee needs one thing for it: the plain
+port must accept the VPN's addresses, and some (Tailscale's) are outside the
+usual private ranges, so the accepted ranges are a setting.
 
 **Never reachable from the Internet:** the plain port, the panel, an engine
 port, a node, a connection's program. A node sees the audio and the text it
@@ -578,13 +581,16 @@ For the owner:
    default, so that node must stay on until they are fetched. Should the
    host keep a copy when it has the disk for it?
 
-With the spec, small points left after the two documents were aligned:
+With the spec, agreed in principle, to be written on both sides:
 
-- `POST /moawee/v1/benchmarks` accepted from a node's host over their link,
-  as the channel states already are.
-- The name of free graphics memory under `acceleration`.
-- Sessions of audio and jobs each need the host to remember which node
-  holds them: one small table for both.
+- A job whose node is out of reach is `stale`, not `failed`: it fails with
+  `node_lost` only when the node comes back without it, or when its keeping
+  time runs out.
+- Job and session ids are random, so that they stay unique across nodes: the
+  host passes them on unchanged.
+- An audio session closes by itself after a silence, so the host's table of
+  sessions empties.
+- The name of free graphics memory under `acceleration`, when it exists.
 
 For the implementation:
 
