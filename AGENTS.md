@@ -13,6 +13,8 @@ mettre ici qui ne serve qu'à Handy.
   code qui suppose cette carte : MoaWee doit tourner sur d'autres machines.
 - Lancer `python -m unittest discover tests` après toute modification de la
   passerelle.
+- Lancer `python tests/panel/run.py` après toute modification du panneau : la page
+  dans un vrai navigateur, devant de fausses machines (demande Edge ou Chrome, et Node 22).
 - Python : bibliothèque standard pour `pipeline` et `panneau` (Python 3.9 sur
   la machine).
 - Jamais de mot de passe, clé, enregistrement vocal ni modèle dans le dépôt.

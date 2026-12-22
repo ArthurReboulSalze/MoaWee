@@ -66,7 +66,7 @@ stream really arrives piece by piece.
 
 **Loose ends.** Audio sent while speaking (`/v1/realtime`); the API key Handy
 does not send; `transcriptionctl modele q8` and `voixctl choisir audio8` name
-models nothing else knows; no `LICENSE`; tests cover the gateway only.
+models nothing else knows; no `LICENSE`.
 
 ## Security
 

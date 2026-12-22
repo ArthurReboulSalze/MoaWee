@@ -218,8 +218,10 @@ this PC's own. The desktop app checks it too.
 
     python -m unittest discover tests
     cargo test --manifest-path interface/Cargo.toml
+    python tests/panel/run.py
 
-The tests use fake services: no model or machine needed.
+The tests use fake services: no model or machine needed. The last one drives the
+web panel in a real browser and needs Edge or Chrome, and Node 22 or later.
 
 ## Known issues
 
