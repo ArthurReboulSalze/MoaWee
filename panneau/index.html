@@ -9,12 +9,13 @@
 <style>
   :root { --fond:#14181d; --carte:#1d232a; --creux:#161b21; --bord:#2c343d; --texte:#e6edf3; --doux:#8b98a5;
           --vert:#3fb68b; --rouge:#e5534b; --rose:#E55875; --sur-rose:#1b0b10; --gris:#5b6672; --ambre:#d29922; }
-  /* Colours: green and red say running and stopped, nothing else. Pink is the logo's: main actions,
-     the active model, and a channel that is locked or kept warm. Amber is for what went wrong. */
+  /* Colours: green and red say running and stopped (for a connection: answering), nothing else. Pink
+     is the logo's: main actions, the active model, a channel that is locked or kept warm, and one
+     served through a connection. Amber is for what went wrong. */
   * { box-sizing:border-box; margin:0; }
   [hidden] { display:none !important; }
   body { background:var(--fond); color:var(--texte); font:15px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; }
-  button, select { font:inherit; font-size:14px; }
+  button, select, input { font:inherit; font-size:14px; }
   .large { max-width:1180px; margin:0 auto; padding:0 20px; }
 
   /* Top bar: who we are, what is left, the two global actions */
@@ -69,6 +70,7 @@
   .legende i.reste { background:var(--gris); }
   .legende i.libre-i { background:var(--creux); border:1px solid var(--gris); }
   .tuiles { display:grid; grid-template-columns:1fr 1fr; gap:16px; }
+  .tuiles.peu { grid-template-columns:1fr; }  /* a machine that gives two figures only: one above the other */
   .tuile { display:flex; flex-direction:column; gap:10px; }
   .tuile .val { font-size:22px; font-weight:700; line-height:1.15; font-variant-numeric:tabular-nums; }
 
@@ -85,6 +87,9 @@
   .connu .etat { color:var(--rouge); border-color:rgba(229,83,75,.45); }
   .marche .point { background:var(--vert); box-shadow:0 0 0 4px rgba(63,182,139,.16); }
   .marche .etat { color:var(--vert); border-color:rgba(63,182,139,.45); }
+  /* Served through a connection: another program holds the model. */
+  .relie .point { background:var(--rose); box-shadow:0 0 0 4px rgba(229,88,117,.16); }
+  .relie .etat { color:var(--rose); border-color:rgba(229,88,117,.55); }
   .attente .etat { color:var(--doux); border-color:var(--bord); }
   .faits { display:grid; grid-template-columns:1fr 1fr; gap:12px; }
   .faits dt { font-size:12px; color:var(--doux); }
@@ -96,6 +101,8 @@
   .puce { font-size:13px; font-weight:600; padding:2px 10px; border-radius:999px; color:var(--rose);
           border:1px solid rgba(229,88,117,.55); background:rgba(229,88,117,.1); }
   .moteur { font-size:13px; padding:2px 10px; border-radius:999px; border:1px solid var(--bord); color:var(--texte); }
+  .via { display:inline-flex; align-items:center; gap:6px; }
+  .via .icone { width:14px; height:14px; color:var(--rose); }
   .ligne { display:flex; gap:8px; }
   .absent .etat { color:var(--doux); border-color:var(--bord); }
   .absent .point { background:none; border:1px solid var(--gris); }
@@ -121,7 +128,86 @@
   .cmd.bloque.on { opacity:.6; }
   .cmd.bloque:hover:not(:disabled) { border-color:var(--bord); }
 
-  /* Block 3: where the models are used */
+  /* Block 3: the connections to other programs' APIs, one card each */
+  .entete.milieu { align-items:center; flex-wrap:wrap; }
+  .entete .droite { display:flex; align-items:center; gap:12px; }
+  .outil { display:inline-flex; align-items:center; justify-content:center; gap:7px; }
+  .outil .icone { width:17px; height:17px; }
+  .intro { margin-bottom:12px; max-width:74ch; }
+  .connexions { display:flex; flex-direction:column; gap:16px; }
+  .sansrien { display:flex; flex-direction:column; align-items:flex-start; gap:12px; border-style:dashed; }
+  .sansrien p { font-size:14.5px; max-width:64ch; }
+  .connexion { display:flex; flex-direction:column; gap:14px; }
+  .connexion > header { display:flex; align-items:center; gap:10px; flex-wrap:wrap; }
+  .connexion h3 { font-size:16px; overflow-wrap:anywhere; }
+  .connexion .outils { display:flex; gap:8px; margin-left:auto; }
+  .repond .point { background:var(--vert); box-shadow:0 0 0 4px rgba(63,182,139,.16); }
+  .repond .etat { color:var(--vert); border-color:rgba(63,182,139,.45); }
+  .muet .point { background:var(--ambre); }
+  .muet .etat { color:var(--ambre); border-color:rgba(210,153,34,.5); }
+  .faits.k { grid-template-columns:minmax(0,2.2fr) minmax(0,1.6fr) minmax(0,1fr) minmax(0,.8fr); }
+  .faits.k dd { overflow-wrap:anywhere; }
+  .alerte { color:var(--ambre); font-size:13.5px; overflow-wrap:anywhere; white-space:pre-line; }
+  .essai { display:flex; gap:9px; font-size:13.5px; overflow-wrap:anywhere; }
+  .essai .icone { width:17px; height:17px; margin-top:1px; color:var(--vert); }
+  .essai.rate, .essai.rate .icone { color:var(--ambre); }
+  .essai small { display:block; font-size:12.5px; color:var(--doux); }
+  .liste > summary { display:flex; align-items:center; gap:8px; min-height:30px; width:fit-content; cursor:pointer;
+                     font-size:13px; color:var(--doux); list-style:none; border-radius:6px; }
+  .liste > summary::-webkit-details-marker { display:none; }
+  .liste > summary .icone { width:15px; height:15px; transition:transform .15s; }
+  .liste[open] > summary .icone { transform:rotate(90deg); }
+  .liste > ul { margin-top:8px; }
+  .modeles-k { list-style:none; padding:0; display:grid; gap:8px;
+               grid-template-columns:repeat(auto-fill,minmax(min(100%,340px),1fr)); }
+  .modeles-k li { display:flex; align-items:center; gap:8px; min-width:0; background:var(--creux);
+                  border:1px solid var(--bord); border-radius:10px; padding:6px 6px 6px 12px; }
+  .modeles-k .nom { flex:1; min-width:0; font-size:13.5px; overflow-wrap:anywhere; }
+  .modeles-k .nom .puce { display:inline-block; font-size:12px; margin-left:6px; padding:0 8px; }
+  .modeles-k select { flex:none; width:150px; }
+  .modeles-k li.cache .nom { color:var(--doux); text-decoration:line-through; text-decoration-color:var(--gris); }
+  .rond { flex:none; width:36px; padding:0; display:inline-flex; align-items:center; justify-content:center; }
+  .rond .icone { width:18px; height:18px; }
+  .rond.on { color:var(--doux); }
+
+  /* The form of a connection, and the question before removing one */
+  dialog { background:var(--carte); color:var(--texte); border:1px solid var(--bord); border-radius:14px; padding:0;
+           width:min(540px,calc(100vw - 28px)); max-height:calc(100dvh - 28px); margin:auto; overflow:auto;
+           box-shadow:0 18px 60px rgba(0,0,0,.5); }
+  dialog::backdrop { background:rgba(8,10,13,.68); }
+  .fiche { display:flex; flex-direction:column; gap:16px; padding:20px; }
+  .fiche > header { display:flex; align-items:center; gap:10px; }
+  .fiche h3 { font-size:17px; flex:1; min-width:0; overflow-wrap:anywhere; }
+  .fiche fieldset { border:0; padding:0; min-width:0; }
+  .champ { display:flex; flex-direction:column; gap:6px; }
+  .champ > b, .champ > legend { font-size:13px; font-weight:600; padding:0; margin-bottom:6px; }
+  .champ > b { margin-bottom:0; }
+  .champ > b small { font-weight:400; color:var(--doux); margin-left:6px; font-size:12.5px; }
+  .champ > small { font-size:12.5px; color:var(--doux); }
+  input[type=text], input[type=password] { width:100%; min-height:38px; padding:0 10px; background:var(--creux);
+           color:var(--texte); border:1px solid var(--bord); border-radius:8px; }
+  input::placeholder { color:var(--gris); }
+  .option { display:flex; align-items:center; gap:12px; padding:10px 12px; border:1px solid rgba(229,88,117,.6);
+            border-radius:10px; background:rgba(229,88,117,.08); }
+  .option input { accent-color:var(--rose); width:16px; height:16px; flex:none; }
+  .option b { display:block; font-size:14px; }
+  .option small { display:block; font-size:12.5px; color:var(--doux); }
+  .rangee { display:flex; align-items:center; flex-wrap:wrap; gap:8px; }
+  .rangee > small { font-size:12.5px; color:var(--doux); }
+  .rangee button { min-height:28px; padding:0 11px; border-radius:999px; font-size:13px; }
+  .coche { position:relative; display:inline-flex; cursor:pointer; }
+  .coche input { position:absolute; inset:0; width:100%; height:100%; margin:0; opacity:0; cursor:pointer; }
+  .coche span { display:inline-flex; align-items:center; min-height:32px; padding:0 13px; border-radius:999px;
+                border:1px solid var(--bord); background:#262d35; font-size:13.5px; color:var(--doux); }
+  .coche input:checked + span { color:var(--rose); border-color:rgba(229,88,117,.6); background:rgba(229,88,117,.1);
+                                font-weight:600; }
+  .coche input:focus-visible + span { outline:2px solid var(--rose); outline-offset:2px; }
+  .case { display:flex; align-items:flex-start; gap:9px; font-size:13.5px; }
+  .case input { accent-color:var(--rose); width:16px; height:16px; margin-top:2px; flex:none; }
+  .fiche .alerte { border:1px solid var(--ambre); border-radius:10px; padding:10px 12px; }
+  .fiche > footer { display:flex; justify-content:flex-end; gap:8px; }
+
+  /* Block 4: where the models are used */
   .usage { font-size:14.5px; }
 
   #toasts { position:fixed; bottom:18px; right:18px; left:18px; display:flex; flex-direction:column; align-items:flex-end;
@@ -135,9 +221,12 @@
   @media (max-width:900px) {
     .machine { grid-template-columns:1fr; }
     .tuiles { grid-template-columns:repeat(4,minmax(0,1fr)); }
+    .tuiles.peu { grid-template-columns:1fr 1fr; }
   }
   @media (max-width:760px) {
     .canaux { grid-template-columns:1fr; }
+    .faits.k { grid-template-columns:1fr 1fr; }
+    .faits.k div:first-child, .faits.k div:nth-child(2) { grid-column:1 / -1; }
   }
   @media (max-width:600px) {
     .large { padding-left:14px; padding-right:14px; }
@@ -146,9 +235,17 @@
     .tout button { flex:1; }
     button, select { min-height:42px; }
     .memoire .corps { grid-template-columns:1fr; }
-    .tuiles { grid-template-columns:1fr 1fr; gap:12px; }
-    .machine, .canaux { gap:12px; }
+    .tuiles, .tuiles.peu { grid-template-columns:1fr 1fr; gap:12px; }
+    .machine, .canaux, .connexions { gap:12px; }
     .gros { font-size:28px; }
+    .connexion .outils { width:100%; margin-left:0; }
+    .connexion .outils button, .fiche > footer button { flex:1; }
+    .modeles-k select { width:132px; }
+    .rond { width:42px; }
+    input[type=text], input[type=password] { min-height:42px; }
+    .rangee button { min-height:34px; }
+    .coche span { min-height:38px; }
+    .fiche { padding:16px; }
   }
   @media (prefers-reduced-motion:reduce) { * { animation:none !important; transition:none !important; } }
 </style>
@@ -161,7 +258,7 @@
       <div><b>MoaWee</b><small>Administration</small></div>
     </div>
     <div class="libre" id="libre">…</div>
-    <div class="tout">
+    <div class="tout" id="tout">
       <button class="primaire" id="charger">Load all</button>
       <button id="decharger">Unload all</button>
     </div>
@@ -186,10 +283,11 @@
           <ul class="legende" id="legende"></ul>
         </div>
       </article>
-      <div class="tuiles">
-        <article class="carte tuile"><h3>Swap</h3><div><div class="val" id="swap">…</div><div class="doux" id="swapdet">&nbsp;</div></div></article>
-        <article class="carte tuile"><h3>Temperature</h3><div><div class="val" id="temp">…</div><div class="doux">processor</div></div></article>
-        <article class="carte tuile"><h3>Load</h3><div><div class="val" id="charge">…</div><div class="doux" id="chargedet">&nbsp;</div></div></article>
+      <div class="tuiles" id="tuiles">
+        <article class="carte tuile" id="t-swap"><h3>Swap</h3><div><div class="val" id="swap">…</div><div class="doux" id="swapdet">&nbsp;</div></div></article>
+        <article class="carte tuile" id="t-temp"><h3>Temperature</h3><div><div class="val" id="temp">…</div><div class="doux">processor</div></div></article>
+        <article class="carte tuile" id="t-charge"><h3>Load</h3><div><div class="val" id="charge">…</div><div class="doux" id="chargedet">&nbsp;</div></div></article>
+        <article class="carte tuile" id="t-coeurs" hidden><h3>Processor</h3><div><div class="val" id="coeurs">…</div><div class="doux">cores</div></div></article>
         <article class="carte tuile"><h3>Uptime</h3><div><div class="val" id="duree">…</div><div class="doux" id="depuis">&nbsp;</div></div></article>
       </div>
     </div>
@@ -202,11 +300,69 @@
     <div class="canaux" id="canaux"></div>
   </section>
 
+  <section aria-labelledby="t-connexions">
+    <div class="entete milieu">
+      <h2 id="t-connexions">Connections</h2>
+      <div class="droite"><span class="doux" id="relies"></span>
+        <button class="outil" id="ajouter" type="button" disabled>Add a connection</button></div>
+    </div>
+    <p class="doux intro">A channel can be served by another program's API, on this machine or the home network:
+      LM Studio, Ollama, llama.cpp, another MoaWee. Its models join the channels above; their memory stays the
+      other program's.</p>
+    <p class="doux intro" id="aidemodeles" hidden>The gateway guesses each model's channel from its name: move one that was
+      put in the wrong channel, and hide those the channels should not offer.</p>
+    <div class="note" id="sansconnexions" hidden></div>
+    <div class="connexions" id="connexions"><p class="doux">Asking the gateway for its connections…</p></div>
+  </section>
+
   <section aria-labelledby="t-usage">
     <div class="entete"><h2 id="t-usage">Using the models</h2></div>
     <p class="carte usage">Chat, dictation and translation are in the MoaWee desktop app.</p>
   </section>
 </main>
+
+<dialog id="fiche" aria-labelledby="f-titre">
+  <form class="fiche" id="f-form" autocomplete="off">
+    <header><h3 id="f-titre">Add a connection</h3></header>
+    <label class="champ"><b>Name</b>
+      <input type="text" id="f-nom" maxlength="60" required placeholder="LM Studio"></label>
+    <fieldset class="champ"><legend>Kind</legend>
+      <label class="option"><input type="radio" name="f-genre" value="openai" checked>
+        <span><b id="f-genre-nom">OpenAI-compatible</b><small id="f-genre-aide">LM Studio, Ollama, llama.cpp, another MoaWee</small></span></label>
+    </fieldset>
+    <div class="champ">
+      <label class="champ"><b>Address</b>
+        <input type="text" id="f-adresse" maxlength="300" required inputmode="url" spellcheck="false"
+               placeholder="http://127.0.0.1:1234/v1"></label>
+      <div class="rangee" id="f-adresses"><small>Usual addresses</small></div>
+    </div>
+    <div class="champ">
+      <label class="champ"><b>Key<small>optional</small></b>
+        <input type="password" id="f-cle" maxlength="500" autocomplete="off" spellcheck="false"></label>
+      <small id="f-cle-aide"></small>
+      <label class="case" id="f-sanscle-l" hidden><input type="checkbox" id="f-sanscle"><span>Forget the stored key</span></label>
+    </div>
+    <fieldset class="champ"><legend>Channels it may serve</legend>
+      <div class="rangee" id="f-canaux"></div>
+      <small>The gateway puts a model whose name says it translates in Translation and the others in Chat. Each
+        model can be moved afterwards.</small>
+    </fieldset>
+    <label class="case" id="f-distante-l" hidden><input type="checkbox" id="f-distante"><span>Use this address although
+      it is outside the home network: what is said and written on these channels will be sent there.</span></label>
+    <p class="alerte" id="f-erreur" role="alert" hidden></p>
+    <footer><button type="button" id="f-annuler">Cancel</button>
+      <button class="primaire" type="submit" id="f-valider">Add</button></footer>
+  </form>
+</dialog>
+
+<dialog id="question" aria-labelledby="q-titre">
+  <form class="fiche" id="q-form">
+    <header><h3 id="q-titre"></h3></header>
+    <p id="q-texte" style="font-size:14.5px"></p>
+    <footer><button type="button" id="q-non">Cancel</button>
+      <button class="primaire" type="submit" id="q-oui">Remove</button></footer>
+  </form>
+</dialog>
 
 <div id="toasts" role="status" aria-live="polite"></div>
 
@@ -221,13 +377,33 @@ const TRAITS = {
   ferme: '<rect class="plein" x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7.5a4 4 0 0 1 8 0V11"/>' +
     '<path class="trou" d="M12 15v2"/>',
   flamme: '<path class="plein" d="M12 3c1 3.5 5.5 6 5.5 11a5.5 5.5 0 0 1-11 0c0-2 1-3.5 2-4.5.3 1.5 1 2.3 1.8 2.5C10 9 10.5 5.5 12 3z"/>' +
-    '<path class="trou" d="M12 19.3a2.2 2.2 0 0 0 2.2-2.2c0-1.2-1-2.2-2.2-3.6-1.2 1.4-2.2 2.4-2.2 3.6a2.2 2.2 0 0 0 2.2 2.2z"/>'};
+    '<path class="trou" d="M12 19.3a2.2 2.2 0 0 0 2.2-2.2c0-1.2-1-2.2-2.2-3.6-1.2 1.4-2.2 2.4-2.2 3.6a2.2 2.2 0 0 0 2.2 2.2z"/>',
+  prise: '<path d="M9 3v5"/><path d="M15 3v5"/><path d="M6.5 8h11v3.5a5.5 5.5 0 0 1-11 0z"/><path d="M12 17v4"/>',
+  plus: '<path d="M12 5v14"/><path d="M5 12h14"/>',
+  pouls: '<path d="M3 12h4l2.5-7 5 14 2.5-7h4"/>',
+  crayon: '<path d="M4 20h4L19.5 8.5l-4-4L4 16z"/><path d="M13.5 6.5l4 4"/>',
+  corbeille: '<path d="M4 7h16"/><path d="M9.5 7V4h5v3"/><path d="M6.5 7l.9 13h9.2l.9-13"/><path d="M10 11v5.5"/><path d="M14 11v5.5"/>',
+  oeil: '<path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12z"/><circle cx="12" cy="12" r="2.8"/>',
+  oeilbarre: '<path d="M4 4l16 16"/><path d="M9.9 5.8A8.6 8.6 0 0 1 12 5.5c6 0 9.5 6.5 9.5 6.5a17 17 0 0 1-2.9 3.7"/>' +
+    '<path d="M6.3 7.4A16.5 16.5 0 0 0 2.5 12S6 18.5 12 18.5a8.7 8.7 0 0 0 4-1"/><path d="M10 10a2.8 2.8 0 0 0 4 4"/>',
+  chevron: '<path d="M9 6l6 6-6 6"/>'};
+// The kinds of connection the page offers (docs/spec-v2.md): title, and the programs that speak it.
+const GENRES = {openai: ["OpenAI-compatible", "LM Studio, Ollama, llama.cpp, another MoaWee"]};
+// Where these programs answer when nothing was changed in them.
+const ADRESSES = [["LM Studio", "http://127.0.0.1:1234/v1"], ["Ollama", "http://127.0.0.1:11434/v1"],
+  ["llama.cpp", "http://127.0.0.1:8080/v1"]];
 const historique = [];  // memory used, in percent, one point per reading
 const cartes = {};      // channel id -> the nodes of its card
 const lignes = {};      // channel id -> its row in the legend of the memory card
 const fixes = {};       // the two rows that close the legend
 let dernier = null;     // last state received
 let occupe = false;     // an action is running: buttons stay disabled
+let liaisons = null;    // last answer of /api/connexions: {statut, message, connexions}
+const essais = {};      // connection id -> what its last test here found
+const ouverts = {};     // connection id -> its list of models is unfolded
+let enEssai = null;     // id of the connection being tested
+let dessinees = null;   // what the connections block was last drawn from
+let relances = 0;       // readings asked for early, while the gateway is still reaching a program
 
 const $ = id => document.getElementById(id);
 const n = v => Number(v).toLocaleString("en-US");
@@ -285,18 +461,43 @@ function regler(b, o) {
 
 const badge = (trait, nom) => el("span", {class:"badge", role:"img", "aria-label":nom, title:nom, hidden:""}, icone(trait));
 
+// The three cards a channel can have: "service" when this machine has a service for it, with its
+// controls; "relie" when it has none but a connection serves the channel, with the model choice
+// alone; "absent" when nothing serves it.
+const sorte = s => s.en_place ? "service" : s.connecte || (s.connectes || []).length ? "relie" : "absent";
+
 // A card is built once; afterwards only texts and states change, so a click or an open list is never lost.
 function carte(id, s) {
-  const c = {id, enPlace:s.en_place, titre:"", options:[], signature:null, actif:null};
+  const c = {id, sorte:sorte(s), titre:"", options:[], signature:null, actif:null};
   c.h3 = el("h3");
   c.etat = el("span", {class:"etat", text:"…"});
   const tete = el("header", {}, el("span", {class:"point"}), c.h3);
   c.puces = el("div", {class:"actif"});
-  if (!s.en_place) {  // declared by the catalogue, served by nothing here: its models, and no control
+  if (c.sorte === "absent") {  // declared by the catalogue, served by nothing here: its models, and no control
     c.note = el("p", {class:"doux", text:"Not set up on this machine: no service serves this channel."});
     c.aide = el("div", {class:"doux"});
     tete.append(c.etat);
     c.racine = el("article", {class:"carte canal absent"}, tete, c.note, el("div", {class:"modele"}, c.puces, c.aide));
+    return c;
+  }
+  c.genre = el("span");
+  c.puce = el("span", {class:"puce"});
+  c.moteur = el("span", {class:"moteur", hidden:""});
+  // The connection a connected model comes through.
+  c.viaNom = el("span");
+  c.via = el("span", {class:"moteur via", hidden:""}, icone("prise"), c.viaNom);
+  c.puces.append(c.genre, c.puce, c.moteur, c.via);
+  c.select = el("select");
+  c.choisir = el("button", {class:"primaire", text:"Choose", disabled:""});
+  c.ligne = el("div", {class:"ligne"}, c.select, c.choisir);
+  c.aide = el("div", {class:"doux"});
+  c.modele = el("div", {class:"modele"}, c.puces, c.ligne, c.aide);
+  c.select.onchange = () => majChoix(c);
+  c.choisir.onclick = () => choisir(c);
+  if (c.sorte === "relie") {  // no service of this machine: nothing to start, stop, lock or keep warm
+    tete.append(c.etat);
+    c.racine = el("article", {class:"carte canal"}, tete,
+      el("p", {class:"doux", text:"This machine has no service for this channel: a connection serves it."}), c.modele);
     return c;
   }
   c.verrouille = badge("ferme", "Locked");
@@ -304,21 +505,10 @@ function carte(id, s) {
   tete.append(c.verrouille, c.garde, c.etat);
   c.memoire = el("dd", {text:"…"});
   c.demarrage = el("dd", {text:"…"});
-  c.genre = el("span");
-  c.puce = el("span", {class:"puce"});
-  c.moteur = el("span", {class:"moteur", hidden:""});
-  c.puces.append(c.genre, c.puce, c.moteur);
-  c.select = el("select");
-  c.choisir = el("button", {class:"primaire", text:"Choose", disabled:""});
-  c.ligne = el("div", {class:"ligne"}, c.select, c.choisir);
-  c.aide = el("div", {class:"doux"});
-  c.modele = el("div", {class:"modele"}, c.puces, c.ligne, c.aide);
   c.marche = commande(() => agir(c, dernier.canaux[id].actif ? "off" : "on"));
   c.relance = commande(() => agir(c, "redemarrer"));
   c.verrou = commande(() => basculer(c, "verrou"));
   c.arme = commande(() => basculer(c, "arme"));
-  c.select.onchange = () => majChoix(c);
-  c.choisir.onclick = () => choisir(c);
   c.racine = el("article", {class:"carte canal"}, tete,
     el("dl", {class:"faits"},
       el("div", {}, el("dt", {text:"Memory"}), c.memoire),
@@ -338,15 +528,17 @@ function construire() {
     (fixes.libre = ligne("Free", "", "libre-i")).racine);
   $("charger").onclick = () => envoyer({service:"tout", action:"on"}, null);
   $("decharger").onclick = () => envoyer({service:"tout", action:"off"}, null);
+  construireConnexions();
 }
 
 // One card per channel and one legend row per channel served here, made, moved and removed to
-// follow the list. A card is made again only when its channel starts or stops being set up.
+// follow the list. A card is made again only when its channel changes kind: set up or not, served
+// through a connection or not.
 function accorder(e) {
   const ids = Object.keys(e.canaux), servis = ids.filter(id => e.canaux[id].en_place);
   const ranger = (noeuds, voulus, parent, creer) => {
     for (const id of Object.keys(noeuds))
-      if (!voulus.includes(id) || noeuds[id].enPlace === !e.canaux[id].en_place) {
+      if (!voulus.includes(id) || (noeuds[id].sorte && noeuds[id].sorte !== sorte(e.canaux[id]))) {
         noeuds[id].racine.remove();
         delete noeuds[id];
       }
@@ -403,16 +595,32 @@ function afficherMachine(e) {
   fixes.libre.valeur.textContent = mb(m.dispo);
   $("courbe").innerHTML = courbe(historique);
 
-  $("swap").textContent = mb(m.swap_util);
-  $("swapdet").textContent = m.swap_total ? `of ${mb(m.swap_total)}` : "no swap";
-  const s = e.systeme;
-  $("temp").textContent = s.temp === null ? "unknown" : `${s.temp} °C`;
-  $("charge").textContent = s.charge[0].toFixed(2);
-  $("chargedet").textContent = `${s.charge[1].toFixed(2)} · ${s.charge[2].toFixed(2)} over 5, 15 min`;
+  // A figure the machine does not give (swap, temperature and load on Windows) has no tile, rather
+  // than a zero. Without a load, the tile of the processor says how many cores there are.
+  const s = e.systeme, swap = m.swap_total !== undefined, temp = s.temp !== undefined, charge = Array.isArray(s.charge);
+  $("t-swap").hidden = !swap;
+  $("t-temp").hidden = !temp;
+  $("t-charge").hidden = !charge;
+  $("t-coeurs").hidden = charge || !s.coeurs;
+  $("tuiles").classList.toggle("peu", $("tuiles").querySelectorAll(".tuile:not([hidden])").length < 3);
+  if (swap) {
+    $("swap").textContent = mb(m.swap_util);
+    $("swapdet").textContent = m.swap_total ? `of ${mb(m.swap_total)}` : "no swap";
+  }
+  if (temp) $("temp").textContent = s.temp === null ? "unknown" : `${s.temp} °C`;
+  if (charge) {
+    $("charge").textContent = s.charge[0].toFixed(2);
+    $("chargedet").textContent = `${s.charge[1].toFixed(2)} · ${s.charge[2].toFixed(2)} over 5, 15 min`;
+  }
+  if (s.coeurs) $("coeurs").textContent = n(s.coeurs);
   $("duree").textContent = duree(s.uptime);
   $("depuis").textContent = "since " + new Date(Date.now() - s.uptime * 1000)
     .toLocaleString("en-GB", {day:"numeric", month:"short", hour:"2-digit", minute:"2-digit"});
-  $("charges").textContent = `${charges.filter(c => e.canaux[c.id].actif).length} of ${charges.length} running`;
+  // Loading and unloading everything is for the machine's own services: without any, no button.
+  $("tout").hidden = !charges.length;
+  const relies = Object.values(e.canaux).filter(c => c.connecte).length;
+  $("charges").textContent = [charges.length ? `${charges.filter(c => e.canaux[c.id].actif).length} of ${charges.length} running` : "",
+    relies ? `${relies} served through a connection` : ""].filter(Boolean).join(" · ");
 }
 
 // The choices of a channel: its models, or for speech the voices of its engines.
@@ -442,75 +650,112 @@ function afficherAbsent(c, s, e) {
 function afficherCanal(c, s, e) {
   c.titre = s.nom;
   c.h3.textContent = s.nom;
-  if (!s.en_place) return afficherAbsent(c, s, e);
-  const voix = "voix" in s, quoi = voix ? "voice" : "model";
-  c.racine.classList.add("connu");
-  c.racine.classList.toggle("marche", s.actif);
-  c.etat.textContent = c.racine.classList.contains("attente") ? "working…" : s.actif ? "running" : "stopped";
-  c.verrouille.hidden = !s.verrou;
-  c.garde.hidden = !s.arme;
-  c.memoire.textContent = s.rss ? mb(s.rss) : "—";
-  c.demarrage.textContent = s.auto ? "at boot" : "on demand";
-  c.demarrage.title = s.auto ? "Its service starts with the machine."
-    : s.demande ? "Its service has no start at boot: it is loaded when a request needs it, or with Start."
-    : "Not started with the machine: it is loaded when a request needs it, or with Start.";
+  if (c.sorte === "absent") return afficherAbsent(c, s, e);
+  const service = c.sorte === "service", voix = service && "voix" in s, quoi = voix ? "voice" : "model";
+  // "via": the model of another program the gateway uses for this channel, with its connection.
+  const via = s.connecte, lies = [...(s.connectes || [])].sort((a, b) => a.titre.localeCompare(b.titre) || a.nom.localeCompare(b.nom));
+  const attente = c.racine.classList.contains("attente");
+  c.racine.classList.toggle("relie", !!via);
+  if (service) {
+    c.racine.classList.add("connu");
+    c.racine.classList.toggle("marche", s.actif);
+    c.etat.textContent = attente ? "working…" : via ? "connected" : s.actif ? "running" : "stopped";
+    c.verrouille.hidden = !s.verrou;
+    c.garde.hidden = !s.arme;
+    c.memoire.textContent = s.rss ? mb(s.rss) : "—";
+    c.memoire.title = via ? `The model in use is in ${via.titre}'s memory, not MoaWee's.` : "";
+    c.demarrage.textContent = s.auto ? "at boot" : "on demand";
+    c.demarrage.title = s.auto ? "Its service starts with the machine."
+      : s.demande ? "Its service has no start at boot: it is loaded when a request needs it, or with Start."
+      : "Not started with the machine: it is loaded when a request needs it, or with Start.";
 
-  // Lock and keep warm are states of the gateway: without one that knows them, they cannot be set.
-  const sans = e.etats ? "" : e.passerelle === "absente" ? "The gateway is not answering" : "Needs a newer gateway";
-  regler(c.marche, {icone:"marche", texte:s.actif ? "Stop" : "Start", nom:`${s.actif ? "Stop" : "Start"} ${s.nom}`,
-    classe:s.actif ? "marche" : "arret", bulle:s.actif ? "Running. Stop it until the next boot." : "Stopped. Start it now.",
-    raison:s.actif && s.verrou ? `${s.nom} is locked: unlock it before stopping it.` : ""});
-  regler(c.relance, {icone:"relance", texte:"Restart", nom:`Restart ${s.nom}`, bulle:"Reload the model: stop, then start again."});
-  regler(c.verrou, {icone:s.verrou ? "ferme" : "ouvert", texte:"Lock", nom:`Lock ${s.nom}`, presse:s.verrou, raison:sans,
-    bulle:s.verrou ? "Locked: never unloaded to make room, and left by Unload all. Click to unlock."
-      : "Lock: never unload this model to make room for another."});
-  regler(c.arme, {icone:"flamme", texte:"Keep warm", nom:`Keep ${s.nom} warm`, presse:s.arme,
-    raison:sans,
-    bulle:s.arme ? "Kept warm: loaded when the server starts, and again whenever it fits. Click to switch off."
-      : "Keep warm: load it when the server starts, and again whenever it fits, so it answers at once."});
+    // Lock and keep warm are states of the gateway: without one that knows them, they cannot be set.
+    const sans = e.etats ? "" : e.passerelle === "absente" ? "The gateway is not answering" : "Needs a newer gateway";
+    // Served by another program: the machine's own engine is not what answers, so starting, restarting,
+    // locking or keeping it warm would do nothing for the channel. What is on can still be switched off.
+    const ailleurs = via ? `${s.nom} is served by ${via.titre}, another program: this machine's own engine is not in use.` : "";
+    const rienATenir = via ? `${s.nom} is served by ${via.titre}, another program: MoaWee does not hold its model, ` +
+      "so there is nothing to lock or keep warm." : "";
+    regler(c.marche, {icone:"marche", texte:s.actif ? "Stop" : "Start", nom:`${s.actif ? "Stop" : "Start"} ${s.nom}`,
+      classe:s.actif ? "marche" : "arret",
+      bulle:!s.actif ? "Stopped. Start it now." : via ? `Running, though ${via.titre} serves the channel. Stop it to free its memory.`
+        : "Running. Stop it until the next boot.",
+      raison:s.actif && s.verrou ? `${s.nom} is locked: unlock it before stopping it.` : s.actif ? "" : ailleurs});
+    regler(c.relance, {icone:"relance", texte:"Restart", nom:`Restart ${s.nom}`, bulle:"Reload the model: stop, then start again.",
+      raison:ailleurs});
+    regler(c.verrou, {icone:s.verrou ? "ferme" : "ouvert", texte:"Lock", nom:`Lock ${s.nom}`, presse:s.verrou,
+      raison:sans || (s.verrou ? "" : rienATenir),
+      bulle:s.verrou ? "Locked: never unloaded to make room, and left by Unload all. Click to unlock."
+        : "Lock: never unload this model to make room for another."});
+    regler(c.arme, {icone:"flamme", texte:"Keep warm", nom:`Keep ${s.nom} warm`, presse:s.arme,
+      raison:sans || (s.arme ? "" : rienATenir),
+      bulle:s.arme ? "Kept warm: loaded when the server starts, and again whenever it fits. Click to switch off."
+        : "Keep warm: load it when the server starts, and again whenever it fits, so it answers at once."});
+  } else {
+    c.etat.textContent = attente ? "working…" : via ? "connected" : "no model";
+  }
 
-  c.modele.hidden = !e.catalogue;
-  if (!e.catalogue) return;
-  const options = optionsDe(s);
-  const actif = voix ? `${s.modele}|${s.voix}` : s.modele;
+  c.modele.hidden = !e.catalogue && !lies.length;
+  if (c.modele.hidden) return;
+  // The choices: this machine's own models, then those of each connection, under its name.
+  const propres = service && e.catalogue ? optionsDe(s) : [];
+  const options = [...propres,
+    ...lies.map(m => ({cle:"@" + m.id, relie:m.id, groupe:`${m.titre} · served by another program`, nom:m.nom, texte:m.nom}))];
+  const propre = voix ? `${s.modele}|${s.voix}` : s.modele;  // what the machine's own service is set to
+  const actif = via ? "@" + via.id : service ? propre : "";
   const choisie = options.find(o => o.cle === actif);
-  const fiche = s.modeles.find(m => m.id === s.modele);
+  const fiche = service ? s.modeles.find(m => m.id === s.modele) : null;
   // Outside the catalogue: show what the machine says, as it is.
-  const brut = voix ? s.voix : c.id === "llm" ? e.modele : "";
-  c.genre.textContent = majuscule(quoi);
+  const brut = voix ? s.voix : service && c.id === "llm" ? e.modele : "";
+  const peut = s.choix || lies.length > 0;  // something can be chosen here
+  c.genre.textContent = majuscule(via ? "model" : quoi);
   c.select.setAttribute("aria-label", `${majuscule(quoi)} for ${s.nom}`);
   c.puce.textContent = choisie ? choisie.nom : brut || "none";
-  c.moteur.hidden = !(voix && fiche);
+  c.moteur.hidden = !!via || !(voix && fiche);
   if (fiche) c.moteur.textContent = `${fiche.name} engine`;
-  c.ligne.hidden = options.length < 2;
-  c.choisir.hidden = !s.choix;
-  c.select.disabled = !s.choix || s.verrou;
-  c.select.title = c.choisir.title = s.choix && s.verrou ? `Unlock ${s.nom} to change its ${quoi}` : "";
-  c.aide.textContent = !options.length ? "No model in the catalogue for this channel."
+  c.via.hidden = !via;
+  if (via) {
+    c.viaNom.textContent = via.titre;
+    c.via.title = `Served by ${via.titre}, another program: its memory is not MoaWee's.`;
+  }
+  c.ligne.hidden = options.length < 2 && (!!choisie || !lies.length);
+  c.choisir.hidden = !peut;
+  c.select.disabled = !peut || s.verrou;
+  c.select.title = c.choisir.title = peut && s.verrou ? `Unlock ${s.nom} to change its ${quoi}` : "";
+  const marque = lies.length ? "Models under a connection's name are served by another program: their memory is not MoaWee's." : "";
+  c.aide.textContent = via ? `Served by ${via.titre}, another program: its memory is not MoaWee's.` +
+      (propres.length ? " Choose one of this machine's models to come back." : "")
+    : !options.length ? "No model in the catalogue for this channel."
+    : !service ? "Choose the model that serves this channel. Its memory is the other program's, not MoaWee's."
     : options.length < 2 ? (options[0].absent ? "Its files are not on this machine."
       : "The only model of this channel" + (fiche && fiche.memory_mb ? `, about ${mb(fiche.memory_mb)} when loading.` : "."))
-    : !s.choix ? "The model of this channel cannot be changed here yet."
+    : !peut ? "The model of this channel cannot be changed here yet."
     : s.verrou ? `Locked: unlock ${s.nom} to change its ${quoi}.`
-    : voix ? "Default voice; other languages use their own. Choosing restarts a running channel."
-    : "Choosing restarts a running channel.";
+    : !s.choix ? marque
+    : (voix ? "Default voice; other languages use their own. Choosing restarts a running channel."
+      : "Choosing restarts a running channel.") + (marque && " " + marque);
 
   // The list is redrawn only when the catalogue or the active model changes: a choice being made stays.
-  const signature = JSON.stringify([options, actif]);
+  const signature = JSON.stringify([options, actif, propre, s.choix]);
   c.options = options;
   c.actif = choisie ? actif : "";
   if (signature !== c.signature) {
     c.signature = signature;
     c.select.replaceChildren();
-    if (!choisie) c.select.append(el("option", {value:"", disabled:"", text:`${brut || "none"} (not in the catalogue)`}));
+    if (!choisie) c.select.append(el("option", {value:"", disabled:"",
+      text:service ? `${brut || "none"} (not in the catalogue)` : "Choose a model"}));
     let groupe = null, parent = c.select;
     for (const o of options) {
-      if (o.groupe && o.groupe !== groupe) {
-        groupe = o.groupe;
-        parent = el("optgroup", {label:groupe});
-        c.select.append(parent);
+      // Next to connected models, the machine's own are named as such.
+      const voulu = o.groupe || (lies.length && !o.relie ? "This machine" : "");
+      if (voulu !== groupe) {
+        groupe = voulu;
+        parent = groupe ? el("optgroup", {label:groupe}) : c.select;
+        if (groupe) c.select.append(parent);
       }
       const option = el("option", {value:o.cle, text:o.texte + (o.absent ? " (not installed)" : "")});
-      option.disabled = o.absent && o.cle !== actif;
+      // One of the machine's own that it has no command to switch to can only be the one it is set to.
+      option.disabled = (o.absent && o.cle !== actif) || (lies.length > 0 && !o.relie && !s.choix && o.cle !== propre);
       parent.append(option);
     }
     c.select.value = c.actif;
@@ -528,6 +773,7 @@ function afficher(e) {
   accorder(e);
   afficherMachine(e);
   for (const c of Object.values(cartes)) afficherCanal(c, e.canaux[c.id], e);
+  afficherConnexions();  // it names the channels, and marks the models they use
 }
 
 async function rafraichir() {
@@ -549,14 +795,17 @@ async function rafraichir() {
 
 function geler(oui) {
   occupe = oui;
-  // Without a state yet, only the two global buttons can be given back.
-  document.querySelectorAll(oui || dernier ? "button" : ".tout button").forEach(b => b.disabled = oui);
+  // Without a state yet, only the two global buttons and those of the forms can be given back.
+  document.querySelectorAll(oui || dernier ? "button" : ".tout button, dialog button").forEach(b => b.disabled = oui);
   if (!oui && dernier) afficher(dernier);
+  afficherConnexions(true);
 }
 
-// Every action goes through here: {service, action}, {service:"tout", action}, {canal, modele[, voix]},
-// {canal, verrou} or {canal, arme}. The answer's sentence is shown as it is: a refusal of the gateway
-// comes with its memory figures.
+// Every action on a channel goes through here: {service, action}, {service:"tout", action},
+// {canal, modele[, voix]}, {canal, verrou} or {canal, arme}. "modele" is one of the machine's own or a
+// connected model ("<connection>/<model>"); choosing one of the machine's own takes the channel back
+// from a connected one. The answer's sentence is shown as it is: a refusal of the gateway comes in
+// its own words, with its memory figures.
 async function envoyer(corps, c) {
   if (occupe) return;
   geler(true);
@@ -591,12 +840,291 @@ function basculer(c, cle) {
 function choisir(c) {
   const o = c.options.find(o => o.cle === c.select.value);
   if (!o) return;
-  envoyer(o.voix ? {canal:c.id, modele:o.modele, voix:o.voix} : {canal:c.id, modele:o.modele}, c);
+  envoyer(o.relie ? {canal:c.id, modele:o.relie}
+    : o.voix ? {canal:c.id, modele:o.modele, voix:o.voix} : {canal:c.id, modele:o.modele}, c);
+}
+
+// ---------------------------------------------------------------- connections to other programs
+// The gateway keeps them: the panel relays. GET /api/connexions lists them; POST /api/connexions adds
+// one; PUT and DELETE /api/connexions/<id> change and remove it; POST /api/connexions/<id>/test
+// reaches it now. Every change answers {ok, sortie}: a refusal comes in the gateway's own words.
+
+const titres = () => dernier ? Object.fromEntries(Object.entries(dernier.canaux).map(([id, s]) => [id, s.nom]))
+  : {stt:"Speech to text", tts:"Text to speech", translation:"Translation", llm:"Chat"};
+const pluriel = (nombre, mot) => `${n(nombre)} ${mot}${nombre === 1 ? "" : "s"}`;
+const adresseDe = k => `/api/connexions/${encodeURIComponent(k.id)}`;
+
+// A button with its icon before its label.
+function outil(trait, texte, attributs, action) {
+  const b = el("button", {class:"outil", type:"button", ...attributs}, icone(trait), el("span", {text:texte}));
+  b.onclick = action;
+  return b;
+}
+
+async function rafraichirConnexions() {
+  try {
+    const reponse = await fetch("/api/connexions");
+    if (!reponse.ok) throw new Error(`HTTP ${reponse.status}`);
+    liaisons = await reponse.json();
+  } catch (erreur) {
+    liaisons = {statut:"injoignable", message:"The administration server is unreachable: the connections cannot be read.",
+      connexions:[]};
+  }
+  afficherConnexions();
+  // A gateway that has just started gives its connections before their programs have answered:
+  // it is asked again shortly, a few times, rather than at the next round.
+  const attendues = (liaisons.connexions || []).some(k => k.repond === null);
+  relances = attendues ? relances + 1 : 0;
+  if (attendues && relances <= 4) setTimeout(rafraichirConnexions, 3500);
+}
+
+// One change at a time, like the channels' actions. "apres" gets the answer before the page is drawn again.
+async function changerConnexion(methode, chemin, corps, apres) {
+  if (occupe) return;
+  geler(true);
+  let r;
+  try {
+    const reponse = await fetch(chemin, {method:methode,
+      ...(corps === undefined ? {} : {headers:{"Content-Type":"application/json"}, body:JSON.stringify(corps)})});
+    r = await reponse.json();
+    r = {...r, ok:r.ok === true, sortie:r.sortie || r.error || (r.ok ? "Done" : "Failed")};
+  } catch (erreur) {
+    r = {ok:false, sortie:"Server unreachable: " + erreur.message};
+  }
+  apres(r);
+  geler(false);
+  rafraichirConnexions();
+  rafraichir();
+}
+
+function tester(k) {
+  enEssai = k.id;
+  changerConnexion("POST", adresseDe(k) + "/test", undefined, r => {
+    enEssai = null;
+    essais[k.id] = {ok:r.ok, sortie:r.sortie, modeles:r.modeles || [], quand:new Date().toLocaleTimeString("en-GB")};
+    toast(r.sortie, !r.ok);
+  });
+}
+
+// A model goes to another channel. A channel the connection did not serve yet is added to its own.
+function deplacer(k, m, canal) {
+  const corps = {modeles:{[m.nom]:{canaux:[canal]}}};
+  if (!k.canaux.includes(canal)) corps.canaux = [...k.canaux, canal];
+  changerConnexion("PUT", adresseDe(k), corps, r => toast(r.sortie, !r.ok));
+}
+
+function cacher(k, m) {
+  changerConnexion("PUT", adresseDe(k), {modeles:{[m.nom]:{cache:!m.cache}}}, r => toast(r.sortie, !r.ok));
+}
+
+function retirer(k) {
+  const pris = dernier ? Object.values(dernier.canaux).filter(s => s.connecte && s.connecte.connexion === k.id).map(s => s.nom) : [];
+  $("q-titre").textContent = `Remove ${k.nom}?`;
+  $("q-texte").textContent = "Its models leave the channels. The program itself is not touched, and can be connected again." +
+    (pris.length ? ` ${pris.join(", ")} ${pris.length > 1 ? "use" : "uses"} one of its models now.` : "");
+  $("q-form").onsubmit = ev => {
+    ev.preventDefault();
+    $("question").close();
+    changerConnexion("DELETE", adresseDe(k), undefined, r => {
+      if (r.ok) delete essais[k.id];
+      toast(r.sortie, !r.ok);
+    });
+  };
+  $("question").showModal();
+}
+
+// The form, for a new connection (k absent) or to edit one.
+let enFiche = null;
+function ouvrirFiche(k) {
+  enFiche = k || null;
+  $("f-titre").textContent = k ? `Edit ${k.nom}` : "Add a connection";
+  $("f-valider").textContent = k ? "Save" : "Add";
+  // The kind is chosen when adding, among those offered; an existing connection keeps its own.
+  const genre = GENRES[k ? k.genre : "openai"] || [k.genre, "A kind this page does not offer yet."];
+  $("f-genre-nom").textContent = genre[0];
+  $("f-genre-aide").textContent = genre[1];
+  $("f-nom").value = k ? k.nom : "";
+  $("f-adresse").value = k ? k.adresse : "";
+  $("f-cle").value = "";
+  $("f-cle").placeholder = k && k.cle ? "A key is stored: leave empty to keep it" : "";
+  $("f-cle-aide").textContent = "The gateway keeps it on this machine. It is never shown again, here or anywhere.";
+  $("f-sanscle").checked = false;
+  $("f-sanscle-l").hidden = !(k && k.cle);
+  $("f-distante").checked = !!(k && k.distante);
+  $("f-distante-l").hidden = !(k && k.distante);
+  $("f-erreur").hidden = true;
+  // A new connection is offered the two channels of text: what these programs serve first.
+  const coches = k ? k.canaux : ["llm", "translation"];
+  $("f-canaux").replaceChildren(...Object.entries({...titres(), ...Object.fromEntries((k ? k.canaux : []).map(c => [c, titres()[c] || c]))})
+    .map(([id, nom]) => {
+      const case_ = el("input", {type:"checkbox", value:id});
+      case_.checked = coches.includes(id);
+      return el("label", {class:"coche"}, case_, el("span", {text:nom}));
+    }));
+  $("fiche").showModal();
+  $("f-nom").focus();
+}
+
+function refuserFiche(texte, code) {
+  $("f-erreur").textContent = texte;
+  $("f-erreur").hidden = false;
+  // An address outside the home is the gateway's to refuse, and the user's to insist on.
+  if (code === "connection_not_local") $("f-distante-l").hidden = false;
+  $("f-valider").scrollIntoView({block:"nearest"});
+}
+
+function validerFiche(ev) {
+  ev.preventDefault();
+  const k = enFiche, nom = $("f-nom").value.trim();
+  let adresse = $("f-adresse").value.trim();
+  const canaux = [...$("f-canaux").querySelectorAll("input:checked")].map(i => i.value);
+  if (!nom || !adresse) return refuserFiche("A name and an address are needed.");
+  if (!canaux.length) return refuserFiche("Choose at least one channel this connection may serve.");
+  if (!/^[a-z][a-z0-9+.-]*:\/\//i.test(adresse)) $("f-adresse").value = adresse = "http://" + adresse;
+  const corps = {nom, adresse, canaux};
+  if (!k) corps.genre = document.querySelector("input[name=f-genre]:checked").value;
+  if ($("f-cle").value) corps.cle = $("f-cle").value;
+  else if (k && $("f-sanscle").checked) corps.cle = "";
+  if (!$("f-distante-l").hidden) corps.distante = $("f-distante").checked;
+  $("f-erreur").hidden = true;
+  const texte = $("f-valider").textContent;
+  $("f-valider").textContent = k ? "Saving…" : "Adding…";
+  changerConnexion(k ? "PUT" : "POST", k ? adresseDe(k) : "/api/connexions", corps, r => {
+    $("f-valider").textContent = texte;
+    if (r.ok) {
+      if (k) delete essais[k.id];  // what a test found before the change no longer holds
+      $("f-cle").value = "";
+      $("fiche").close();
+      return toast(r.sortie);
+    }
+    refuserFiche(r.sortie, r.code);  // the gateway's own words
+  });
+}
+
+function construireConnexions() {
+  $("ajouter").prepend(icone("plus"));
+  $("ajouter").onclick = () => ouvrirFiche();
+  $("f-form").onsubmit = validerFiche;
+  $("f-annuler").onclick = () => $("fiche").close();
+  $("q-non").onclick = () => $("question").close();
+  $("fiche").addEventListener("close", () => { $("f-cle").value = ""; });
+  for (const [nom, adresse] of ADRESSES) {
+    const b = el("button", {type:"button", text:nom, title:adresse});
+    b.onclick = () => {
+      $("f-adresse").value = adresse;
+      if (!$("f-nom").value.trim()) $("f-nom").value = nom;
+    };
+    $("f-adresses").append(b);
+  }
+}
+
+function carteConnexion(k, noms, pris) {
+  // Its models: those that serve a channel, those hidden, and those nothing uses (an embedding model).
+  const caches = k.modeles.filter(m => m.cache).length, servent = k.modeles.filter(m => !m.cache && m.canaux.length).length;
+  const oisifs = k.modeles.length - caches - servent;
+  const essai = essais[k.id], genre = GENRES[k.genre];
+  const reponse = enEssai === k.id ? "testing…" : k.repond === true ? (k.ms === null ? "answers" : k.ms < 1 ? "answers in under 1 ms" : `answers in ${n(k.ms)} ms`)
+    : k.repond === false ? "not answering" : "checking…";
+  const tete = el("header", {}, el("span", {class:"point"}), el("h3", {text:k.nom}),
+    el("span", {class:"moteur", text:genre ? genre[0] : k.genre, title:genre ? genre[0] + ": " + genre[1] : ""}),
+    ...(k.distante ? [el("span", {class:"moteur", text:"outside the home network",
+      title:"What is said and written on its channels is sent to this address."})] : []),
+    el("span", {class:"etat", text:reponse}),
+    el("div", {class:"outils"},
+      outil("pouls", "Test", {"data-cle":`test:${k.id}`, "aria-label":`Test ${k.nom}`,
+        title:"Reach it now: answer time and models found, or why not."}, () => tester(k)),
+      outil("crayon", "Edit", {"data-cle":`edit:${k.id}`, "aria-label":`Edit ${k.nom}`}, () => ouvrirFiche(k)),
+      outil("corbeille", "Remove", {"data-cle":`remove:${k.id}`, "aria-label":`Remove ${k.nom}`}, () => retirer(k))));
+  const fait = (titre, valeur) => el("div", {}, el("dt", {text:titre}), el("dd", {text:valeur}));
+  const racine = el("article", {class:"carte connexion" + (enEssai === k.id ? "" : k.repond === true ? " repond" : k.repond === false ? " muet" : ""),
+    "data-id":k.id}, tete,
+    el("dl", {class:"faits k"}, fait("Address", k.adresse || "—"),
+      fait("Channels", k.canaux.map(c => noms[c] || c).join(", ") || "none"),
+      fait("Models", n(servent) + (caches ? ` · ${n(caches)} hidden` : "") + (oisifs ? ` · ${n(oisifs)} without a channel` : "")),
+      fait("Key", k.cle ? "stored" : "none")));
+  // Why it does not answer, in the gateway's own words.
+  if (k.repond === false && k.erreur) racine.append(el("p", {class:"alerte", text:k.erreur}));
+  if (essai) {
+    const texte = el("span", {text:`Test at ${essai.quand}: ${essai.sortie}`});
+    if (essai.modeles.length)
+      texte.append(el("small", {text:essai.modeles.slice(0, 12).join(", ") +
+        (essai.modeles.length > 12 ? ` and ${n(essai.modeles.length - 12)} more` : "")}));
+    racine.append(el("p", {class:"essai" + (essai.ok ? "" : " rate")}, icone("pouls"), texte));
+  }
+  if (!k.modeles.length) return racine;
+
+  const liste = el("ul", {class:"modeles-k"}, ...k.modeles.map(m => {
+    const nom = el("span", {class:"nom", text:m.nom});
+    if (pris[m.id]) nom.append(el("span", {class:"puce", text:`in use: ${pris[m.id].join(", ")}`}));
+    // Its channel. The gateway only guesses it from the name: the list moves the model elsewhere.
+    const choix = el("select", {"aria-label":`Channel of ${m.nom}`, "data-cle":`canal:${m.id}`});
+    const seul = m.canaux.length === 1 ? m.canaux[0] : "";
+    if (!seul) choix.append(el("option", {value:"", disabled:"",
+      text:m.canaux.map(c => noms[c] || c).join(" + ") || (m.cache ? "Hidden" : "No channel")}));
+    for (const c of new Set([...Object.keys(noms), ...m.canaux])) choix.append(el("option", {value:c, text:noms[c] || c}));
+    choix.value = seul;
+    choix.disabled = occupe || m.cache;
+    choix.title = m.cache ? "Hidden: show it to give it a channel." : "Move this model to another channel";
+    choix.onchange = () => deplacer(k, m, choix.value);
+    const oeil = el("button", {class:"rond" + (m.cache ? " on" : ""), type:"button", "data-cle":`oeil:${m.id}`,
+      "aria-label":`Hide ${m.nom}`, "aria-pressed":String(m.cache),
+      title:m.cache ? "Hidden: no channel offers it. Click to show it again." : "Hide: leave this model out of the channels."},
+      icone(m.cache ? "oeilbarre" : "oeil"));
+    oeil.onclick = () => cacher(k, m);
+    return el("li", {class:m.cache ? "cache" : ""}, nom, choix, oeil);
+  }));
+  const details = el("details", {class:"liste"},
+    el("summary", {"data-cle":`liste:${k.id}`}, icone("chevron"),
+      el("span", {text:pluriel(k.modeles.length, "model") + (caches ? `, ${n(caches)} hidden` : "")})), liste);
+  details.open = k.id in ouverts ? ouverts[k.id] : k.modeles.length <= 12;
+  details.addEventListener("toggle", () => { ouverts[k.id] = details.open; });
+  racine.append(details);
+  return racine;
+}
+
+// The block is drawn again from its data when they change, never under a list being read: a refresh
+// that only brings a new answer time waits for the list to be left. "force": after an action.
+function afficherConnexions(force) {
+  if (!liaisons) return;
+  const ok = liaisons.statut === "ok", liste = liaisons.connexions || [];
+  $("ajouter").disabled = occupe || !ok;
+  $("ajouter").title = ok ? "" : liaisons.message;
+  const noms = titres();
+  // Connected model -> the channels it is the active model of.
+  const pris = {};
+  for (const s of Object.values(dernier ? dernier.canaux : {}))
+    if (s.connecte) (pris[s.connecte.id] = pris[s.connecte.id] || []).push(s.nom);
+  const donnees = JSON.stringify([liaisons, noms, pris, essais, enEssai, occupe]);
+  const actif = document.activeElement, dedans = actif && $("connexions").contains(actif);
+  if (donnees === dessinees || (!force && dedans && actif.tagName === "SELECT")) return;
+  dessinees = donnees;
+  const cle = dedans ? actif.dataset.cle : null;
+  $("sansconnexions").hidden = ok;
+  $("sansconnexions").textContent = ok ? "" : liaisons.message;
+  const modeles = liste.reduce((somme, k) => somme + k.modeles.filter(m => !m.cache && m.canaux.length).length, 0);
+  $("relies").textContent = ok && liste.length ? `${pluriel(liste.length, "connection")} · ${pluriel(modeles, "model")}` : "";
+  $("aidemodeles").hidden = !(ok && liste.some(k => k.modeles.length));
+  if (ok && !liste.length) {
+    const premier = outil("plus", "Add a connection", {"data-cle":"premier"}, () => ouvrirFiche());
+    premier.classList.add("primaire");
+    $("connexions").replaceChildren(el("div", {class:"carte sansrien"},
+      el("p", {text:"No connection yet. With LM Studio running on this machine, its models can serve Chat and " +
+        "Translation here: add it with its address, http://127.0.0.1:1234/v1 unless it was changed."}), premier));
+  } else {
+    $("connexions").replaceChildren(...liste.map(k => carteConnexion(k, noms, pris)));
+  }
+  $("connexions").querySelectorAll("button").forEach(b => b.disabled = occupe);
+  if (cle) {
+    const meme = [...$("connexions").querySelectorAll("[data-cle]")].find(noeud => noeud.dataset.cle === cle);
+    if (meme) meme.focus();
+  }
 }
 
 construire();
 rafraichir();
+rafraichirConnexions();
 setInterval(rafraichir, 5000);
+setInterval(rafraichirConnexions, 30000);
 </script>
 </body>
 </html>

@@ -86,7 +86,9 @@ model from one address; each model is its own service (`transcription` 8882,
 - **Web panel** (`panneau`), at `https://orangepizero3w.local:8890`: the
   server's administration page, from any browser on the network. One page
   shows the machine (memory, swap, temperature, load) and the four channels:
-  start and stop each one, and choose its model.
+  start and stop each one, lock it or keep it warm, and choose its model.
+  It is also where a channel is connected to another program's API, such as
+  LM Studio.
 - **Desktop app**, in [`interface/`](interface), written in Rust with
   [Tauri](https://tauri.app/): everything you use MoaWee for, chat, dictation,
   translation and text-to-speech. Hold the microphone button to talk, or tap it
@@ -106,6 +108,19 @@ Build and run it on the computer, not on the server (Windows; needs
     cd interface
     cargo build --release
     .\target\release\moawee-interface.exe
+
+## On Windows
+
+There is no engine of MoaWee's own on Windows yet, but the gateway and the
+administration page run there and serve the models of programs already
+installed, through connections (Python 3.9 or later, nothing to install):
+
+    python pipeline\passerelle.py
+    python panneau\serveur.py
+
+Open `http://127.0.0.1:8890`, add a connection (LM Studio answers at
+`http://127.0.0.1:1234/v1` once its local server is on), and its models join
+the chat and translation channels at `http://127.0.0.1:8884/v1`.
 
 ## Connecting a program
 
