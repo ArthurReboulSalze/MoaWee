@@ -165,7 +165,7 @@ Nothing new is invented: it is what spec v2 already makes a machine say.
 | When | What |
 |---|---|
 | On joining, and again whenever it changes | Its **profile**: `/moawee/v1/capabilities` and `/v1/models` as spec v2 defines them, with the planned `acceleration` (and graphics memory), `storage.read_mb_s` and each model's `measured`. |
-| Every 10 s, the **heartbeat** | Only what moves: free memory (`memory_free_mb`, and the graphics card's), each channel's model and state (`loaded`, `locked`, `warm`, `awake`), requests in progress, running jobs, whether each of its connections answers, plugged in or on battery. |
+| Every 10 s, the **heartbeat** | Only what moves: free memory (`memory_free_mb`, of the machine and of each accelerator), each channel's model and state (`loaded`, `locked`, `warm`, `awake`), requests in progress, running jobs, whether each of its connections answers, plugged in or on battery. |
 
 | State of a node | Meaning |
 |---|---|
@@ -228,8 +228,8 @@ added to capabilities, `"role": "host"` and `"nodes": 3`. Answers carry an
  "jobs": [{"id": "video_52c1", "channel": "video", "status": "running", "progress": 0.4}]}
 ```
 
-Free graphics memory travels with it, under the name spec v2 gives it in
-`acceleration`.
+Free graphics memory travels with it as spec v2 names it: one entry per
+accelerator in `acceleration`, each with its `memory_free_mb`.
 
 ### For administration (from the host itself only)
 
@@ -590,7 +590,6 @@ With the spec, agreed in principle, to be written on both sides:
   host passes them on unchanged.
 - An audio session closes by itself after a silence, so the host's table of
   sessions empties.
-- The name of free graphics memory under `acceleration`, when it exists.
 
 For the implementation:
 
