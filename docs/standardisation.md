@@ -68,6 +68,24 @@ stream really arrives piece by piece.
 does not send; `transcriptionctl modele q8` and `voixctl choisir audio8` name
 models nothing else knows; no `LICENSE`; tests cover the gateway only.
 
+## Security
+
+MoaWee is used on a trusted home network, in clear, and that stays allowed.
+Three things are closed in order, each before what needs it. The network of
+several machines, and its keys and encryption, is in [network.md](network.md).
+
+1. **Engines answer the machine only**, with the next installation of the
+   gateway. Speech (8880) and speech to text (8882) listen on the whole
+   network with no key; translation and chat already listen on `127.0.0.1`.
+   Nothing but the gateway needs them: they bind to `127.0.0.1` too.
+2. **A password on the administration page**, before the page can lock,
+   benchmark or place models on other machines: one password kept on the
+   machine, never in the repository, and a session cookie.
+3. **Keys and encryption on the gateway**, before any second machine or any
+   access from outside: one key per client, HTTPS with the home authority
+   the panel already uses. Opened to the Internet, the gateway refuses to
+   start without both; the panel and the engines are never opened.
+
 ## Steps
 
 Each step leaves the Orange Pi and Handy working. Old names, roles and fields

@@ -76,7 +76,7 @@ const sansPensee = t => t.replace(/<think>[^]*?(?:<\/think>|$)/g, "").replace(/<
 // ---------------------------------------------------------------- what the server serves
 
 // The channels this server serves (stt, tts, translation, llm). A gateway from before
-// /v1/capabilities says nothing: everything is then assumed to be there.
+// /moawee/v1/capabilities says nothing: everything is then assumed to be there.
 let canaux = null;
 const sert = canal => !canaux || canaux.includes(canal);
 const ABSENT = { stt: "This server has no speech-to-text model", tts: "This server has no text-to-speech model",
@@ -84,7 +84,7 @@ const ABSENT = { stt: "This server has no speech-to-text model", tts: "This serv
 
 async function capacites() {
   try {
-    canaux = Object.keys((await passerelle("GET", "/v1/capabilities")).channels);
+    canaux = Object.keys((await passerelle("GET", "/moawee/v1/capabilities")).channels);
   } catch {
     canaux = null;
   }

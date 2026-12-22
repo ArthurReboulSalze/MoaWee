@@ -26,16 +26,23 @@ Target of the [standardisation](standardisation.md). Version 1
 | `POST /v1/audio/transcriptions` | `stt` | OpenAI format |
 | `POST /v1/audio/speech` | `tts` | OpenAI format |
 | `POST /v1/chat/completions` | `llm`, `translation` | OpenAI format |
-| `POST /v1/pipeline` | all | several channels in one call, unchanged from v1 |
 | `GET /v1/models` | – | OpenAI list, with MoaWee fields |
-| `GET /v1/capabilities` | – | what this machine serves |
-| `PUT /v1/channels/<channel>` | – | lock a channel or keep it warm; from the machine itself only |
+| `POST /moawee/v1/pipeline` | all | several channels in one call, unchanged from v1 |
+| `GET /moawee/v1/capabilities` | – | what this machine serves |
+| `PUT /moawee/v1/channels/<channel>` | – | lock a channel or keep it warm; from the machine itself only |
 | `GET /health` | – | `{"status": "ok", "version"}` |
+
+`/v1/` holds only the routes OpenAI defines, in OpenAI's shape: extra
+fields are allowed, never a changed meaning. Everything OpenAI does not
+define is MoaWee's own and lives under `/moawee/v1/`, so no future OpenAI
+route can take the same name. The three own routes that existed before this
+rule (`/v1/pipeline`, `/v1/capabilities`, `/v1/channels/<channel>`) keep
+answering at their old address too.
 
 ## Streaming
 
 Asked for with `stream` (`stream_format: "sse"` for speech), always as
-server-sent events. `/v1/capabilities` gives each channel's grain in
+server-sent events. `/moawee/v1/capabilities` gives each channel's grain in
 `streaming`.
 
 | Channel | Grain | What arrives |
@@ -83,7 +90,7 @@ OpenAI's shape plus:
 Version 1 fields stay, with the same values: `role`, `memoire_mo`, `lourd`.
 The channel entries of version 1 (`transcription`, `voix`) stay in the list.
 
-## `GET /v1/capabilities`
+## `GET /moawee/v1/capabilities`
 
 ```json
 {
@@ -129,8 +136,8 @@ Two states, set per channel on each machine, and kept across restarts:
 
 The two combine: `warm` and `locked` together is "always there".
 
-`PUT /v1/channels/<channel>` with `{"locked": true}` and/or `{"warm": false}`
-sets them and returns the channel as in `/v1/capabilities`. It is accepted
+`PUT /moawee/v1/channels/<channel>` with `{"locked": true}` and/or `{"warm": false}`
+sets them and returns the channel as in `/moawee/v1/capabilities`. It is accepted
 from the machine itself only: the administration page relays it.
 
 **Memory decides.** MoaWee refuses, and says why with the figures, instead
@@ -193,12 +200,12 @@ it. See the steps in [standardisation.md](standardisation.md).
 - **`measured`** on each model of `/v1/models`: what the benchmark found on
   this machine (`load_s`, `first_token_s`, `read_tps`, `write_tps`,
   `memory_mb`, `realtime_factor` for `stt` and `tts`, the `settings` kept
-  and the date). `POST /v1/benchmarks` starts one, from the machine itself
+  and the date). `POST /moawee/v1/benchmarks` starts one, from the machine itself
   only, and streams its progress.
-- **`storage`** in the machine block of `/v1/capabilities`: the measured
+- **`storage`** in the machine block of `/moawee/v1/capabilities`: the measured
   read speed of the disk the models are on (`read_mb_s`), from which a
   model's loading time is estimated when it has not been measured.
-- **`acceleration`** in the machine block of `/v1/capabilities`: what the
+- **`acceleration`** in the machine block of `/moawee/v1/capabilities`: what the
   machine offers (`cpu`, `cuda`, `vulkan`, `rocm`…) with its graphics
   memory, which counts in the tier.
 - **`awake`**, a third channel state, only on a locked channel: memory
