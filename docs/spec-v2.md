@@ -195,6 +195,9 @@ it. See the steps in [standardisation.md](standardisation.md).
   `memory_mb`, `realtime_factor` for `stt` and `tts`, the `settings` kept
   and the date). `POST /v1/benchmarks` starts one, from the machine itself
   only, and streams its progress.
+- **`storage`** in the machine block of `/v1/capabilities`: the measured
+  read speed of the disk the models are on (`read_mb_s`), from which a
+  model's loading time is estimated when it has not been measured.
 - **`acceleration`** in the machine block of `/v1/capabilities`: what the
   machine offers (`cpu`, `cuda`, `vulkan`, `rocm`…) with its graphics
   memory, which counts in the tier.

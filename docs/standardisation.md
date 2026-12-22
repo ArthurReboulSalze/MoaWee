@@ -97,6 +97,12 @@ stay accepted.
      settings worth trying, thread counts and each accelerator the machine
      has, and keeps the best. With no accelerator it only measures the
      processor.
+   - A **read test of the disk the models are on**, a few seconds, bypassing
+     the cache. Loading a model that is not in memory costs at least its size
+     divided by this speed: 68 MB/s on the Orange Pi's microSD card (measured
+     22/12/2026) is 15 s for a 1 GB model, against under a second on an NVMe
+     drive. The administration page warns when the disk is slow, and every
+     message about loading or switching models gives the real time.
    - The results go in the machine's own profile, next to its state, and
      appear in `/v1/models` as `measured`. Reference profiles of known boards
      stay in `catalogue/machines/`.
