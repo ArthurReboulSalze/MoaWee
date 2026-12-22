@@ -11,7 +11,6 @@ use serde_json::Value;
 /// The gateway does the work (text, speech); the panel reports status and controls the services.
 const PASSERELLE: &str = "http";
 const PORT_PASSERELLE: u16 = 8884;
-const PANNEAU: &str = "https";
 const PORT_PANNEAU: u16 = 8890;
 
 /// A model load, then the reply: the gateway allows up to 300 s.
@@ -45,7 +44,12 @@ pub fn adresse(serveur: &str, cible: &str, chemin: &str) -> Result<String, Strin
     }
     let (schema, port) = match cible {
         "passerelle" => (PASSERELLE, PORT_PASSERELLE),
-        "panneau" => (PANNEAU, PORT_PANNEAU),
+        // Over HTTPS, always: it carries the password. On this very computer nothing leaves the
+        // machine, and a panel without a certificate answers in HTTP.
+        "panneau" if matches!(serveur, "127.0.0.1" | "localhost" | "[::1]") => {
+            ("http", PORT_PANNEAU)
+        }
+        "panneau" => ("https", PORT_PANNEAU),
         _ => return Err(format!("unknown target: {cible}")),
     };
     Ok(format!("{schema}://{serveur}:{port}{chemin}"))
@@ -91,7 +95,7 @@ async fn envoyer(demande: RequestBuilder) -> Result<Response, String> {
     Err(message_erreur(code.as_u16(), &corps))
 }
 
-/// A one-shot request, JSON response.
+/// A one-shot request, JSON response. `jeton`: the session of a panel protected by a password.
 pub async fn appeler(
     client: &Client,
     serveur: &str,
@@ -99,11 +103,15 @@ pub async fn appeler(
     methode: &str,
     chemin: &str,
     corps: Option<Value>,
+    jeton: Option<String>,
 ) -> Result<Value, String> {
     let methode = Method::from_bytes(methode.as_bytes()).map_err(|e| e.to_string())?;
     let mut demande = client.request(methode, adresse(serveur, cible, chemin)?);
     if let Some(corps) = corps {
         demande = demande.json(&corps);
+    }
+    if let Some(jeton) = jeton {
+        demande = demande.bearer_auth(jeton);
     }
     envoyer(demande).await?.json().await.map_err(panne)
 }
@@ -208,6 +216,19 @@ mod tests {
             "https://192.168.1.40:8890/api/etat"
         );
         assert!(adresse("[fe80::1]", "passerelle", "/health").is_ok());
+        // In clear on this computer only: anywhere else it would show the password to the network.
+        assert_eq!(
+            adresse("127.0.0.1", "panneau", "/api/etat").unwrap(),
+            "http://127.0.0.1:8890/api/etat"
+        );
+        for ailleurs in [
+            "127.0.0.1.example.com",
+            "localhost.example.com",
+            "[fe80::1]",
+        ] {
+            let url = adresse(ailleurs, "panneau", "/").unwrap();
+            assert!(url.starts_with("https://"), "{url}");
+        }
     }
 
     #[test]

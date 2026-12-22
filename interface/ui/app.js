@@ -13,8 +13,10 @@ let serveur = localStorage.getItem("serveur") || "orangepizero3w.local";
 
 const passerelle = (methode, chemin, corps) =>
   invoke("appel", { serveur, cible: "passerelle", methode, chemin, corps });
+// The session of a panel protected by a password, one per server. Kept until the password changes.
+const cleJeton = () => "panelSession:" + serveur;
 const panneau = (methode, chemin, corps) =>
-  invoke("appel", { serveur, cible: "panneau", methode, chemin, corps });
+  invoke("appel", { serveur, cible: "panneau", methode, chemin, corps, jeton: localStorage.getItem(cleJeton()) });
 
 function flux(chemin, corps, recevoir) {
   const canal = new Channel();
@@ -119,6 +121,38 @@ function courbe(points) {
 }
 
 let lecture = false;
+/** The panel wants its password: a card asks for it, in place of the services. */
+function demanderMotDePasse() {
+  $("pilule").textContent = "Sign in needed";
+  if ($("motdepasse")) return;   // it is being typed
+  cartes = "";
+  $("services").innerHTML = `
+    <form class="carte porte" id="motdepasse">
+      <h3>Administration password</h3>
+      <div class="det">The server's status is protected by the password of its administration page.</div>
+      <div class="ligne"><input type="password" maxlength="200" required autocomplete="off">
+        <button class="principal">Sign in</button></div>
+      <div class="det"></div>
+    </form>`;
+  const form = $("motdepasse"), champ = form.querySelector("input"), dire = form.lastElementChild;
+  form.onsubmit = async e => {
+    e.preventDefault();
+    const vise = cleJeton(), bouton = form.querySelector("button");
+    bouton.disabled = true;
+    try {
+      const r = await panneau("POST", "/api/access/login", { password: champ.value });
+      localStorage.setItem(vise, r.token);
+      $("services").innerHTML = "";
+      rafraichir();
+    } catch (erreur) {
+      dire.textContent = String(erreur);
+      champ.select();
+    } finally {
+      bouton.disabled = false;
+    }
+  };
+}
+
 async function rafraichir() {
   if (lecture) return;
   lecture = true;
@@ -131,6 +165,9 @@ async function rafraichir() {
     $("liaison").classList.remove("ok");
     $("pilule").textContent = "Server unreachable";
     $("pilule").title = String(erreur);
+    const acces = await panneau("GET", "/api/access").catch(() => null);
+    if (vise !== serveur) return;
+    if (acces && acces.password && !acces.open) return demanderMotDePasse();
     $("services").innerHTML = "";
     cartes = "";
     const carte = document.createElement("div");

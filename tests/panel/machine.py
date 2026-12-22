@@ -32,6 +32,7 @@ PORT, PORT_PASSERELLE = 8899, 8898
 
 os.environ["MOAWEE_PASSERELLE"] = f"http://127.0.0.1:{PORT_PASSERELLE}/"
 os.environ.pop("MOAWEE_CLE", None)
+sys.path.insert(0, str(DEPOT / "panneau"))  # access.py, beside it
 spec = importlib.util.spec_from_file_location("serveur", DEPOT / "panneau" / "serveur.py")
 serveur = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(serveur)
