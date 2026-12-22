@@ -19,6 +19,7 @@ import re
 import struct
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -51,6 +52,9 @@ FORMATS = {"wav": ("WAV", "PCM_16", "audio/wav"),
            "mp3": ("MP3", "MPEG_LAYER_III", "audio/mpeg"),
            "ogg": ("OGG", "OPUS", "audio/ogg"),
            "opus": ("OGG", "OPUS", "audio/ogg")}
+# One thread for every resampling: the libsoxr of Termux (0.1.3) crashes when a second one uses it, and
+# each request has its own.
+RESAMPLER = ThreadPoolExecutor(1, "soxr")
 
 
 def session(model):
@@ -121,7 +125,7 @@ def synthesize(text, speed, fmt, voice=None):
     if subtype == "OPUS" and rate not in (8000, 12000, 16000, 24000, 48000):
         import soxr
 
-        samples, rate = soxr.resample(samples, rate, 24000), 24000
+        samples, rate = RESAMPLER.submit(soxr.resample, samples, rate, 24000).result(), 24000
     buffer = io.BytesIO()
     with sf.SoundFile(buffer, "w", samplerate=rate, channels=1, format=container, subtype=subtype) as out:
         for start in range(0, len(samples), rate):  # par blocs d'une seconde

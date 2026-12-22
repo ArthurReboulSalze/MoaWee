@@ -15,6 +15,7 @@ import json
 import os
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from email.parser import BytesParser
 from email.policy import HTTP
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -38,13 +39,16 @@ THREADS = int(os.environ.get("TRANSCRIBE_THREADS") or len(getattr(os, "sched_get
 MAX_BODY = 30_000_000
 SESSION = None
 LOCK = threading.Lock()  # une seule transcription à la fois
+# One thread for every resampling: the libsoxr of Termux (0.1.3) crashes when a second one uses it, and
+# each request has its own.
+RESAMPLER = ThreadPoolExecutor(1, "soxr")
 
 
 def decode(data):
     audio, rate = sf.read(io.BytesIO(data), dtype="float32", always_2d=True)
     audio = audio.mean(axis=1)
     if rate != 16000:
-        audio = soxr.resample(audio, rate, 16000)
+        audio = RESAMPLER.submit(soxr.resample, audio, rate, 16000).result()
     return np.ascontiguousarray(audio, dtype=np.float32)
 
 
