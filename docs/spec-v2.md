@@ -144,9 +144,12 @@ of obeying and running out of memory:
 
 The message names the model, what it needs, what is free and what is
 locked, for instance: `qwen3.5-2b needs 1750 MB: 900 MB are free and Speech
-to text (450 MB) is locked. Unlock it or choose a smaller model.` When
-locking succeeds but leaves too little room for another channel's model,
-the answer says so in `warnings`.
+to text (450 MB) is locked. Unlock it or choose a smaller model.` A lock is not refused because it squeezes the other channels: it is
+explained, in `warnings`. Models that no longer fit together next to the
+locked ones are loaded on demand and unloaded for each other, which adds a
+loading time to each switch (little with small models and a fast disk). A
+model that no longer fits at all cannot be served while the lock holds, and
+the warning says so.
 
 ## Choosing the active model
 
