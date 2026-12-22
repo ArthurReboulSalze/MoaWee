@@ -9,6 +9,7 @@ POST /v1/audio/transcriptions   -> {"text": ...}
      Formats : wav, ogg/opus, flac, mp3.
      "clean" (1/true) : nettoyage natif du modele (fillers, repetitions, faux demarrs).
 """
+import ctypes
 import io
 import json
 import os
@@ -47,10 +48,22 @@ def decode(data):
     return np.ascontiguousarray(audio, dtype=np.float32)
 
 
+def rendre_la_memoire():
+    """Le calcul d'un long audio prend plusieurs centaines de Mo, que la bibliothèque C garde ensuite pour
+    elle : les rendre laisse la place aux autres modèles. glibc seulement (ni Windows, ni Android)."""
+    try:
+        ctypes.CDLL(None).malloc_trim(0)
+    except (AttributeError, OSError, TypeError):
+        pass
+
+
 def transcribe(pcm, language, clean=False):
     with LOCK:
-        return SESSION.run(pcm, language=language,
-                           transcript_style="clean" if clean else "default").text.strip()
+        try:
+            return SESSION.run(pcm, language=language,
+                               transcript_style="clean" if clean else "default").text.strip()
+        finally:
+            rendre_la_memoire()
 
 
 class Handler(BaseHTTPRequestHandler):

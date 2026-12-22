@@ -2,6 +2,7 @@
 Description=Panneau web de l'Orange Pi (etat des services, memoire)
 
 [Service]
+Environment=MOAWEE_LAUNCHER=own
 ExecStart=/usr/bin/python3 /home/orangepi/panneau/serveur.py
 Restart=on-failure
 

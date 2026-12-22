@@ -31,7 +31,19 @@ check("Start loads the engine", said === "Speech to text is ready." && same(awai
 said = await press("#charger");
 check("Load all: everything but the chat", same(await up(), ["stt", "translation", "tts"]), [said, await up()]);
 said = await press(button("llm", "power"));
-check("the chat takes the place of the translation", same(await up(), ["llm", "stt", "tts"]), [said, await up()]);
+check("the chat joins the translation: this machine's memory takes both", same(await up(), ["llm", "stt", "translation", "tts"]), [said, await up()]);
+const line = c => js(`document.querySelector('${card(c)} .mesure .doux').textContent`);
+check("the card says how long the model took to load", /^Loads in [\d.]+ s here$/.test(await line("llm")), await line("llm"));
+await clic(`${card("llm")} .mesure button`); await pause(200);
+check("a benchmark is asked first", (await js("$('question').open")) && /Measure LFM3 1.7B\?/.test(await js("$('q-titre').textContent")), null);
+await clic("#q-non");
+await clic(`${card("llm")} .mesure button`); await pause(200);
+said = await press("#q-oui");
+const cores = (await js("dernier.systeme.coeurs")), best = Math.max(1, Math.floor(cores / 4) || 1);
+check("the benchmark keeps the fastest settings, and the models are back", /^LFM3 1\.7B: writes [\d.]+ and reads \d+ tokens a second, best with \d+ and \d+ threads\. These settings are used from now on\.$/.test(said) &&
+  said.includes(`and ${cores} threads`) && same(await up(), ["llm", "stt", "translation", "tts"]), [said, best, await up()]);
+check("the card shows them", /tokens\/s$/.test(await line("llm")), await line("llm"));
+await capture(`${BENCH}/engines-measured.png`);
 said = await choose("llm", "qwen3.5-2b");
 check("another chat model, loaded at once", said === "Chat is set to Qwen3.5 2B." && (await state()).llm.model === "qwen3.5-2b" && (await up()).includes("llm"), [said, await state()]);
 said = await choose("tts", "piper|tom");

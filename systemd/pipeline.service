@@ -2,8 +2,13 @@
 Description=Passerelle MoaWee (adresse unique), 0.0.0.0:8884
 
 [Service]
-# La passerelle charge et décharge elle-même les modèles de texte.
-Environment=MOAWEE_PILOTE=1
+# The gateway starts and stops the engines itself, as its own processes: as many models loaded as the
+# memory takes, with the settings measured on the machine. The services voix, plamo, chat and
+# transcription are then unused: leave them disabled.
+Environment=MOAWEE_PILOTE=1 MOAWEE_LAUNCHER=own
+# An engine the kernel kills for lack of memory does not take the gateway with it; one limit for all.
+OOMPolicy=continue
+MemoryMax=3400M
 # Facultatif : MOAWEE_CLE, MOAWEE_ORIGINES (voir FORMAT.md)
 EnvironmentFile=-%h/pipeline/pipeline.env
 ExecStart=/usr/bin/python3 %h/pipeline/passerelle.py

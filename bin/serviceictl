@@ -25,6 +25,45 @@ case "$CMD" in
     *) echo "nom de commande inconnu : $CMD"; exit 2 ;;
 esac
 
+# When the gateway holds the engines itself (MOAWEE_LAUNCHER=own in pipeline.service), these commands
+# ask it: starting the systemd service would run two of them at once.
+if [ "$CMD" != panneauctl ] && systemctl --user show pipeline.service -p Environment --value 2>/dev/null | grep -q MOAWEE_LAUNCHER=own; then
+    exec python3 - "$CMD" "$NOM" "$@" <<'PY'
+import json, sys, urllib.error, urllib.request
+cmd, nom, *args = sys.argv[1:]
+canal = {"voixctl": "tts", "plamoctl": "translation", "chatctl": "llm", "transcriptionctl": "stt"}[cmd]
+courts = {"lfm": "lfm3-1.7b", "qwen": "qwen3.5-2b", "ministral": "ministral-3-3b", "gemma": "gemma-4-e2b"}
+def demander(corps=None):
+    adresse = "http://127.0.0.1:8884/moawee/v1/" + ("capabilities" if corps is None else "channels/" + canal)
+    requete = urllib.request.Request(adresse, None if corps is None else json.dumps(corps).encode(),
+                                     {"Content-Type": "application/json"}, method="GET" if corps is None else "PUT")
+    try:
+        with urllib.request.urlopen(requete, timeout=240) as reponse:
+            return json.load(reponse)
+    except urllib.error.HTTPError as erreur:
+        sys.exit(json.load(erreur)["error"]["message"])
+    except OSError as erreur:
+        sys.exit(f"The gateway is not answering ({erreur}): systemctl --user status pipeline")
+action, choix = (args + ["", ""])[:2]
+if action == "status":
+    c = demander()["channels"].get(canal) or sys.exit(f"{nom}: no model on this machine")
+    memoire = f", {c['memory_used_mb']} MB" if c.get("memory_used_mb") else ""
+    print(f"{nom} ({c.get('voice') or c['model']}) : {'running' if c['running'] else 'stopped'}{memoire}"
+          f" · loaded: {'at start' if c['warm'] else 'on demand'}")
+elif action == "choisir" and choix:
+    corps = {"model": "kokoro" if choix == "kokoro" else "piper", "voice": choix} if canal == "tts" else {"model": courts.get(choix, choix)}
+    c = demander(corps)
+    print(f"{nom} : {c.get('voice') or c['model']} chosen")
+else:
+    corps, dit = {"on": ({"loaded": True}, "ready"), "off": ({"loaded": False}, "stopped"), "redemarrer": ({"restart": True}, "ready"),
+                  "activer": ({"warm": True}, "loaded, and at every start"), "desactiver": ({"warm": False, "loaded": False}, "stopped, loaded on demand"),
+                  "demarrage": ({"warm": choix == "oui"}, f"at start: {'yes' if choix == 'oui' else 'no'}")}.get(action, (None, ""))
+    if corps is None:
+        sys.exit(f"Usage: {cmd} {{on|off|redemarrer|activer|desactiver|choisir|status}}")
+    print("\n".join([f"{nom} : {dit}", *demander(corps).get("warnings", [])]))
+PY
+fi
+
 detail() {
     case "$CMD" in
         voixctl)

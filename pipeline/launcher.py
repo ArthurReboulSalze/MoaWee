@@ -164,10 +164,10 @@ class Job:
 
 class Launcher:
     """run("start" | "stop" | "restart", unit), as systemctl would. `what(unit)` gives its command.
-    `together`: groups of units of which only one runs at a time, as Conflicts= says to systemd."""
+    What may run together is the gateway's business."""
 
-    def __init__(self, what, folder, together=()):
-        self.what, self.folder, self.together = what, Path(folder), together
+    def __init__(self, what, folder):
+        self.what, self.folder = what, Path(folder)
         self.running = {}       # unit -> (process, its job on Windows)
         self.lock = threading.RLock()
         self.mark = "MOAWEE_ENGINE=" + secrets.token_hex(8)  # tells our engines from any other process
@@ -187,10 +187,6 @@ class Launcher:
             return
         self.running.pop(unit, None)
         arguments, env, cores = self.what(unit)
-        for group in self.together:
-            for other in group if unit in group else ():
-                if other != unit:
-                    self.stop(other)
         name, _, value = self.mark.partition("=")
         options = {"creationflags": 0x08000000} if WINDOWS else {"start_new_session": True}  # no window; its own group
         self.folder.mkdir(parents=True, exist_ok=True)

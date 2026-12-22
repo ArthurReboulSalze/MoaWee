@@ -43,8 +43,10 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlencode, urlsplit
 
-import connections  # next to this file: the folder is deployed as it is
+import benchmark  # next to this file: the folder is deployed as it is
+import connections
 import launcher
+import measures
 import network
 
 VERSION = "0.2.0"  # of this server: /health and /v1/capabilities give it
@@ -168,7 +170,7 @@ ALIAS.update(ROLE)
 ALIAS.update({nom: role_de(nom) for nom in MODELES if nom not in MODELES_DISCUSSION})
 # La transcription et la voix, chargées en même temps que le texte (voix : plusieurs langues).
 COMBO_MO = {ROLE[canal]: MODELES[CANAUX[canal]["default"]]["memory_mb"] for canal in ("stt", "tts")}
-RESERVE_MO = 700  # système, Hermès et un peu de cache, qui ne se libèrent pas
+RESERVE_MO = 700  # système, Hermès et un peu de cache, qui ne se libèrent pas (mesuré ailleurs : reserver())
 MARGE_MO = 300    # gardée libre au chargement, pour ne pas finir dans le swap
 
 
@@ -219,7 +221,8 @@ def machine():
                    if memoire <= limite), "large")
     # One name per architecture, whatever the system calls it.
     return {"os": platform.system().lower(), "arch": {"amd64": "x86_64", "arm64": "aarch64"}.get(arch, arch),
-            "cores": os.cpu_count() or 1, "memory_mb": memoire, "memory_free_mb": libre, "tier": palier}
+            "cores": os.cpu_count() or 1, "memory_mb": memoire, "memory_free_mb": libre, "tier": palier,
+            **({"storage": mesures().storage} if mesures().storage else {})}
 
 
 def est_lourd(nom):
@@ -261,6 +264,7 @@ ETATS = None
 # gateway's own children elsewhere (MOAWEE_LAUNCHER=own).
 SYSTEMD = (os.environ.get("MOAWEE_LAUNCHER") or ("systemd" if shutil.which("systemctl") else "own")) == "systemd"
 LANCEUR = None  # the launcher of those children, made at its first use
+MESURES = None  # what this machine takes to load each model, read at its first use
 RESEAU = None      # this machine's keys and its place among others (network.py), made at its first use
 CONNEXIONS = None  # other programs' APIs that serve channels, read once like the states
 VERROU_TEXTE = threading.RLock()  # les changements de modèle, et les demandes de texte, une à une
@@ -547,22 +551,116 @@ def systemctl(action, unite):
 def lanceur():
     global LANCEUR
     if LANCEUR is None:
-        LANCEUR = launcher.Launcher(commande, FICHIER_ETAT.parent / "engines",
-                                    together=[[UNITES[texte] for texte in TEXTES]])
+        LANCEUR = launcher.Launcher(commande, FICHIER_ETAT.parent / "engines")
     return LANCEUR
+
+
+def mesures():
+    global MESURES
+    if MESURES is None:
+        MESURES = measures.Measures(os.environ.get("MOAWEE_MEASURES") or FICHIER_ETAT.parent / "measures.json")
+    return MESURES
+
+
+BANC = threading.Lock()  # one benchmark at a time
+
+
+def evaluer(nom):
+    """Measures a model of this machine, alone in memory: the engines that run leave, and come back after.
+    The requests wait meanwhile. Returns what was kept."""
+    modele, unite = MODELES[nom], "benchmark"
+    if not PILOTE or not installe(nom):
+        raise Erreur(404 if PILOTE else 409, "model_not_found" if PILOTE else "not_managed",
+                     f"{nom} is not on the machine" if PILOTE else "this gateway does not start the engines")
+    tenus = [CANAUX[canal]["name"] for canal in CANAUX if verrouille(ROLE[canal])]
+    if tenus:
+        raise Erreur(409, "channel_locked", f"{enumere(tenus)} {'is' if len(tenus) == 1 else 'are'} locked: a benchmark "
+                                            "needs the machine to itself, unlock first.")
+    if not BANC.acquire(blocking=False):
+        raise Erreur(409, "benchmark_running", "a benchmark is already running")
+    try:
+        with VERROU_TEXTE, sans_demande():
+            presents = [role for role in UNITES if pret(role)]
+            for role in presents:
+                systemctl("stop", UNITES[role])
+            with socket.socket() as libre:
+                libre.bind(("127.0.0.1", 0))
+                port = libre.getsockname()[1]
+            essai = {}
+            moteurs = launcher.Launcher(lambda _: depart_de(nom, port, voix_reglee() if "tts" in modele["channels"] else "",
+                                                            essai), FICHIER_ETAT.parent / "engines")
+            try:
+                son = parole(moteurs, port, essai) if modele["engine"] == "transcribe.cpp" else None
+                garde, temps = benchmark.run(modele["engine"], port, moteurs, unite,
+                                             lambda voulu: (essai.clear(), essai.update(voulu)), son)
+            except benchmark.Failed as erreur:
+                raise Erreur(503, "benchmark_failed", f"{nom} could not be measured: {erreur}") from None
+            finally:
+                moteurs.close()
+                for role in presents:
+                    systemctl("start", UNITES[role])
+                for role in presents:  # over when they are back
+                    try:
+                        attendre(role, noter=False)
+                    except Erreur as erreur:
+                        print(f"echec : after a benchmark: {erreur.message}", flush=True)
+        mesures().loaded(nom, temps[0])  # the next ones found the file in memory
+        mesures().keep(nom, **dict({"cores": None}, **garde), date=time.strftime("%Y-%m-%d"))
+        return dict(mesures().of(nom), tried=garde["tried"])
+    finally:
+        BANC.release()
+
+
+def parole(moteurs, port, essai):
+    """A sentence said by this machine's own voice, to measure how fast it listens; None without a voice."""
+    if not installe("piper"):
+        return None
+    dire = launcher.Launcher(lambda _: depart_de("piper", port, voix_reglee(), {"read": len(launcher.available_cores())}),
+                             moteurs.folder)
+    try:
+        dire.run("start", "benchmark-voice")
+        benchmark.until_ready(port, lambda: dire.failed("benchmark-voice"))
+        return benchmark.work("piper", port, None)["audio"]
+    except (benchmark.Failed, OSError, ValueError):
+        return None
+    finally:
+        dire.close()
+
+
+def reserver():
+    """What the system and everything else keep for themselves: measured before any engine runs, where the
+    gateway holds them. A phone keeps close to 2 GB, a board 700 MB."""
+    global RESERVE_MO, LOURDS
+    RESERVE_MO = max(RESERVE_MO, memoire_totale() - memoire_libre())
+    LOURDS = {nom for nom in CATALOGUE if est_lourd(nom)}
 
 
 def commande(unite):
     """What starts a service that systemd does not hold: its channel's model, on its port."""
     canal = next(CANAL[role] for role, nom in UNITES.items() if nom == unite)
-    nom = modele_du_service(canal) or (MODELE_PAR_DEFAUT if not fichier_discussion() else None)
+    nom = modele_regle(canal)
     if not nom:
         raise launcher.EngineError(f"{fichier_discussion()} is not a model of the catalogue")
     if not installe(nom):
         raise launcher.EngineError(f"the files of {nom} are not in {dossier(nom)}")
-    machine_dite = launcher.read_machine(os.environ.get("MOAWEE_MACHINE") or FICHIER_ETAT.parent / "machine.json")
-    return launcher.command(nom, MODELES[nom], MAISON, dossier(nom), urlsplit(SERVICES[ROLE[canal]]).port,
-                            machine_dite, Path(__file__).resolve().parents[1], voix_reglee() if canal == "tts" else "")
+    return depart_de(nom, urlsplit(SERVICES[ROLE[canal]]).port, voix_reglee() if canal == "tts" else "")
+
+
+def machine_dite():
+    """What the owner of the machine wrote in its machine file."""
+    return launcher.read_machine(os.environ.get("MOAWEE_MACHINE") or FICHIER_ETAT.parent / "machine.json")
+
+
+def depart_de(nom, port, voix="", essai=None):
+    """What starts a model's engine on a port, with the settings of the machine file, else those the
+    benchmark kept; `essai`: the setting it is trying now."""
+    dite = machine_dite()
+    trouve = essai or mesures().of(nom)
+    fils = {cle: trouve[cle] for cle in ("write", "read") if cle in trouve} if essai else trouve.get("threads")
+    for cle, valeur in (("threads", fils), ("cores", trouve.get("cores"))):
+        if essai or nom not in (dite.get(cle) or {}):
+            dite[cle] = {**(dite.get(cle) or {}), nom: valeur}
+    return launcher.command(nom, MODELES[nom], MAISON, dossier(nom), port, dite, Path(__file__).resolve().parents[1], voix)
 
 
 def voix_reglee():
@@ -626,6 +724,12 @@ def modele_du_service(canal):
     return CANAUX[canal]["default"]
 
 
+def modele_regle(canal):
+    """Model a channel's engine loads when it starts: the one chosen, or the default one when none was;
+    None for a file the catalogue does not know."""
+    return modele_du_service(canal) or (CANAUX[canal]["default"] if not fichier_discussion() else None)
+
+
 def modele_actif(canal):
     """Model that a request naming only the channel gets."""
     nom = modele_du_service(canal)
@@ -638,15 +742,20 @@ def lourd_charge():
     return fichier_discussion() in lourds and pret("discussion")
 
 
-def attendre(role):
-    limite = time.monotonic() + DELAI_CHARGEMENT
+def attendre(role, noter=True):
+    """Waits for an engine that has just been started, and notes how long its model takes on this machine."""
+    depart = time.monotonic()
+    limite = depart + DELAI_CHARGEMENT
     while not pret(role):
         if time.monotonic() > limite:
             raise Erreur(503, "model_loading", f"{role} : modèle trop long à charger")
         mort = None if SYSTEMD or not LANCEUR else LANCEUR.failed(UNITES[role])
         if mort:  # no need to wait for an engine that is gone
             raise panne_systeme(role, mort)
-        time.sleep(0.5)
+        time.sleep(0.2)
+    nom = modele_regle(CANAL[role])
+    if nom and noter:
+        mesures().loaded(nom, time.monotonic() - depart)
 
 
 def panne_systeme(role, erreur):
@@ -687,14 +796,16 @@ def ramener(role):
         return
     besoin = COMBO_MO[role] + MARGE_MO
     try:
-        if lourd_charge() or memoire_libre() < besoin:
+        if SYSTEMD and (lourd_charge() or memoire_libre() < besoin):
             # Le modèle de texte se rechargera à sa prochaine demande.
             for texte in TEXTES:
                 if pret(texte) and not verrouille(texte):
                     systemctl("stop", UNITES[texte])
+        elif not SYSTEMD:
+            faire_place(role, besoin)
         libre = memoire_libre()
         tenus = sum(occupe(texte) for texte in TEXTES if tenu(texte))
-        if libre < besoin or tenus and lourd_charge():
+        if libre < besoin or SYSTEMD and tenus and lourd_charge():
             if tenus:  # a locked text model stays: the refusal says so, with the figures
                 raise refus("model_locked" if besoin <= libre + tenus else "insufficient_memory",
                             modele_actif(CANAL[role]), besoin, f"{libre} MB are free")
@@ -705,6 +816,32 @@ def ramener(role):
     except (subprocess.SubprocessError, OSError) as erreur:
         raise panne_systeme(role, erreur) from None
     attendre(role)
+
+
+def faire_place(role, besoin):
+    """Where the gateway holds the engines, as many models stay loaded as the memory takes. When one more
+    needs room, those that are not locked leave one by one until there is enough: the ones kept warm last,
+    and first the quickest to load again on this machine. Under VERROU_TEXTE."""
+    def cout(autre):
+        nom = modele_du_service(CANAL[autre]) or modele_actif(CANAL[autre])
+        return etats()[CANAL[autre]]["warm"], mesures().load_s(nom, poids(nom)) or MODELES[nom]["memory_mb"] / 100
+
+    partants = [autre for autre in UNITES if autre != role and pret(autre) and not verrouille(autre)]
+    if memoire_libre() >= besoin or not partants:
+        return
+    with sans_demande():
+        for autre in sorted(partants, key=cout):
+            if memoire_libre() >= besoin:
+                break
+            systemctl("stop", UNITES[autre])
+
+
+def poids(nom):
+    """Bytes of a model's files on this machine."""
+    try:
+        return sum(dossier(nom).joinpath(fichier).stat().st_size for fichier in MODELES[nom].get("files", ()))
+    except OSError:
+        return 0
 
 
 @contextmanager
@@ -794,8 +931,8 @@ def preparer(role, fichier=None):
         if changer and not CHAT.joinpath("models", fichier).is_file():
             raise Erreur(404, "model_not_found", "ce modèle n'est pas sur la machine")
         if changer or not pret(role):
-            # Starting or changing a text model stops the other one, and the one it replaces.
-            bloque = autre if tenu(autre) else role if (
+            # Changing a text model stops the one it replaces, and under systemd starting one stops the other.
+            bloque = autre if SYSTEMD and tenu(autre) else role if (
                 changer and verrouille(role) and fichier != MODELES_DISCUSSION[modele_actif("llm")]) else None
             if bloque:
                 voulu, canal = fichier or fichier_discussion(), CANAL[bloque]
@@ -803,7 +940,12 @@ def preparer(role, fichier=None):
                 raise refus("model_locked", nom, pic_de(role, voulu) + MARGE_MO, f"{memoire_libre()} MB are free",
                             f"{CANAUX[canal]['name']} is locked on {modele_actif(canal)}, and this machine holds "
                             "one text model at a time: unlock it first.")
-            if place_pour(role, fichier or fichier_discussion()) == "seul":
+            place = place_pour(role, fichier or fichier_discussion())
+            if not SYSTEMD:
+                if changer and pret(role):
+                    systemctl("stop", UNITES[role])
+                faire_place(role, pic_de(role, fichier or fichier_discussion()) + MARGE_MO)
+            elif place == "seul":
                 liberer_pour_un_gros_modele()
             else:
                 systemctl("stop", UNITES[autre])
@@ -813,7 +955,7 @@ def preparer(role, fichier=None):
                 CHAT.joinpath("chat.env").write_text(f"MODELE={fichier}\n", encoding="utf-8")
             systemctl("restart" if changer else "start", UNITES[role])
             attendre(role)
-        elif pret(autre) and not verrouille(autre):  # allumé à la main : le décharger rend sa mémoire
+        elif SYSTEMD and pret(autre) and not verrouille(autre):  # allumé à la main : le décharger rend sa mémoire
             systemctl("stop", UNITES[autre])
     except (subprocess.SubprocessError, OSError) as erreur:
         raise panne_systeme(role, erreur) from None
@@ -869,7 +1011,10 @@ def tenue(canal):
     running, also while a connection serves the channel; the memory it holds, where the system says it."""
     unite = UNITES[ROLE[canal]]
     memoire = LANCEUR.memory(unite) if LANCEUR and not SYSTEMD else None
-    return {"managed": True, "running": pret(ROLE[canal]), **({"memory_used_mb": memoire} if memoire else {}),
+    nom = modele_actif(canal)
+    temps, mesure = mesures().load_s(nom, poids(nom)), mesures().of(nom)
+    return {"managed": True, "running": pret(ROLE[canal]), **({"load_s": temps} if temps else {}),
+            **({"measured": mesure} if mesure else {}), **({"memory_used_mb": memoire} if memoire else {}),
             **({"voice": voix_reglee() or next(iter(MODELES[modele_actif(canal)]["voices"]))} if canal == "tts" else {})}
 
 
@@ -939,12 +1084,12 @@ def obstacle(canal):
         return Erreur(404, "model_not_found", f"{nom} is not on the machine")
     besoin, reste = MODELES[nom]["memory_mb"] + MARGE_MO, memoire_libre()
     libre = f"{reste} MB are free"
-    if role in TEXTES:
+    if SYSTEMD and role in TEXTES:
         gene = next((CANAUX[CANAL[texte]]["name"] for texte in TEXTES if pret(texte)), None)
         if gene:  # the other text model, or another chat model: starting this one would stop it
             return refus("insufficient_memory", nom, besoin, libre, f"{gene} is loaded, and this machine "
                          "holds one text model at a time: it has to be unloaded first.")
-    elif lourd_charge():
+    elif SYSTEMD and lourd_charge():
         return refus("insufficient_memory", nom, besoin, libre, f"{CANAUX['llm']['name']} holds a model "
                      "that only fits alone: it has to be unloaded first.")
     if besoin > reste:
@@ -974,7 +1119,7 @@ def consequences(verrous, total):
         if canal in verrous or connecte(canal) or not installe(nom) or nom in map(modele_actif, verrous):
             continue
         besoin = MODELES[nom]["memory_mb"] + MARGE_MO
-        if ROLE[canal] in TEXTES and texte:
+        if SYSTEMD and ROLE[canal] in TEXTES and texte:
             avertis.append(f"{nomme(canal)} cannot be served while {CANAUX[texte]['name']} is locked: "
                            "this machine holds one text model at a time.")
         elif besoin > reste:
@@ -983,13 +1128,16 @@ def consequences(verrous, total):
                            f"and {reste} MB are left of this machine's {memoire_totale()} MB.")
         else:
             autres.append(canal)
-    # The two text models never stay together: they count as the larger one.
+    # Under systemd the two text models never stay together: they count as the larger one.
     besoins = [MODELES[modele_actif(canal)]["memory_mb"] for canal in autres]
-    textes = [besoin for canal, besoin in zip(autres, besoins) if ROLE[canal] in TEXTES]
+    textes = [besoin for canal, besoin in zip(autres, besoins) if ROLE[canal] in TEXTES] if SYSTEMD else []
     if len(autres) > 1 and sum(besoins) - sum(textes) + max(textes, default=0) + MARGE_MO > reste:
+        temps = {canal: mesures().load_s(modele_actif(canal), poids(modele_actif(canal))) for canal in autres}
+        dits = [f"{CANAUX[canal]['name']} {temps[canal]:g} s" for canal in autres if temps[canal]]
         avertis.append(f"{enumere([nomme(canal) for canal in autres])} no longer fit together in the {reste} MB "
                        "left next to the locked models: each will be loaded when asked and unloaded for the "
-                       "others, which adds a loading time to the request.")
+                       "others, which adds a loading time to the request"
+                       + (f" (here: {enumere(dits)})." if dits else "."))
     return avertis
 
 
@@ -1064,6 +1212,10 @@ def rechauffer():
 
 def veiller():
     """Daemon thread: the warm channels are loaded at start, then looked at every VEILLE seconds."""
+    try:  # once in the life of the machine, and before any engine reads the same disk
+        mesures().read_storage(dossier(nom).joinpath(fichier) for nom, m in MODELES.items() for fichier in m.get("files", ()))
+    except OSError as erreur:
+        print(f"echec : speed of the disk: {erreur}", flush=True)
     while True:
         try:
             rechauffer()
@@ -1420,6 +1572,7 @@ def liste_modeles():
                 "loaded": nom in charges, "exclusive": seul,
                 # The states of the channels it is the active model of.
                 **({cle: any(etats()[c][cle] for c in actif) for cle in ("locked", "warm")} if actif else {}),
+                **({"measured": mesures().of(nom)} if mesures().of(nom) else {}),
                 **({"languages": modele["languages"]} if "languages" in modele else {}),
                 **({"voices": {voix: {"language": v["language"]} for voix, v in modele["voices"].items()}}
                    if "voices" in modele else {})}
@@ -1492,7 +1645,7 @@ class Handler(BaseHTTPRequestHandler):
         chemin = urlsplit(self.path).path.rstrip("/")
         chemin = chemin[len("/moawee"):] if chemin.startswith("/moawee/") else chemin
         reseau().check(self, admin=local(self.client_address[0]) and chemin.startswith(
-            ("/v1/capabilities", "/v1/models", "/v1/channels/", "/v1/connections", "/v1/keys", "/v1/nodes",
+            ("/v1/capabilities", "/v1/models", "/v1/channels/", "/v1/connections", "/v1/benchmarks", "/v1/keys", "/v1/nodes",
              "/v1/network")))
 
     def corps(self, maximum):
@@ -1627,6 +1780,18 @@ class Handler(BaseHTTPRequestHandler):
                 ARRETES.discard(canal)
             avertis = regler(canal, voulu) if voulu else []
             self.envoyer(200, dict(fiche_canal(canal), warnings=avertis))
+
+    def mesurer(self):
+        """POST /moawee/v1/benchmarks {"model"}: answers when it is over, a minute or two later."""
+        if not (local(self.client_address[0]) or network.from_host(self)):
+            raise Erreur(403, "local_only", "a benchmark is started from the machine itself only: use its "
+                                            "administration page")
+        nom = self.json().get("model")
+        if nom not in MODELES if isinstance(nom, str) else True:
+            raise Erreur(400, "invalid_body", "« model » names one of this machine's models, such as lfm3-1.7b")
+        # The settings of a systemd service, or of the machine file, go before what is found here.
+        self.envoyer(200, {"model": nom, "measured": evaluer(nom),
+                           "applied": not SYSTEMD and nom not in (machine_dite().get("threads") or {})})
 
     def administrer(self):
         """The connections, for a caller on the machine itself: the administration page relays the others."""
@@ -1796,7 +1961,7 @@ class Handler(BaseHTTPRequestHandler):
         essai = re.fullmatch(r"/moawee/v1/connections/([^/]+)/test", urlsplit(self.path).path.rstrip("/"))
         self.traiter({"/v1/audio/transcriptions": Handler.ecouter, "/v1/chat/completions": Handler.discuter,
                       "/v1/audio/speech": Handler.parler, "/v1/pipeline": Handler.pipeline,
-                      "/moawee/v1/connections": Handler.ajouter_connexion,
+                      "/moawee/v1/connections": Handler.ajouter_connexion, "/moawee/v1/benchmarks": Handler.mesurer,
                       **({essai.group(): lambda moi: moi.essayer_connexion(essai.group(1))} if essai else {})})
 
     def do_PUT(self):
@@ -1829,6 +1994,7 @@ if __name__ == "__main__":
     if PILOTE:
         if not SYSTEMD:  # the engines are this program's children: they leave with it
             lanceur().sweep()
+            reserver()
             atexit.register(lanceur().close)
             for signe in {signal.SIGTERM, getattr(signal, "SIGHUP", signal.SIGTERM)}:
                 signal.signal(signe, lambda *_: sys.exit(0))

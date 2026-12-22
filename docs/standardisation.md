@@ -112,7 +112,9 @@ stay accepted.
      administration page. This is also the first way MoaWee runs on Windows:
      the gateway and the page, with the models served by programs already
      installed there.
-2. **Machine profile and benchmark**
+2. **Machine profile and benchmark** (written on 22/12/2026: loading times,
+   speed of the disk, benchmark of the threads, and no fixed "one text model"
+   where the gateway holds the engines)
    - Memory, cores, architecture, OS and accelerators read at start, with
      named tiers that the model watch can reuse.
    - A **benchmark per model**, started from the administration page. It
