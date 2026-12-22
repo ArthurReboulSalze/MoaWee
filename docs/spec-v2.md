@@ -101,7 +101,7 @@ The channel entries of version 1 (`transcription`, `voix`) stay in the list.
   "server": "moawee",
   "version": "0.2.0",
   "spec": 2,
-  "machine": {"os": "linux", "arch": "aarch64", "cores": 8, "memory_mb": 3847, "tier": "tiny"},
+  "machine": {"os": "linux", "arch": "aarch64", "cores": 8, "memory_mb": 3847, "memory_free_mb": 1650, "tier": "tiny"},
   "channels": {
     "stt": {"name": "Speech to text", "model": "cohere-transcribe-2.0-nano", "models": ["cohere-transcribe-2.0-nano"],
             "streaming": "whole", "loaded": true, "locked": true, "warm": true},
@@ -142,7 +142,8 @@ The two combine: `warm` and `locked` together is "always there".
 
 `PUT /moawee/v1/channels/<channel>` with `{"locked": true}` and/or `{"warm": false}`
 sets them and returns the channel as in `/moawee/v1/capabilities`. It is accepted
-from the machine itself only: the administration page relays it.
+from the machine itself only: the administration page relays it. A node
+that has joined a host also accepts it from that host, over their link.
 
 **Memory decides.** MoaWee refuses, and says why with the figures, instead
 of obeying and running out of memory:
@@ -217,11 +218,22 @@ Rules:
 - `locked` and `warm` do not apply: MoaWee does not hold these models.
 
 **A connection is not a node.** A connection calls another program's API:
-MoaWee does not manage that program, count its memory or lock its models.
-Two MoaWee machines are not connected this way: they are linked as host and
-node, with pairing, and the host manages the node
-([network.md](network.md)). A node may have connections of its own, for
-instance a PC whose models run in LM Studio; their models are that node's.
+MoaWee does not manage that program, count its memory or lock its models,
+and the program knows nothing of MoaWee. A node is a MoaWee that has joined
+a host, with pairing, and is managed by it ([network.md](network.md)).
+
+- Another MoaWee can be either, never both for the same pair. Connected, it
+  stays independent, with its own clients and administration. As a node it
+  belongs to its host and closes to everyone else; a host refuses a
+  connection to one of its nodes.
+- When the other end is a MoaWee, only its own models are taken, not those
+  it gets through its own connections: two machines connected to each other
+  would otherwise list each other's lists without end.
+- A node may have connections of its own, for instance a PC whose models
+  run in LM Studio. Their models are that node's and keep their name
+  (`lmstudio/gemma-4-e4b`). The same name declared by two machines is the
+  same model in two places. A connection's `id` is unique on its machine
+  only.
 
 ## Choosing the active model
 
@@ -288,7 +300,24 @@ it. See the steps in [standardisation.md](standardisation.md).
   MoaWee's own under `/moawee/v1/` for `music` and `sound`. A job has an
   identifier, its progress can be followed again from where a client left
   off, and its result is fetched apart, so that it crosses a host like any
-  other request.
+  other request:
+  - `GET /moawee/v1/jobs/<id>`: `id`, `channel`, `model`, `status`
+    (`queued`, `running`, `completed`, `failed`, `cancelled`), `progress`
+    from 0 to 1, `outputs` (`index`, `type`, `bytes`), `error`.
+  - `GET /moawee/v1/jobs/<id>/events`: a stream whose events carry a
+    growing id; `Last-Event-ID` resumes after it. `job.progress`
+    (`progress`, `step`, `eta_s`), `job.preview`, `job.completed`,
+    `job.failed`. A finished job replays its last event.
+  - `GET /moawee/v1/jobs/<id>/content/<index>`: the file, with `Range`
+    accepted to resume a download. `DELETE /moawee/v1/jobs/<id>` cancels or
+    removes.
+  - Starting one: `POST /v1/videos` in OpenAI's shape, whose id is the
+    job's; `POST /v1/images/generations` in OpenAI's shape, answering when
+    done as OpenAI does, or at once with the job when `"background": true`;
+    `POST /moawee/v1/music/generations` and `/moawee/v1/sound/generations`,
+    which answer with the job.
+  - A job and its files stay on the machine that made them, 24 hours unless
+    set otherwise. A job is never restarted by itself.
 - **Stable names.** `locked`, `warm`, `awake`, `measured`, `storage` and
   `acceleration` are what a node reports to its host: they keep their name
   and meaning once implemented.

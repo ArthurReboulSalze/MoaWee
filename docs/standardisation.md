@@ -71,9 +71,9 @@ models nothing else knows; no `LICENSE`; tests cover the gateway only.
 ## Security
 
 MoaWee is used on a trusted home network, in clear, and that stays allowed.
-Three things are closed in order, each before what needs it. There is one
-list and one system of keys: [network.md](network.md), Security, is the
-reference, and its stage 0 is points 1 and 2 here.
+Three things are closed in order, each before what needs it. This list gives
+the order; point 3 is detailed in [network.md](network.md), for one machine
+as for several.
 
 1. **Engines answer the machine only.** Done on 22/12/2026: speech (8880)
    and speech to text (8882) listened on the whole network with no key; all
@@ -167,15 +167,16 @@ stay accepted.
      First served through connections to programs that already do it (WanGP
      for all four, FreeVideo for video and image), each model placed in its
      channel from the program's own description of it.
-7. **Several machines behind one address**
-   - The network of a host and its nodes, in [network.md](network.md), which
-     has its own stages. Its stage 1 (two machines at home, by hand) needs
-     only step 1 and can be tried as soon as a second board is there. Its
-     stage 2 onward (keys, TLS, pairing, the `moawee join` command) needs
-     the launcher of step 5; the phone and x86 nodes need steps 2 and 5.
-   - The administration page keeps room for it: a window showing the host
-     in the centre and its nodes around, and pairing.
-8. **Spec version 2 published**
+7. **Spec version 2 published**
    - English identifiers with the French ones kept as aliases, error messages
      in English with their codes unchanged (clients rely on the codes, not on
      the text), `FORMAT.md` replaced by `docs/spec-v2.md`.
+
+## Network
+
+Several machines behind one address, a host and its nodes, is a track of its
+own, designed in [network.md](network.md) with its stages and what each one
+needs from the steps above. Its first stage, two machines at home, is a
+connection from one MoaWee to another and needs nothing more than step 1.
+The administration page keeps room for its window: the host in the centre,
+its nodes around, and pairing.
