@@ -45,7 +45,7 @@ said = await press(button("stt", "restart"));
 check("Restart is not", said === "Speech to text is ready." && same(await up(), ["stt"]), said);
 await press(button("stt", "lock"));
 said = await press(button("translation", "warm"));
-check("Keep warm loads it now", said === "Translation is kept warm." && (await up()).includes("translation"), [said, await up()]);
+check("Keep warm loads it now, and the card says so", said === "Translation is kept warm." && (await up()).includes("translation") && (await state()).translation.on, [said, await up()]);
 await js("document.documentElement.scrollTop = 0"); await capture(`${BENCH}/engines-1280.png`);
 
 writeFileSync(`${BENCH}/home/chat/models/Qwen3.5-2B-Q4_0.gguf`, "damaged");

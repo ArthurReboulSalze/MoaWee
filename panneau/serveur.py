@@ -317,7 +317,7 @@ def retenir(canal, corps, reponse):
     """After a change the gateway accepted: the channel's states, without asking it again."""
     with VERROU_ETATS:
         etat_du_canal = dict(ETATS["canaux"].get(canal, {"locked": False, "warm": False}), **corps)
-        for champ in ("locked", "warm"):
+        for champ in ("locked", "warm", "running"):  # locking a channel or keeping it warm loads it
             if isinstance(reponse, dict) and isinstance(reponse.get(champ), bool):
                 etat_du_canal[champ] = reponse[champ]
         if isinstance(reponse, dict) and isinstance(reponse.get("model"), str):
