@@ -1600,7 +1600,9 @@ class Passerelle(unittest.TestCase):
         debut = time.monotonic()
         liste, canaux = self.liste(), self.canaux()
         self.assertLess(time.monotonic() - debut, 1.5)
-        self.assertEqual(relies.asking, {"lent", "eteint"})  # both are being asked meanwhile, once
+        # Both are asked meanwhile. Nothing listens at the second: Linux says so at once, Windows after 2 s.
+        self.assertIn("lent", relies.asking)
+        self.assertEqual(relies.asking | set(relies.seen), {"lent", "eteint"})
         self.assertEqual(len(liste), 10)  # the catalogue's models are all there
         self.assertEqual(canaux["llm"]["models"], ["lfm3-1.7b", "qwen3.5-2b", "ministral-3-3b", "gemma-4-e2b"])
         self.assertEqual(self.demander_modele("llm")[0].status, 200)
