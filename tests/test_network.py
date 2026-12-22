@@ -11,6 +11,7 @@ import os
 import shutil
 import socket
 import ssl
+import subprocess
 import sys
 import tempfile
 import threading
@@ -21,11 +22,12 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 RACINE = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(RACINE / "pipeline"))
+sys.path[:0] = [str(RACINE / "pipeline"), str(RACINE / "tests")]
 import connections  # noqa: E402
 import keys  # noqa: E402
 import network  # noqa: E402
 import tls  # noqa: E402
+from test_passerelle import demarrer, faux_service, formulaire  # noqa: E402
 
 network.BEAT = 0.3  # seconds between two signs of life: the tests do not wait for the real ones
 OPENSSL = shutil.which("openssl") or next((str(path) for path in (
@@ -97,7 +99,7 @@ class Machine:
 
     def serve(self, handler):
         """The node's own work: what it was asked, a stream, a refusal, a line cut in the middle."""
-        data = handler.json() if handler.command == "POST" else None
+        data = handler.json() if handler.command in ("POST", "PUT") else None
         self.seen.append((handler.path, data, network.from_host(handler), dict(handler.headers)))
         asked = (data or {}).get("model")
         if asked == "refused":
@@ -293,7 +295,6 @@ class Tls(Encrypted):
         self.assertEqual(list(self.folder.iterdir()), [])
 
     def test_the_fingerprint_is_the_one_openssl_gives(self):
-        import subprocess
         der = ssl.PEM_cert_to_DER_cert((self.made / "host.crt").read_text())
         public = subprocess.run([OPENSSL, "x509", "-in", str(self.made / "host.crt"), "-pubkey", "-noout"],
                                 capture_output=True, check=True).stdout
@@ -671,6 +672,15 @@ class Lines(Encrypted):
         self.node.ask("POST", "/v1/chat/completions", {"model": "piper"}, Host="host", **{"X-Forwarded-For": "host"})
         self.assertFalse(self.node.seen[-1][2])
 
+    def test_a_channel_of_a_node_is_set_from_the_host(self):
+        path = "/moawee/v1/nodes/pc/channels/tts"
+        self.assertEqual(self.host.ask("PUT", path, {"locked": True})[0], 200)
+        self.assertEqual(self.node.seen[-1][:3], ("/moawee/v1/channels/tts", {"locked": True}, True))
+        self.assertEqual(self.host.ask("PUT", path, {"model": "refused"}),
+                         (503, {"error": {"message": "refused needs 900 MB: 100 MB are free", "type": "server_error",
+                                          "code": "insufficient_memory"}}))
+        self.assertEqual(self.host.ask("PUT", "/moawee/v1/nodes/no/channels/tts", {"warm": True})[0], 404)
+
     def test_a_host_does_not_administer_a_node_by_its_line(self):
         host = self.host.network.host
         for path in ("/moawee/v1/keys", "/moawee/v1/network", "/moawee/v1/nodes"):
@@ -752,6 +762,102 @@ class Discovery(Encrypted):
     def test_nobody_answers(self):
         with unittest.mock.patch.object(network, "look", lambda *a: []):
             self.refused("host_not_found", self.machine("node").network.join, {"code": "x"})
+
+
+class Gateways(Encrypted):
+    """The real gateway, twice, as two machines run it: a host that has no engine, and a node that has
+    fake ones. They are paired by the command, and everything goes through the host."""
+
+    def gateway(self, name, **more):
+        port = self.ports.setdefault(name, free_port())
+        env = {key: value for key, value in os.environ.items() if not key.startswith("MOAWEE")}
+        env.update(PYTHONDONTWRITEBYTECODE="1", PYTHONIOENCODING="utf-8", MOAWEE_HOST="127.0.0.1",
+                   MOAWEE_PORT=str(port), MOAWEE_TLS_PORT=str(self.tls_port), MOAWEE_OPENSSL=OPENSSL,
+                   MOAWEE_STATE=str(self.folder / name / "state.json"), **more)
+        with open(self.folder / f"{name}.log", "ab") as log:
+            process = subprocess.Popen([sys.executable, str(RACINE / "pipeline" / "passerelle.py")], env=env,
+                                       stdout=log, stderr=log)
+        self.addCleanup(process.wait)
+        self.addCleanup(process.kill)
+        until(lambda: self.answers(name), 20)
+        return process
+
+    def answers(self, name):
+        with contextlib.suppress(OSError):
+            return self.ask(name, "GET", "/health")[0] == 200
+
+    def ask(self, name, method, path, body=None, mime="application/json"):
+        client = http.client.HTTPConnection("127.0.0.1", self.ports[name], timeout=30)
+        try:
+            client.request(method, path, json.dumps(body).encode() if isinstance(body, dict) else body,
+                           {"Content-Type": mime})
+            answer = client.getresponse()
+            return answer.status, answer.read()
+        finally:
+            client.close()
+
+    def command(self, name, *arguments):
+        env = dict(os.environ, MOAWEE_PORT=str(self.ports[name]), PYTHONIOENCODING="utf-8", PYTHONDONTWRITEBYTECODE="1")
+        env.pop("MOAWEE_CLE", None)
+        done = subprocess.run([sys.executable, str(RACINE / "pipeline" / "network.py"), *arguments], env=env,
+                              capture_output=True, timeout=60)
+        return done.returncode, (done.stdout + done.stderr).decode("utf-8")
+
+    def test_a_host_and_its_node(self):
+        self.ports, self.tls_port = {}, free_port()
+        engines = {}
+        for role in ("transcription", "traduction", "discussion", "voix"):
+            server = demarrer(faux_service(role))
+            self.addCleanup(server.server_close)
+            self.addCleanup(server.shutdown)
+            engines[f"MOAWEE_{role.upper()}"] = f"http://127.0.0.1:{server.server_address[1]}"
+        engines["MOAWEE_PILOTE"] = "0"
+        self.gateway("host", MOAWEE_HOME=str(self.folder / "nothing"), MOAWEE_PILOTE="1", MOAWEE_LAUNCHER="own")
+        node = self.gateway("node", **engines)
+        self.assertIn("standalone", self.command("host", "status")[1])
+
+        code = self.command("host", "code", "Phone")[1].splitlines()[0]
+        address = f"127.0.0.1:{self.tls_port}"
+        done, said = self.command("node", "join", code, address)
+        self.assertEqual((done, "phone" in said), (0, True), said)
+        self.assertEqual(self.command("node", "join", code, address)[0], 1)
+        until(lambda: b'"stt"' in self.ask("host", "GET", "/moawee/v1/capabilities")[1])
+        self.assertIn("phone: online", self.command("host", "status")[1])
+
+        whole = json.loads(self.ask("host", "GET", "/moawee/v1/capabilities")[1])
+        self.assertEqual((whole["role"], whole["nodes"], set(whole["channels"])),
+                         ("host", 1, {"stt", "tts", "translation", "llm"}))
+        names = [one["id"] for one in json.loads(self.ask("host", "GET", "/v1/models")[1])["data"]]
+        self.assertEqual(sorted(set(names)), sorted(names))
+        self.assertLess({"piper", "kokoro", "cohere-transcribe-2.0-nano", "lfm3-1.7b"}, set(names))
+
+        body, mime = formulaire(file=b"sound", model="stt", language="fr")
+        status, heard = self.ask("host", "POST", "/v1/audio/transcriptions", body, mime)
+        self.assertEqual((status, json.loads(heard)), (200, {"text": "Bonjour. Il fait beau."}))
+        self.assertEqual(self.ask("host", "POST", "/v1/audio/speech", {"model": "tts", "input": "Bonjour"}),
+                         (200, b"AUDIO:Bonjour"))
+        talk = {"stream": True, "messages": [{"role": "user", "content": "x"}]}
+        self.assertTrue(self.ask("host", "POST", "/v1/chat/completions", dict(talk, model="llm"))[1]
+                        .endswith(b"data: [DONE]\n\n"))
+        self.assertIn(b"Hello.", self.ask("host", "POST", "/v1/chat/completions", dict(talk, model="translation:en"))[1])
+        body, mime = formulaire(file=b"sound", translate="en", speak="1", stream="1")
+        chain = self.ask("host", "POST", "/v1/pipeline", body, mime)[1]
+        self.assertIn(b"speech.audio.delta", chain)
+        self.assertIn(b"pipeline.done", chain)
+
+        status, chosen = self.ask("host", "PUT", "/moawee/v1/channels/tts", {"model": "kokoro"})
+        self.assertEqual((status, json.loads(chosen).get("model")), (200, "kokoro"), chosen)
+        status, warm = self.ask("host", "PUT", "/moawee/v1/nodes/phone/channels/stt", {"warm": True})
+        self.assertEqual((status, json.loads(warm)["warm"]), (200, True))
+
+        node.kill()
+        node.wait()
+        status, gone = self.ask("host", "POST", "/v1/audio/speech", {"model": "tts", "input": "x"})
+        self.assertEqual((status, json.loads(gone)["error"]["code"]), (503, "node_offline"))
+        self.gateway("node", **engines)  # paired once, it comes back by itself
+        until(lambda: self.ask("host", "POST", "/v1/audio/speech", {"model": "tts", "input": "x"})[0] == 200, 30)
+        self.assertEqual(self.command("node", "leave")[0], 0)
+        self.assertNotIn("phone", self.command("host", "status")[1])
 
 
 if __name__ == "__main__":
