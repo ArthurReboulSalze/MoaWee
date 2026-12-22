@@ -1661,6 +1661,8 @@ class Handler(BaseHTTPRequestHandler):
              "/v1/network", "/v1/placement")))
 
     def corps(self, maximum):
+        if self.recu is not None:  # the same request, done again
+            return self.recu
         try:
             taille = int(self.headers.get("Content-Length", ""))
         except ValueError:
@@ -1670,7 +1672,7 @@ class Handler(BaseHTTPRequestHandler):
         corps = self.rfile.read(taille)
         if len(corps) < taille:
             raise Erreur(400, "invalid_body", "corps incomplet")
-        self.corps_lu = True
+        self.corps_lu, self.recu = True, corps
         return corps
 
     def json(self):
@@ -1713,7 +1715,7 @@ class Handler(BaseHTTPRequestHandler):
         self.envoyer(200, lire(connexion, reponse), mime)
 
     def traiter(self, routes):
-        self.commence, self.corps_lu, self.partiel = False, self.command == "GET", {}
+        self.commence, self.corps_lu, self.partiel, self.recu = False, self.command == "GET", {}, None
         try:
             try:
                 self.garde()
@@ -1724,7 +1726,14 @@ class Handler(BaseHTTPRequestHandler):
                 route = routes.get(chemin) or reseau().route(self.command, chemin)
                 if not route:
                     raise Erreur(404, "not_found", "chemin inconnu")
-                route(self)
+                try:
+                    route(self)
+                except connections.Error as erreur:  # a node vanished: this machine does its work, if told so
+                    if self.commence or chemin not in routes or not reseau().replaced(erreur):
+                        raise
+                    print(f"network: {erreur.message}: done again without it", flush=True)
+                    self.partiel = {}
+                    route(self)
             except (connections.Error, ConnectionError):
                 raise
             except Exception as erreur:  # une demande inattendue ne doit pas tuer la passerelle
@@ -1734,6 +1743,19 @@ class Handler(BaseHTTPRequestHandler):
             self.echec(erreur)
         except ConnectionError:  # client parti
             self.close_connection = True
+        finally:
+            self.recu = None  # up to 30 MB of audio, that a connection kept open would hold
+
+    def finir_de_lire(self):
+        """Closing on a body nobody read resets the connection, and the client may never see why it was
+        refused. A small one is read first; a large one is not worth it, nor a caller that keeps us waiting."""
+        try:
+            taille = int(self.headers.get("Content-Length") or 0)
+            if 0 < taille <= 65536:
+                self.connection.settimeout(1)
+                self.rfile.read(taille)
+        except (OSError, ValueError):
+            pass
 
     def echec(self, erreur):
         if erreur.http >= 500:
@@ -1744,6 +1766,7 @@ class Handler(BaseHTTPRequestHandler):
                 return
             if not self.corps_lu:  # sinon le corps non lu passerait pour la demande suivante
                 self.close_connection = True
+                self.finir_de_lire()
             self.envoyer(erreur.http, dict(self.partiel, error=erreur.body()))
         except OSError:
             self.close_connection = True

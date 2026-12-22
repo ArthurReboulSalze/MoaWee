@@ -11,6 +11,7 @@ import os
 import platform
 import re
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
@@ -482,6 +483,17 @@ class Passerelle(unittest.TestCase):
             self.assertIs(json.loads(self.json("/moawee/v1/benchmarks", {"model": "lfm3-1.7b"})[1])["applied"], False)
         fiche = next(m for m in json.loads(self.demander("GET", "/v1/models")[1])["data"] if m["id"] == "lfm3-1.7b")
         self.assertEqual((fiche["measured"]["load_s"], "tried" in fiche["measured"]), (5.4, False))
+
+    def test_a_refusal_is_read_even_when_the_body_was_not(self):
+        """Closed on an unread body, the connection was reset and the refusal lost, now and then."""
+        with socket.create_connection(self.passerelle.server_address[:2], timeout=5) as client:
+            client.sendall(b"POST /nowhere HTTP/1.1\r\nHost: x\r\nContent-Length: 20000\r\n\r\n")
+            time.sleep(0.1)
+            client.sendall(b"x" * 10000)
+            time.sleep(0.1)
+            client.sendall(b"x" * 10000)
+            time.sleep(0.1)
+            self.assertIn(b"404", client.recv(100))
 
     def test_what_threads_share_is_made_once(self):
         """Seen on a phone: its gateway was linked to its host and said it had none, after a start where two

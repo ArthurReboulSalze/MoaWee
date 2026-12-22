@@ -141,7 +141,12 @@ def free_port():
 
 def until(true, seconds=8):
     end = time.monotonic() + seconds
-    while not true():
+    while True:
+        try:
+            if true():
+                return
+        except PermissionError:  # Windows: a file read while it is replaced
+            pass
         if time.monotonic() > end:
             raise AssertionError("it did not happen in time")
         time.sleep(0.02)
