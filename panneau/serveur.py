@@ -76,6 +76,7 @@ DELAI_ETATS = 1      # seconds /api/etat may wait for the gateway
 FRAICHEUR = 3        # seconds its answer is kept
 RETENUE = 12         # seconds before asking again a gateway that did not answer, or is too old
 SURSIS = 60          # seconds what it last said holds while it is too busy to answer in time
+DELAI_BANC = 900     # a benchmark starts an engine several times
 DELAI_RELAIS = 240   # locking a channel loads its model: the gateway may take that long
 MAX_REPONSE = 200_000
 SANS_ETATS = {"ancienne": "Needs a newer gateway: this one cannot lock a channel or keep it warm.",
@@ -277,6 +278,7 @@ def etats_lus(code, reponse):
                     "models": [m for m in c["models"] if isinstance(m, str)] if isinstance(c.get("models"), list) else [],
                     "name": c["name"] if isinstance(c.get("name"), str) and c["name"] else None,
                     "managed": c.get("managed") is True, "running": c.get("running") is True,
+                    "load_s": c.get("load_s"), "measured": c["measured"] if isinstance(c.get("measured"), dict) else {},
                     "memory": c["memory_used_mb"] if isinstance(c.get("memory_used_mb"), int) else None}
             for canal, c in fiches.items()}
 
@@ -757,6 +759,11 @@ def canaux(services, voix, fichier_chat, cat, etats):
                  verrou=bool(etats.get(canal, {}).get("locked")), arme=bool(etats.get(canal, {}).get("warm")),
                  modele=None, modeles=[], choix=place and canal in ("tts", "llm"),
                  connecte=connecte, connectes=connectes)
+        # What this machine takes: seconds to load the model, and what its benchmark found.
+        tenu = etats.get(canal, {})
+        if tenu.get("managed") and (tenu.get("load_s") or tenu["measured"]):
+            c["mesure"] = dict(tenu["measured"], load_s=tenu.get("load_s"))
+        c["mesurable"] = bool(tenu.get("managed"))
         resultat[canal] = c
         if not cat or canal not in declares:
             continue
@@ -1044,6 +1051,8 @@ def agir(donnees):
             raise ValueError(f"unknown channel: {canal}")
         ok, sortie = regler(canal, donnees, cat)
         return {"ok": ok, "sortie": sortie}
+    if "canal" in donnees and donnees.get("mesurer") is True:
+        return mesurer(str(donnees["canal"]), cat)
     avant = ""
     if "canal" in donnees and "modele" in donnees:  # a channel's model: a catalogue id, or a connected model
         fini, avant = choix_relie(donnees, cat)
@@ -1071,6 +1080,26 @@ def agir(donnees):
         return {"ok": False, "sortie": "\n".join(s for s in (avant, non) if s)}
     ok, sortie = lancer(*cmd)
     return {"ok": ok, "sortie": "\n".join(s for s in (avant, sortie) if s)}
+
+
+def mesurer(canal, cat):
+    """{canal, mesurer: true}: the gateway measures the model this channel's own engine is set to."""
+    tenu = etats_passerelle()[1].get(canal, {})
+    modele = modele_propre(canal, cat)[0] if cat and canal in canaux_declares(cat) else None
+    if not (tenu.get("managed") and modele):
+        raise ValueError(f"nothing to measure on {canal}")
+    reponse, non = relayer("POST", "/benchmarks", {"model": modele}, DELAI_BANC)
+    if non:
+        return non
+    oublier()
+    m, nom = reponse.get("measured", {}), modeles_du_canal(cat, canal)[modele].get("name", modele)
+    fils = m.get("threads", {})
+    vitesse = (f"writes {m['write_tps']:g} and reads {m['read_tps']:g} tokens a second, best with {fils.get('write')} and "
+               f"{fils.get('read')} threads" if "write_tps" in m else
+               f"{m.get('realtime_factor', 0):g} times faster than real time, best with {fils.get('read')} threads")
+    suite = ("These settings are used from now on." if reponse.get("applied") else
+             "This machine has settings of its own for it, which go first: change them there.")
+    return {"ok": True, "sortie": f"{nom}: {vitesse}. {suite}"}
 
 
 def etat():

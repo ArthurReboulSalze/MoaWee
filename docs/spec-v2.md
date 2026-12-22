@@ -197,6 +197,30 @@ catalogue and an optional `~/.config/moawee/machine.json`:
 Without figures, the fast cores write and all of them read. Figures measured
 on known boards are in `catalogue/machines/`.
 
+## Measures
+
+Nothing is assumed of a machine that can be measured on it.
+
+- **Loading times.** Each time the gateway loads a model it notes how long it
+  took. `load_s` on a channel is what its model takes on this machine (the
+  median of the last five), or, before the first time, the least its file can
+  take at the speed of the disk (`storage.read_mb_s` in the machine block,
+  read once).
+- **Benchmark.** `POST /moawee/v1/benchmarks` with `{"model": "lfm3-1.7b"}`, from
+  the machine itself or a node's host, starts the model's engine with a few
+  settings, keeps the best, and uses it from then on (`applied`; false where a
+  machine file or a systemd service says otherwise). It answers when it is
+  over, a minute or two later; the other models leave meanwhile and come back.
+- **`measured`** on a model of `/v1/models` and on a channel: `load_s`, `threads`
+  (`write`, `read`), `cores` when the fast ones alone do better, `write_tps`,
+  `read_tps`, `realtime_factor` for `stt` and `tts`, `memory_mb`, `date`. A
+  machine file (above) goes before it.
+
+Where the gateway holds the engines, as many models stay loaded as the memory
+takes. When one more needs room, the models that are not locked leave one by
+one until there is enough: first the quickest to load again here, last those
+kept warm.
+
 ## Connections
 
 A channel's models need not run in MoaWee's own engines. A **connection**
@@ -352,15 +376,6 @@ error format, the `insufficient_memory` refusal, the optional key and the
 Not implemented yet; written here so that what is built now leaves room for
 it. See the steps in [standardisation.md](standardisation.md).
 
-- **`measured`** on each model of `/v1/models`: what the benchmark found on
-  this machine (`load_s`, `first_token_s`, `read_tps`, `write_tps`,
-  `memory_mb`, `realtime_factor` for `stt` and `tts`, the `settings` kept
-  and the date). `POST /moawee/v1/benchmarks` starts one and streams its
-  progress; like the channel states, it is accepted from the machine
-  itself, and on a node from its host over their link.
-- **`storage`** in the machine block of `/moawee/v1/capabilities`: the measured
-  read speed of the disk the models are on (`read_mb_s`), from which a
-  model's loading time is estimated when it has not been measured.
 - **`acceleration`** in the machine block of `/moawee/v1/capabilities`: one
   entry per accelerator the engines can use, `{"kind": "cuda", "device":
   "RTX 4070", "memory_mb": 12282, "memory_free_mb": 9100}`, with `kind`

@@ -92,6 +92,8 @@
   .relie .point { background:var(--rose); box-shadow:0 0 0 4px rgba(229,88,117,.16); }
   .relie .etat { color:var(--rose); border-color:rgba(229,88,117,.55); }
   .attente .etat { color:var(--doux); border-color:var(--bord); }
+  .mesure { display:flex; align-items:center; gap:8px 12px; flex-wrap:wrap; margin-top:10px; }
+  .mesure > span { flex:1; min-width:170px; }
   .faits { display:grid; grid-template-columns:1fr 1fr; gap:12px; }
   .faits dt { font-size:12px; color:var(--doux); }
   .faits dd { font-size:15px; font-weight:600; font-variant-numeric:tabular-nums; }
@@ -513,7 +515,10 @@ function carte(id, s) {
   c.choisir = el("button", {class:"primaire", text:"Choose", disabled:""});
   c.ligne = el("div", {class:"ligne"}, c.select, c.choisir);
   c.aide = el("div", {class:"doux"});
-  c.modele = el("div", {class:"modele"}, c.puces, c.ligne, c.aide);
+  c.dit = el("span", {class:"doux"});
+  c.banc = outil("pouls", "Benchmark", {title:"Measure this model on this machine and keep the best settings"}, () => demanderBanc(c));
+  c.mesure = el("div", {class:"mesure", hidden:true}, c.dit, c.banc);
+  c.modele = el("div", {class:"modele"}, c.puces, c.ligne, c.aide, c.mesure);
   c.select.onchange = () => majChoix(c);
   c.choisir.onclick = () => choisir(c);
   if (c.sorte === "relie") {  // no service of this machine: nothing to start, stop, lock or keep warm
@@ -669,6 +674,36 @@ function afficherAbsent(c, s, e) {
     : "What the catalogue lists for this channel.";
 }
 
+// The one dialog that asks before something is done.
+function poserQuestion(titre, texte, oui, faire) {
+  $("q-titre").textContent = titre;
+  $("q-texte").textContent = texte;
+  $("q-oui").textContent = oui;
+  $("q-form").onsubmit = ev => {
+    ev.preventDefault();
+    $("question").close();
+    faire();
+  };
+  $("question").showModal();
+}
+
+// What this machine takes, in a line: « Loads in 5.4 s here · writes 17, reads 87 tokens/s ».
+function mesureDite(m) {
+  if (!m) return "Not measured on this machine yet.";
+  const dits = [];
+  if (m.load_s) dits.push(`Loads in ${m.load_s} s here`);
+  if (m.write_tps) dits.push(`writes ${Math.round(m.write_tps)}, reads ${Math.round(m.read_tps)} tokens/s`);
+  if (m.realtime_factor) dits.push(`${m.realtime_factor}× real time`);
+  return dits.join(" · ");
+}
+
+// A benchmark takes the machine for a minute or two: asked first.
+function demanderBanc(c) {
+  const s = dernier.canaux[c.id], fiche = s.modeles.find(m => m.id === s.modele);
+  poserQuestion(`Measure ${fiche ? fiche.name : c.titre}?`, "It takes a minute or two, more on a small board. The models in memory leave " +
+    "meanwhile and come back after: requests wait until then.", "Measure", () => envoyer({canal:c.id, mesurer:true}, c));
+}
+
 function afficherCanal(c, s, e) {
   c.titre = s.nom;
   c.h3.textContent = s.nom;
@@ -717,6 +752,11 @@ function afficherCanal(c, s, e) {
     c.etat.textContent = attente ? "working…" : via ? "connected" : "no model";
   }
 
+  c.mesure.hidden = !s.mesurable || !!via;
+  if (!c.mesure.hidden) {
+    c.dit.textContent = mesureDite(s.mesure);
+    c.dit.title = s.mesure && s.mesure.date ? `Measured here on ${s.mesure.date}` : "";
+  }
   c.modele.hidden = !e.catalogue && !lies.length;
   if (c.modele.hidden) return;
   // The choices: this machine's own models, then those of each connection, under its name.
@@ -1045,18 +1085,12 @@ function cacher(k, m) {
 
 function retirer(k) {
   const pris = dernier ? Object.values(dernier.canaux).filter(s => s.connecte && s.connecte.connexion === k.id).map(s => s.nom) : [];
-  $("q-titre").textContent = `Remove ${k.nom}?`;
-  $("q-texte").textContent = "Its models leave the channels. The program itself is not touched, and can be connected again." +
-    (pris.length ? ` ${pris.join(", ")} ${pris.length > 1 ? "use" : "uses"} one of its models now.` : "");
-  $("q-form").onsubmit = ev => {
-    ev.preventDefault();
-    $("question").close();
-    changerConnexion("DELETE", adresseDe(k), undefined, r => {
+  poserQuestion(`Remove ${k.nom}?`, "Its models leave the channels. The program itself is not touched, and can be connected again." +
+    (pris.length ? ` ${pris.join(", ")} ${pris.length > 1 ? "use" : "uses"} one of its models now.` : ""), "Remove",
+    () => changerConnexion("DELETE", adresseDe(k), undefined, r => {
       if (r.ok) delete essais[k.id];
       toast(r.sortie, !r.ok);
-    });
-  };
-  $("question").showModal();
+    }));
 }
 
 // The form, for a new connection (k absent) or to edit one.

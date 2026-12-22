@@ -42,8 +42,8 @@ class Processes(unittest.TestCase):
         folder = tempfile.TemporaryDirectory(ignore_cleanup_errors=True) if sys.version_info >= (3, 10) else tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         self.folder = Path(folder.name) / "engines"
-        self.what = {unit: ([sys.executable, "-c", ENGINE], {"SEEN": unit}, None) for unit in ("chat.service", "plamo.service", "voix.service")}
-        self.launcher = launcher.Launcher(lambda unit: self.what[unit], self.folder, [["chat.service", "plamo.service"]])
+        self.what = {unit: ([sys.executable, "-c", ENGINE], {"SEEN": unit}, None) for unit in ("voix.service",)}
+        self.launcher = launcher.Launcher(lambda unit: self.what[unit], self.folder)
         self.addCleanup(self.launcher.close)
 
     def ask(self, unit):
@@ -73,11 +73,6 @@ class Processes(unittest.TestCase):
         until(lambda: self.gone(port))
         self.assertIsNone(self.launcher.failed("voix.service"))  # asked to stop: not a failure
         self.launcher.run("stop", "voix.service")  # nothing to stop: nothing happens
-
-    def test_one_text_model_at_a_time(self):
-        for unit in ("voix.service", "chat.service", "plamo.service"):
-            self.launcher.run("start", unit)
-        self.assertEqual([self.launcher.alive(u) for u in ("voix.service", "chat.service", "plamo.service")], [True, False, True])
 
     def test_an_engine_that_dies_says_why(self):
         self.what["voix.service"] = [sys.executable, "-c", "print('loading'); raise SystemExit('no such voice')"], {}, None
@@ -152,6 +147,7 @@ class Commands(unittest.TestCase):
             arguments = self.command(name, board)[0]
             chat = "llm" in model["channels"]
             self.assertEqual(self.option(arguments, "-t"), "6" if name == "ministral-3-3b" else "2")
+            self.assertEqual(self.option(arguments, "-tb"), "8")
             for word in [a for a in arguments if a.startswith("--")]:
                 self.assertIn(word, script if chat else unit, name)
             self.assertEqual((self.option(arguments, "--port"), self.option(arguments, "--host")), ("9001", "127.0.0.1"))

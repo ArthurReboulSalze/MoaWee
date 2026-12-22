@@ -25,6 +25,7 @@ from pathlib import Path
 RACINE = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(RACINE / "pipeline"))
 import connections  # noqa: E402
+os.environ.pop("MOAWEE_MEASURES", None)  # each test has its own file, next to its state
 import passerelle  # noqa: E402
 
 # What the tests expect is a machine that has its engines and the memory of the 4 GB board,
@@ -198,6 +199,8 @@ class Passerelle(unittest.TestCase):
         passerelle.FICHIER_ETAT = self.etat
         passerelle.ECHECS.clear()
         passerelle.ARRETES.clear()
+        passerelle.MESURES = None  # nothing measured
+        self.etat.with_name("measures.json").unlink(missing_ok=True)
         self.etats()  # nothing locked, nothing warm
         self.etat.with_name("connections.json").unlink(missing_ok=True)
         self.redemarrer()  # no connection, and never this machine's own
@@ -351,39 +354,146 @@ class Passerelle(unittest.TestCase):
     def demander_modele(self, modele):
         return self.json("/v1/chat/completions", {"model": modele, "messages": [{"role": "user", "content": "x"}]})
 
-    def test_without_systemd_the_gateway_starts_the_engines_itself(self):
-        _, dossier = self.piloter("traduction")
-        vus, morts = [], {}
+    def sans_systemd(self, *charges, memoire=3847, **options):
+        """machine(), where the gateway holds the engines: a fake launcher whose engines take memory."""
+        _, dossier = self.machine(*charges, memoire=memoire, **options)
+        test, prend = self, {"plamo.service": 750, "chat.service": 1500, "transcription.service": 450, "voix.service": 350}
 
         class Lanceur:
+            vus, morts = [], {}
+
             def run(self, action, unite):
-                vus.append((action, unite, passerelle.commande(unite)[1].get("VOIX") if action == "start" and
-                            unite == "voix.service" else None))
-                if not morts:
-                    (CHARGES.discard if action == "stop" else CHARGES.add)(
-                        next(role for role, nom in passerelle.UNITES.items() if nom == unite))
+                role = next(role for role, nom in passerelle.UNITES.items() if nom == unite)
+                self.vus.append(f"{action} {role}")
+                if action != "start" and role in CHARGES:
+                    CHARGES.discard(role)
+                    test.libre += prend[unite]
+                if action != "stop" and unite not in self.morts and role not in CHARGES:
+                    passerelle.commande(unite)
+                    CHARGES.add(role)
+                    test.libre -= prend[unite]
 
             def failed(self, unite):
-                return morts.get(unite)
+                return self.morts.get(unite)
 
             def alive(self, unite):
                 return True
 
-        remplacer = {"SYSTEMD": False, "LANCEUR": Lanceur(), "MAISON": dossier.parent, "systemctl": VRAI_SYSTEMCTL}
-        for nom, valeur in remplacer.items():
+            def memory(self, unite):
+                return prend[unite]
+
+        lanceur = Lanceur()
+        lanceur.vus, lanceur.morts = [], {}
+        for nom, valeur in {"SYSTEMD": False, "LANCEUR": lanceur, "MAISON": dossier.parent, "systemctl": VRAI_SYSTEMCTL}.items():
             self.addCleanup(setattr, passerelle, nom, getattr(passerelle, nom))
             setattr(passerelle, nom, valeur)
+        serveur = dossier.parent / "llama-server"
+        serveur.touch()
+        (self.etat.parent / "machine.json").write_text(json.dumps({"llama_server": str(serveur)}), encoding="utf-8")
+        self.addCleanup((self.etat.parent / "machine.json").unlink)
+        return lanceur, dossier
+
+    def test_without_systemd_the_gateway_starts_the_engines_itself(self):
+        lanceur, dossier = self.sans_systemd("traduction")
+        self.libre = 5000
         self.assertEqual(self.demander_modele("lfm3-1.7b")[0].status, 200)
-        self.assertEqual([v[:2] for v in vus], [("stop", "plamo.service"), ("start", "chat.service")])
+        self.assertEqual(lanceur.vus, ["start discussion"])  # the memory takes both text models: both stay
+        self.assertEqual(self.demander_modele("traduction:en")[0].status, 200)
+        self.assertEqual(lanceur.vus, ["start discussion"])
         # An engine that dies while it loads: said at once, with its last words, not after the longest wait.
         CHARGES.discard("discussion")
-        morts["chat.service"] = "it stopped with code 1: out of memory"
+        lanceur.morts["chat.service"] = "it stopped with code 1: out of memory"
         debut = time.monotonic()
         self.erreur(self.demander_modele("lfm3-1.7b"), 503, "service_unavailable")
         self.assertLess(time.monotonic() - debut, 5)
         # Its files are not there: the engine is not started, and the reason is given.
+        shutil.rmtree(dossier.parent / "piper")
         with self.assertRaisesRegex(passerelle.launcher.EngineError, "the files of piper are not in"):
             passerelle.commande("voix.service")
+
+    def test_room_is_made_with_what_loads_again_the_fastest(self):
+        lanceur, _ = self.sans_systemd("traduction")
+        for nom, temps in (("plamo-3-translate", 7), ("piper", 2), ("cohere-transcribe-2.0-nano", 1.6)):
+            passerelle.mesures().loaded(nom, temps)
+        self.libre = 1100  # 700 MB short of the chat model and its margin
+        self.assertEqual(self.demander_modele("lfm3-1.7b")[0].status, 200)
+        self.assertEqual(lanceur.vus, ["stop transcription", "stop voix", "start discussion"])
+        # What is kept warm leaves last, and what is locked never does.
+        for etats, partis in (({"stt": {"warm": True}}, ["stop voix", "stop traduction"]),
+                              ({"stt": {"locked": True}, "tts": {"locked": True}}, ["stop traduction"])):
+            CHARGES.clear()
+            CHARGES.update({"transcription", "voix", "traduction"})
+            self.libre = 1100
+            lanceur.vus.clear()
+            self.etats(**etats)
+            self.assertEqual(self.demander_modele("lfm3-1.7b")[0].status, 200)
+            self.assertEqual(lanceur.vus, [*partis, "start discussion"])
+        # A dictation that needs room takes it the same way, and a refusal keeps its figures.
+        CHARGES.clear()
+        CHARGES.add("discussion")
+        self.libre = 200
+        self.etats(llm={"locked": True})
+        self.assertEqual(self.refus(self.regler("stt", loaded=True))[:2], (503, "model_locked"))
+        self.etats()
+        lanceur.vus.clear()
+        self.assertEqual(self.regler("stt", loaded=True)[0], 200)
+        self.assertEqual(lanceur.vus, ["stop discussion", "start transcription"])
+
+    def test_the_time_each_model_takes_to_load_is_measured_and_said(self):
+        self.machine("traduction")
+        self.assertNotIn("load_s", self.canaux()["llm"])  # never loaded, and the speed of the disk is not known
+        self.assertEqual(self.demander_modele("lfm3-1.7b")[0].status, 200)
+        self.assertGreaterEqual(passerelle.mesures().load_s("lfm3-1.7b"), 0)
+        for temps in (5.4, 15.2, 5.6):
+            passerelle.mesures().loaded("lfm3-1.7b", temps)
+        self.assertEqual(self.canaux()["llm"]["load_s"], 5.5)
+        fiche = next(m for m in json.loads(self.demander("GET", "/v1/models")[1])["data"] if m["id"] == "lfm3-1.7b")
+        self.assertEqual(fiche["measured"], {"load_s": 5.5})
+        passerelle.MESURES = None  # the gateway starts again
+        self.assertEqual(self.canaux()["llm"]["load_s"], 5.5)
+
+    def test_a_benchmark_has_the_machine_to_itself_and_its_result_is_used(self):
+        lanceur, _ = self.sans_systemd("traduction")
+        vus = []
+
+        def mesure(moteur, port, moteurs, unite, regler, son):
+            regler({"write": 3, "read": 5})
+            vus.append((moteur, sorted(CHARGES & set(passerelle.UNITES)), moteurs.what(unite)[0]))
+            return {"threads": {"write": 3, "read": 5}, "write_tps": 9.1, "tried": [{"write": 3}]}, [5.4, 1.0]
+
+        with mock.patch.object(passerelle.benchmark, "run", mesure):
+            reponse, corps = self.json("/moawee/v1/benchmarks", {"model": "lfm3-1.7b"})
+            self.assertEqual((reponse.status, json.loads(corps)["measured"]["write_tps"]), (200, 9.1))
+            self.assertIs(json.loads(corps)["applied"], True)
+            self.assertEqual(vus[0][:2], ("llama.cpp", []))  # every engine had left
+            self.assertIn("traduction", CHARGES)             # and those that ran are back
+            for corps, attendu in (({"model": "nothing"}, (400, "invalid_body")), ({}, (400, "invalid_body"))):
+                self.assertEqual(self.refus(self.json("/moawee/v1/benchmarks", corps))[:2], attendu)
+            self.etats(stt={"locked": True})
+            self.assertEqual(self.refus(self.json("/moawee/v1/benchmarks", {"model": "lfm3-1.7b"}))[:2], (409, "channel_locked"))
+            self.etats()
+        commande = passerelle.depart_de("lfm3-1.7b", 9000)[0]
+        self.assertEqual((commande[commande.index("-t") + 1], commande[commande.index("-tb") + 1]), ("3", "5"))
+        fichier = self.etat.parent / "machine.json"  # what the machine's owner wrote goes first
+        fichier.write_text(json.dumps(dict(json.loads(fichier.read_text()), threads={"lfm3-1.7b": {"write": 6, "read": 7}})))
+        commande = passerelle.depart_de("lfm3-1.7b", 9000)[0]
+        self.assertEqual(commande[commande.index("-t") + 1], "6")
+        with mock.patch.object(passerelle.benchmark, "run", mesure):
+            self.assertIs(json.loads(self.json("/moawee/v1/benchmarks", {"model": "lfm3-1.7b"})[1])["applied"], False)
+        fiche = next(m for m in json.loads(self.demander("GET", "/v1/models")[1])["data"] if m["id"] == "lfm3-1.7b")
+        self.assertEqual((fiche["measured"]["load_s"], "tried" in fiche["measured"]), (5.4, False))
+
+    def test_the_reserve_is_what_the_machine_really_keeps(self):
+        self.machine(memoire=5529)
+        for nom in ("RESERVE_MO", "LOURDS"):
+            self.addCleanup(setattr, passerelle, nom, getattr(passerelle, nom))
+        self.libre = 3500  # a phone at rest, no engine running
+        passerelle.reserver()
+        self.assertEqual((passerelle.RESERVE_MO, passerelle.LOURDS), (2029, {"ministral-3-3b", "gemma-4-e2b"}))
+        self.libre = 5400
+        passerelle.RESERVE_MO = 700
+        passerelle.reserver()
+        self.assertEqual((passerelle.RESERVE_MO, passerelle.LOURDS), (700, set()))
 
     def test_traduire_decharge_la_discussion(self):
         commandes, _ = self.piloter("discussion")
