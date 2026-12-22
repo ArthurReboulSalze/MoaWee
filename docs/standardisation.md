@@ -55,6 +55,10 @@ roles), the gateway's error messages, the code and the scripts' output are
 still in French. There is no server version, and no route that says what
 a machine can do.
 
+**Measuring and tuning.** Thread counts and load modes were measured by hand
+on one board. Nothing measures a model on another machine, nothing uses a
+graphics card, and at start two models load whether or not anyone needs them.
+
 **Streaming.** Text and speech stream, alone and chained in `/v1/pipeline`.
 Speech to text does not: the model returns its text in one piece, and audio
 cannot be sent while the user is still speaking. No test checks that a
@@ -83,21 +87,55 @@ stay accepted.
    - Lock a channel (never unloaded) or keep it warm (always reloaded), from
      the administration page; refusals explained with the memory figures.
    - Channels declared by the catalogue, not fixed at four.
-2. **Machine profile**
-   - Memory, cores, architecture and OS read at start (GPU later), with named
-     tiers that the model watch can reuse.
-   - Loading rules derived from the profile: as many models at once as fit,
-     no fixed "one text model". Thread counts per board in
-     `catalogue/machines/`, sensible defaults elsewhere.
-3. **Linux x86-64 and Windows**
+2. **Machine profile and benchmark**
+   - Memory, cores, architecture, OS and accelerators read at start, with
+     named tiers that the model watch can reuse.
+   - A **benchmark per model**, started from the administration page. It
+     measures on this machine what was measured by hand on the Orange Pi:
+     loading time, time to the first word, reading and writing speed, memory
+     at the peak (speed against real time for `stt` and `tts`). It tries the
+     settings worth trying, thread counts and each accelerator the machine
+     has, and keeps the best. With no accelerator it only measures the
+     processor.
+   - The results go in the machine's own profile, next to its state, and
+     appear in `/v1/models` as `measured`. Reference profiles of known boards
+     stay in `catalogue/machines/`.
+   - Loading rules derived from the profile and its measures: as many models
+     at once as fit, no fixed "one text model".
+3. **Loading**
+   - **Nothing loads until it is asked for.** Only `warm` channels load when
+     the server starts.
+   - **What loads, loads fast.** The benchmark measures the loading time and
+     picks the load mode per model (memory-mapped or read in full); the files
+     of warm and locked models are read ahead at start so the disk is not
+     what a first request waits for.
+   - **Always ready**, an option of a locked channel: its memory is pinned so
+     it never goes to swap, and it is woken at intervals so the first answer
+     after hours of silence is as fast as any other. Measured before it is
+     promised: first answer after 3 hours idle, with and without. Refused
+     with the figures when the memory cannot be pinned.
+   - No new layer: still one process per channel, started and stopped by the
+     gateway. Anything added must be paid for by a measured gain.
+4. **Streaming quality**
+   - Audio sent while the user is still speaking, cut at real pauses by the
+     server, so every client gets the same quality. Partial results: a
+     changing preview of the sentence being spoken, then its final text at
+     the pause (see spec-v2, Planned).
+   - Quality first, speed kept where it costs nothing: the preview may lag,
+     the final text must not be worse than sending the whole recording.
+5. **Linux x86-64, Windows and accelerators**
    - One launcher in Python that starts and stops the engines itself; systemd
      becomes optional. Services and commands named by channel.
    - Each engine checked on both platforms, an install guide, the app built
      for Linux.
-4. **Models for bigger machines**
+   - Accelerators per engine, as planned in [acceleration.md](acceleration.md):
+     CUDA, Vulkan, ROCm, later Metal. Only what makes sense for an engine is
+     offered, and the benchmark decides.
+6. **Models for bigger machines**
    - Multi-channel models, starting with LFM3-Omni-2B (too slow on the
      Orange Pi: 82 s against 19 s for the same request).
-5. **Spec version 2 published**
+   - New channels, such as image generation.
+7. **Spec version 2 published**
    - English identifiers with the French ones kept as aliases, error messages
      in English with their codes unchanged (clients rely on the codes, not on
-     the text), `FORMAT.md` replaced by `docs/spec-v2.md`, then `/v1/realtime`.
+     the text), `FORMAT.md` replaced by `docs/spec-v2.md`.

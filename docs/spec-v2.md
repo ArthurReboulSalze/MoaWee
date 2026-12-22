@@ -182,6 +182,29 @@ The streaming format (SSE), `/v1/pipeline` and its fields, audio formats,
 error format, the `insufficient_memory` refusal, the optional key and the
 `Origin` rule.
 
+## Planned
+
+Not implemented yet; written here so that what is built now leaves room for
+it. See the steps in [standardisation.md](standardisation.md).
+
+- **`measured`** on each model of `/v1/models`: what the benchmark found on
+  this machine (`load_s`, `first_token_s`, `read_tps`, `write_tps`,
+  `memory_mb`, `realtime_factor` for `stt` and `tts`, the `settings` kept
+  and the date). `POST /v1/benchmarks` starts one, from the machine itself
+  only, and streams its progress.
+- **`acceleration`** in the machine block of `/v1/capabilities`: what the
+  machine offers (`cpu`, `cuda`, `vulkan`, `rocm`…) with its graphics
+  memory, which counts in the tier.
+- **`awake`**, a third channel state, only on a locked channel: memory
+  pinned and the model woken at intervals, so it answers at once after any
+  silence.
+- **Speech to text while speaking.** Audio arrives in pieces and the server
+  cuts at pauses. Three events, whatever the transport: `transcript.text.partial`
+  (`text`: the sentence being spoken, as heard so far; it replaces the
+  previous partial and may still change), `transcript.text.delta` (`delta`:
+  a sentence closed at a pause, final) and `transcript.text.done` (`text`:
+  everything). A client that ignores partials gets today's behaviour.
+
 ## Still open
 
 - Audio sent while speaking: `/v1/realtime` over WebSocket, with OpenAI's
