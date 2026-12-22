@@ -18,14 +18,15 @@ other, see the README). On three machines the steps of a chain really overlap.
 
 ## Principles
 
-1. **One address.** Clients talk to the host as to a single MoaWee. Nothing
-   in a client changes when a node is added or lost.
+1. **One address, and only one.** Every client talks to the host, and the
+   host relays. No client ever talks to a node. Nothing in a client changes
+   when a node is added or lost.
 2. **A node is a normal MoaWee.** Same gateway, routes, catalogue and memory
    rules. Networking is a role, not a second program.
 3. **The user decides where models live.** MoaWee proposes; the user accepts
    or replaces.
-4. **Each model runs whole on one machine.** MoaWee does not cut a model in
-   pieces to run it on several machines at once.
+4. **Each model runs whole on one machine.** A model is never cut in pieces
+   across several machines.
 5. **Nodes call the host**, not the reverse. Only the host needs a fixed
    address, an open port and a certificate; a phone whose address changes
    works the same at home and from outside.
@@ -47,8 +48,10 @@ other, see the README). On three machines the steps of a chain really overlap.
 The role is a setting. The Orange Pi is the first host; any always-on machine
 with a fixed address can be, and it need not be the strongest.
 
-A paired node **stays usable directly** at its own address on the local
-network. From outside, only the host answers.
+A paired node **accepts only its host**: its gateway stops listening on the
+network, and work reaches it through its link alone. A MoaWee that is not
+paired is a normal server, usable on its own; `moawee leave`, or being
+revoked, makes a node one again.
 
 A node is a full MoaWee because the gateway is already light
 (standard-library Python); a lighter agent would be a second code base
@@ -262,13 +265,54 @@ the tier.
 catalogue would need, per file, where to get it and its SHA-256; the node
 checks free disk space before and the hash after.
 
-**Streaming.** The host copies each chunk to the client as it arrives. The
-chain (`pipeline`) still runs on the host, the only place that sees every
-step: text comes token by token from one node, and each finished sentence
-goes to the speech node while the next is being written. When one node can
-serve every step, the whole call is handed to it. The cost is one hop per
-chunk (about a millisecond at home) and the audio of a dictation crossing
-the network twice, which matters only for a node reached over the Internet.
+## Going through the host
+
+Every request passes through the host. This keeps one place for keys, limits
+and the choice of node, and lets nodes open no port at all. What it costs:
+
+**Nothing is held back.** The host reads what has arrived, writes it and
+sends it at once, as the gateway already does for chat. It never waits for
+the end of an answer, does not re-encode audio and does not compress. Small
+pieces leave immediately (`TCP_NODELAY` on both sides). The chain
+(`pipeline`) still runs on the host, the only place that sees every step:
+text comes token by token from one node, and each finished sentence goes to
+the speech node while the next is being written. A test checks that pieces
+arrive spaced out through the host, as spec v2 already asks for one machine.
+
+**The cost, at home.** Estimates from ordinary network speeds, not
+measurements: stage 1 exists to measure them.
+
+| What | Added by the relay |
+|---|---|
+| Starting a request | about 1 ms wired, 2 to 10 ms over Wi-Fi: the link to the node is already open |
+| Each streamed piece | the same delay, once. Speed is unchanged: pieces are 50 to 250 ms apart (4 to 18 tokens/s) |
+| The audio of a dictation (18 s, about 0.6 MB as WAV) | 0.1 to 0.2 s over Wi-Fi, against about 5 s of transcription |
+| Encryption between node and host | not noticeable |
+
+In short: well under 1 % on a text answer, a few percent on a short
+dictation.
+
+**What makes it grow**
+
+- **Big audio.** The file crosses the network twice. 30 MB, the largest
+  accepted, adds 5 to 12 s over Wi-Fi. Compressed audio (Opus) is about ten
+  times smaller, and the host passes the file on while it is still arriving
+  whenever the request names its model before the file.
+- **A weak or busy host.** Relaying takes little processor, but on a board
+  whose cores are all computing, a piece can wait some tens of milliseconds
+  for its turn. A host that relays a lot should carry fewer models itself,
+  or leave one core free.
+- **The Internet.** A client outside reaches the host over the Internet in
+  any case; nodes at home add only the home hop. A node that is itself
+  elsewhere makes every piece cross the Internet twice: 20 to 100 ms more
+  per piece, and its audio limited by the home connection's upload speed.
+
+**The price: one point of passage.** If the host stops, everything stops,
+even though the nodes are fine. No automatic takeover is planned. What
+limits the damage: the host is the most reliable always-on machine; its
+settings (nodes, keys, placement, certificate) are a few files, so copying
+them makes another machine the host with nothing to redo on the nodes; and
+any node can leave and serve alone again.
 
 ## The star view
 
@@ -318,14 +362,14 @@ nobody else is affected. `MOAWEE_CLE` keeps working as one client key.
 
 | Path | Encryption |
 |---|---|
-| Client → host or node, local network | Optional: plain on 8884, or TLS on 8885. In clear, someone listening on the Wi-Fi can read the key and the text. |
+| Client → host, local network | Optional: plain on 8884, or TLS on 8885. In clear, someone listening on the Wi-Fi can read the key and the text. |
 | Node ↔ host, anywhere | Always TLS. |
 | Anything from outside the local network | Always TLS, no exception. |
 | Administration page | Always HTTPS, local network only. |
 
 It holds by construction, not by configuration: the plain port refuses any
-caller whose address is not a private one, and so does a node's own gateway;
-the router only ever forwards the TLS port.
+caller whose address is not a private one; a paired node listens on the
+network for nobody; the router only ever forwards the TLS port.
 
 ### Opening MoaWee to the Internet
 
@@ -387,7 +431,7 @@ option: nothing is opened and a phone on mobile data behaves as at home. It
 is an option the user sets up; MoaWee needs nothing special for it.
 
 **Never reachable from the Internet:** the plain port, the panel, an engine
-port, a node's own gateway. A node sees the audio and the text it serves:
+port, a node. A node sees the audio and the text it serves:
 pair only devices you own. Nothing about requests is logged.
 
 ## The API
@@ -441,12 +485,12 @@ Each stage works alone and leaves the previous one working.
 0. **Close what is open today**: engines on `127.0.0.1`, a password on the
    panel (standardisation, Security 1 and 2).
 1. **Two machines at home, by hand.** The host gets a node's address, reads
-   its capabilities every 10 s and calls its ordinary routes; shared key, in
-   clear. No new route. Enough to measure what spreading the chain gains. A
+   its capabilities every 10 s and calls its ordinary routes, with a key
+   only the host knows, in clear. No new route. Enough to measure what spreading the chain gains. A
    second Orange Pi can do it now.
 2. **The network proper, at home.** The TLS port, one key per client and per
    node, discovery, pairing by code, the optional network password, nodes
-   calling the host.
+   calling the host and closing their own port.
 3. **The panel.** The star view, assigning models to nodes, lock and warm
    per node, measured speeds, retry on another node, draining.
 4. **Internet.** The TLS port opened on the router, hardened, with the
@@ -462,11 +506,9 @@ For the owner:
 1. **Assigning models**: the principle is taken (the user chooses, MoaWee
    proposes); the details are to be confirmed, in particular whether another
    node should take over by itself when the chosen one is away (`fallback`).
-2. **One model cut across several machines**: left out (principle 4), to be
-   confirmed.
-3. **Password without a code**: at home, may a detected node that has the
+2. **Password without a code**: at home, may a detected node that has the
    right network password be paired with one click, no code typed?
-4. **A server in front of the opened port** (Caddy, nginx): recommended here,
+3. **A server in front of the opened port** (Caddy, nginx): recommended here,
    not required. Should MoaWee require it?
 
 For the implementation:
