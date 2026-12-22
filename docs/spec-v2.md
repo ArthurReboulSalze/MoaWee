@@ -160,6 +160,58 @@ loading time to each switch (little with small models and a fast disk). A
 model that no longer fits at all cannot be served while the lock holds, and
 the warning says so.
 
+## Connections
+
+A channel's models need not run in MoaWee's own engines. A **connection**
+points a machine at another program's API on the same machine or the home
+network: LM Studio, Ollama, a voice studio, another MoaWee. Its models join
+the channels, next to the catalogue's, and clients use them the same way.
+
+| Field | Meaning |
+|---|---|
+| `id` | short name, and the prefix of its models: `lmstudio/gemma-4-e4b` |
+| `name` | display name |
+| `kind` | the API it speaks (below) |
+| `address` | where it answers, e.g. `http://127.0.0.1:1234/v1` |
+| `key` | optional; stored on the machine, never returned |
+| `channels` | the channels it may serve |
+| `models` | per model, optional: `{"channels": [...]}` to move it to another channel, `{"hidden": true}` to leave it out |
+
+| `kind` | Speaks | Serves |
+|---|---|---|
+| `openai` | OpenAI's routes: `/models`, `/chat/completions`, `/audio/transcriptions`, `/audio/speech` | `llm`, `translation`, `stt`, `tts`, whichever the server has |
+| `voicestudio` | VoiceStudio's local API | `tts`, `stt`; planned |
+| `mcp` | a Model Context Protocol server over HTTP (WanGP, VoiceStudio) | new channels such as `video`; planned |
+
+Administration, from the machine itself only, like the channel states:
+
+| Route | Does |
+|---|---|
+| `GET /moawee/v1/connections` | every connection, whether it answers, its models |
+| `POST /moawee/v1/connections` | add one |
+| `PUT`, `DELETE /moawee/v1/connections/<id>` | change or remove one |
+| `POST /moawee/v1/connections/<id>/test` | reach it now: answer time, models found, or why not |
+
+Rules:
+
+- **Models** appear in `/v1/models` as `<id>/<model>`, with `connection`,
+  `channels`, and `memory_mb: null`: their memory is the other program's,
+  MoaWee neither counts nor unloads it. Embedding models are left out. A
+  model whose name says it translates goes to `translation`, the others to
+  `llm`; `models` corrects a wrong guess.
+- **Using one**: a client names it, or the administrator makes it a
+  channel's active model (`PUT /moawee/v1/channels/<channel>` with
+  `{"model": "lmstudio/gemma-4-e4b"}`); then `llm` means that model.
+- **Streaming** passes through unchanged, token by token.
+- **Local by default.** The address must be the machine itself or a private
+  network address. A public address would send what the user says and
+  writes outside the home: refused with `connection_not_local` unless the
+  connection is created with `"remote": true`.
+- **Failures are named**: `connection_unreachable` (502) when the program
+  does not answer, with its name and address; an error the program itself
+  returns is passed on with `type: "upstream_error"`.
+- `locked` and `warm` do not apply: MoaWee does not hold these models.
+
 ## Choosing the active model
 
 Changing a channel's active model is an administration action, not a client

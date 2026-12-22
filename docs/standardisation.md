@@ -105,6 +105,11 @@ stay accepted.
    - Lock a channel (never unloaded) or keep it warm (always reloaded), from
      the administration page; refusals explained with the memory figures.
    - Channels declared by the catalogue, not fixed at four.
+   - **Connections**: a channel can be served by another program's local API
+     (LM Studio first, then VoiceStudio and WanGP), added from the
+     administration page. This is also the first way MoaWee runs on Windows:
+     the gateway and the page, with the models served by programs already
+     installed there.
 2. **Machine profile and benchmark**
    - Memory, cores, architecture, OS and accelerators read at start, with
      named tiers that the model watch can reuse.
