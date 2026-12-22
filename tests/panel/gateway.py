@@ -285,7 +285,7 @@ def handler(monde):
 
 
 if __name__ == "__main__":
-    port = int(sys.argv[1]) if len(sys.argv) > 1 else 8897
+    port = int(sys.argv[1])
     serveur = ThreadingHTTPServer(("127.0.0.1", port), handler(Monde()))
     serveur.daemon_threads = True
     print(f"fausse passerelle : http://127.0.0.1:{port}", flush=True)

@@ -255,6 +255,20 @@ class Launcher:
         last = next((line for line in reversed(lines) if line), "it said nothing")
         return f"it stopped with code {code}: {last[:300]} (see {self.log(unit)})"
 
+    def memory(self, unit):
+        """MB an engine holds now, with what it started (Linux); None when it does not run or cannot be read."""
+        if WINDOWS or not self.alive(unit):
+            return None
+        total, group = 0, self.running[unit][0].pid
+        for folder in Path("/proc").glob("[0-9]*"):
+            try:
+                if os.getpgid(int(folder.name)) == group:
+                    total += next((int(line.split()[1]) for line in (folder / "status").read_text().splitlines()
+                                   if line.startswith("VmRSS")), 0)
+            except (OSError, ValueError):
+                continue
+        return total // 1024 or None
+
     def log(self, unit):
         return self.folder / (unit.partition(".")[0] + ".log")
 

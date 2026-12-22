@@ -7,7 +7,7 @@ POST /v1/audio/transcriptions  voix -> texte            (format OpenAI)
 POST /v1/chat/completions      discussion, traduction   (format OpenAI)
 POST /v1/audio/speech          texte -> voix            (format OpenAI)
 POST /moawee/v1/pipeline       plusieurs étapes en un appel
-PUT  /moawee/v1/channels/<channel>  lock a channel, keep it warm or choose a connected model, from the machine itself
+PUT  /moawee/v1/channels/<channel>  lock a channel, keep it warm, load, stop or change its model, from the machine itself
      /moawee/v1/connections         other programs' APIs that serve channels (connections.py), from the machine itself
 GET  /health
 
@@ -252,6 +252,7 @@ DELAI_CHARGEMENT = 180
 VEILLE = 30         # seconds between two looks at the warm channels
 PAUSE_ECHEC = 600   # after a warm reload that failed, before trying that channel again
 ECHECS = {}         # channel -> when it may be tried again
+ARRETES = set()     # warm channels stopped by hand: not loaded again by the watch until something loads them
 # « locked » and « warm » of each channel, kept across restarts (docs/spec-v2.md). The gateway
 # is the only one to write this file, so it is read once.
 FICHIER_ETAT = Path(os.environ.get("MOAWEE_STATE") or Path.home() / ".config" / "moawee" / "state.json")
@@ -562,6 +563,8 @@ def pret(role):
     """Le service répond et son modèle est chargé."""
     if role not in SERVICES:  # a channel of the catalogue that the gateway has no service for
         return False
+    if PILOTE and not SYSTEMD and not lanceur().alive(UNITES[role]):
+        return False  # its own engine is not running: Windows would take 2 s to say that nobody answers
     try:
         with OUVREUR.open(SERVICES[role] + "/health", timeout=3) as reponse:
             return reponse.status == 200
@@ -690,22 +693,29 @@ def ramener(role):
     attendre(role)
 
 
-def liberer_pour_un_gros_modele():
-    """Arrête le traducteur, la transcription et la voix, une fois leurs demandes finies.
-    A locked channel stays: place_pour() did not count on its memory."""
+@contextmanager
+def sans_demande():
+    """Once the requests in progress on the transcription and the voice are over, and no other comes in."""
     global BASCULE
     with ETAT:
         BASCULE = True
         while any(EN_COURS.values()):
             ETAT.wait()
     try:
-        for role in ("traduction", "transcription", "voix"):
-            if not verrouille(role):
-                systemctl("stop", UNITES[role])
+        yield
     finally:
         with ETAT:
             BASCULE = False
             ETAT.notify_all()
+
+
+def liberer_pour_un_gros_modele():
+    """Arrête le traducteur, la transcription et la voix, une fois leurs demandes finies.
+    A locked channel stays: place_pour() did not count on its memory."""
+    with sans_demande():
+        for role in ("traduction", "transcription", "voix"):
+            if not verrouille(role):
+                systemctl("stop", UNITES[role])
 
 
 def nom_du_fichier(fichier):
@@ -835,7 +845,75 @@ def fiche_canal(canal):
                 "models": modeles, "streaming": CANAUX[canal]["streaming"],
                 "loaded": connexions().loaded(*lie) if lie else charge(canal),
                 # Neither applies while another program holds the model.
-                **{cle: etats()[canal][cle] and not lie for cle in ("locked", "warm")}}
+                **{cle: etats()[canal][cle] and not lie for cle in ("locked", "warm")},
+                **(tenue(canal) if PILOTE and ROLE[canal] in UNITES and installe(modele_du_service(canal) or modele_actif(canal)) else {})}
+
+
+def tenue(canal):
+    """More about a channel whose engine this gateway starts and stops itself (« managed »): is that engine
+    running, also while a connection serves the channel; the memory it holds, where the system says it."""
+    unite = UNITES[ROLE[canal]]
+    memoire = LANCEUR.memory(unite) if LANCEUR and not SYSTEMD else None
+    return {"managed": True, "running": pret(ROLE[canal]), **({"memory_used_mb": memoire} if memoire else {}),
+            **({"voice": voix_reglee() or next(iter(MODELES[modele_actif(canal)]["voices"]))} if canal == "tts" else {})}
+
+
+def commander(canal, voulu):
+    """What the administration page asks of a channel's own engine: `loaded` true or false, `restart`,
+    another of the machine's models (`model`, with a `voice` for the speech). Under VERROU_TEXTE."""
+    role, titre = ROLE[canal], CANAUX[canal]["name"]
+    if not (PILOTE and role in UNITES):
+        raise Erreur(409, "not_managed", f"this gateway does not start or stop the engine of {titre}")
+    nom, charger_ensuite = voulu.get("model"), voulu.get("loaded") or voulu.get("restart")
+    lie = None if nom else connecte(canal)
+    if lie and charger_ensuite:
+        raise Erreur(409, "connected_model", f"{titre} is served by {nom_relie(lie)}, a model of {lie[0]['name']}: "
+                                             "this machine's own engine is not in use")
+    if verrouille(role) and (nom or voulu.get("loaded") is False):
+        raise Erreur(409, "channel_locked", f"{titre} is locked: unlock it before "
+                                            f"{'changing its model' if nom else 'stopping it'}.")
+    if nom:
+        changer_de_modele(canal, nom, voulu.get("voice"))
+    try:
+        if voulu.get("loaded") is False or voulu.get("restart"):
+            with sans_demande():
+                systemctl("stop", UNITES[role])
+            if not voulu.get("restart"):
+                ARRETES.add(canal)  # stopped by hand: warm or not, it stays so until someone needs it
+        if charger_ensuite:
+            if role in TEXTES:
+                preparer(role, (fichier_discussion() or None) if role == "discussion" else None)
+            else:
+                ramener(role)
+    except (subprocess.SubprocessError, OSError) as erreur:
+        raise panne_systeme(role, erreur) from None
+
+
+def changer_de_modele(canal, nom, voix=None):
+    """Sets the model (or the voice) the machine's own engine of a channel loads, and loads it if that
+    engine is running. The older scripts read and write the same two files."""
+    role, modele = ROLE[canal], MODELES[nom]
+    if not installe(nom):
+        raise Erreur(404, "model_not_found", f"{nom} is not on the machine")
+    if canal == "llm":
+        if pret(role):
+            return preparer(role, modele["files"][0])
+        CHAT.joinpath("chat.env").write_text(f"MODELE={modele['files'][0]}\n", encoding="utf-8")
+    elif canal == "tts":
+        voix = voix or next(iter(modele["voices"]))
+        if voix not in modele["voices"]:
+            raise Erreur(400, "voice_not_found", f"{nom} has no voice « {voix} »")
+        fichier = modele["voices"][voix].get("file")
+        if fichier and not dossier(nom).joinpath(fichier + ".onnx").is_file():
+            raise Erreur(404, "voice_not_found", f"the voice {voix} is not on the machine")
+        CHAT.parent.joinpath("voix").mkdir(exist_ok=True)
+        CHAT.parent.joinpath("voix", "voix.env").write_text(f"VOIX={voix}\n", encoding="utf-8")
+        if pret(role):
+            with sans_demande():
+                systemctl("restart", UNITES[role])
+            attendre(role)
+    elif nom != modele_du_service(canal):
+        raise Erreur(400, "model_not_supported", f"the model of {CANAUX[canal]['name']} cannot be changed yet")
 
 
 def obstacle(canal):
@@ -955,9 +1033,12 @@ def rechauffer():
         return
     with VERROU_TEXTE:
         for canal in CANAUX:
-            if (not etats()[canal]["warm"] or connecte(canal) or ROLE[canal] not in UNITES
-                    or time.monotonic() < ECHECS.get(canal, 0)
-                    or charge(canal) or obstacle(canal)):
+            if not etats()[canal]["warm"] or connecte(canal) or ROLE[canal] not in UNITES:
+                continue
+            if charge(canal):
+                ARRETES.discard(canal)
+                continue
+            if canal in ARRETES or time.monotonic() < ECHECS.get(canal, 0) or obstacle(canal):
                 continue
             try:
                 charger(canal)
@@ -1491,13 +1572,26 @@ class Handler(BaseHTTPRequestHandler):
             raise Erreur(404, "channel_not_found", f"this machine has no channel « {canal} »")
         donnees = self.json()
         voulu = {cle: donnees[cle] for cle in ("locked", "warm") if cle in donnees}
-        if not (voulu or "model" in donnees) or not all(type(valeur) is bool for valeur in voulu.values()):
-            raise Erreur(400, "invalid_body", "expected: « locked » and/or « warm », true or false, and/or "
-                                              "« model », a connected model or null")
-        if "model" in donnees:  # asked of its program before the lock of the requests is taken
+        moteur = {cle: donnees[cle] for cle in ("loaded", "restart") if cle in donnees}
+        propre = donnees.get("model") in MODELES if isinstance(donnees.get("model"), str) else False
+        if propre and canal not in MODELES[donnees["model"]]["channels"]:
+            raise Erreur(400, "model_not_supported", f"{donnees['model']} does not serve {CANAUX[canal]['name']}")
+        if (not (voulu or moteur or "model" in donnees) or not isinstance(donnees.get("voice", ""), str)
+                or not all(type(valeur) is bool for valeur in (*voulu.values(), *moteur.values()))):
+            raise Erreur(400, "invalid_body", "expected: « locked », « warm », « loaded » or « restart », true or "
+                                              "false, and/or « model », a model of this channel or null")
+        if propre:  # one of the machine's own: the channel leaves the connected model it may have had
+            moteur.update({cle: donnees[cle] for cle in ("model", "voice") if cle in donnees})
+            if connecte(canal):
+                voulu["model"] = None
+        elif "model" in donnees:  # asked of its program before the lock of the requests is taken
             voulu["model"] = None if donnees["model"] is None else modele_a_relier(canal, donnees["model"])
         with VERROU_TEXTE:  # no request loads or unloads a model meanwhile
-            avertis = regler(canal, voulu)
+            if moteur:
+                commander(canal, moteur)
+            if voulu.get("warm"):
+                ARRETES.discard(canal)
+            avertis = regler(canal, voulu) if voulu else []
             self.envoyer(200, dict(fiche_canal(canal), warnings=avertis))
 
     def administrer(self):

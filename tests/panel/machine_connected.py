@@ -1,5 +1,5 @@
-"""The Linux bench (machine.py: fake systemd, fake ctl commands, the panel's real code on 8899),
-with the fake gateway that knows the connections (gateway.py) in place of the bench's own on 8898.
+"""The Linux bench (machine.py: fake systemd, fake ctl commands, the panel's real code),
+with the fake gateway that knows the connections (gateway.py) in place of the bench's own.
 For what a connection changes on a machine that has its own services."""
 import sys
 from pathlib import Path
@@ -17,5 +17,5 @@ banc.Passerelle = fausse.handler(monde)
 if __name__ == "__main__":
     banc.remise()
     srv = banc.serveur.Serveur(("127.0.0.1", banc.PORT), banc.Essai)
-    print(f"panel (Linux play) : http://127.0.0.1:{banc.PORT} · fake gateway with connections : 8898", flush=True)
+    print(f"panel (Linux play) : http://127.0.0.1:{banc.PORT} · fake gateway with connections : {banc.PORT_PASSERELLE}", flush=True)
     srv.serve_forever()

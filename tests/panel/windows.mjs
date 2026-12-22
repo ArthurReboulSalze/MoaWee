@@ -1,9 +1,9 @@
-// The real panel on this Windows PC (port 18890, started by run.py)
-// against the fake gateway (gateway.py on 8897), driven in headless Edge with real clicks and typing,
+// The real panel on this Windows PC (started by run.py)
+// against the fake gateway (gateway.py), driven in headless Edge with real clicks and typing,
 // at 1280 px then at 390 px.
 import { writeFileSync, readFileSync } from "node:fs";
 import { ouvrirOnglet } from "./browser.mjs";
-const BASE = "http://127.0.0.1:18890", FAUSSE = "http://127.0.0.1:8897";
+const BASE = `http://127.0.0.1:${process.env.BENCH_PANEL}`, FAUSSE = `http://127.0.0.1:${process.env.BENCH_GATEWAY}`;
 const ICI = process.env.MOAWEE_BENCH, IMAGES = ICI;
 const CLE = "not-a-real-key-4711";
 const o = await ouvrirOnglet();

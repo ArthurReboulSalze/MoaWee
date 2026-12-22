@@ -36,7 +36,7 @@ class SansSystemd(unittest.TestCase):
         self.panneau.WINDOWS = False
         maison = tempfile.TemporaryDirectory()
         self.addCleanup(maison.cleanup)
-        self.panneau.HOME = Path(maison.name)
+        self.panneau.HOME = self.panneau.MAISON = Path(maison.name)
         self.panneau.BIN = self.panneau.HOME / ".local/bin"
         self.panneau.BIN.mkdir(parents=True)
         (self.panneau.BIN / "chatctl").write_text("")  # even with the command there, nothing drives a service

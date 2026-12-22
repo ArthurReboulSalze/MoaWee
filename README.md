@@ -109,9 +109,24 @@ Build and run it on the computer, not on the server (Windows; needs
     cargo build --release
     .\target\release\moawee-interface.exe
 
+## Without systemd
+
+On a phone under Termux, or any machine without services, the gateway starts
+and stops the engines itself. Put `pipeline/`, `panneau/`, `catalogue/`,
+`transcription/` and `voix/` side by side, the models under the home folder as
+on the Orange Pi, then:
+
+    MOAWEE_PILOTE=1 python pipeline/passerelle.py
+    python panneau/serveur.py
+
+Where the engines are, and how many threads or which cores they get, can be
+said in `~/.config/moawee/machine.json` (see
+[the interface](docs/spec-v2.md#driving-an-engine)). A warm channel is loaded
+when the gateway starts; everything else when it is asked for.
+
 ## On Windows
 
-There is no engine of MoaWee's own on Windows yet, but the gateway and the
+No engine has been tried on Windows yet, but the gateway and the
 administration page run there and serve the models of programs already
 installed, through connections (Python 3.9 or later, nothing to install):
 

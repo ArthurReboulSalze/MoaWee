@@ -1,5 +1,5 @@
-"""Test bench: the panel's real Handler and real etat() on 127.0.0.1:8899 (plain HTTP), away from
-the machine, plus a small fake gateway on 127.0.0.1:8898.
+"""Test bench: the panel's real Handler and real etat() in plain HTTP, away from
+the machine, plus a small fake gateway.
 
 Faked: /proc and /sys readings, systemctl, and the ctl commands (recorded, and applied to a fake
 home folder the way bin/serviceictl would). The gateway address is given to the panel through
@@ -28,7 +28,7 @@ from pathlib import Path
 DEPOT = Path(__file__).resolve().parents[2]
 ICI = Path(os.environ["MOAWEE_BENCH"])  # the working folder run.py made
 MAISON = ICI / "maison2"
-PORT, PORT_PASSERELLE = 8899, 8898
+PORT, PORT_PASSERELLE = int(os.environ["BENCH_PANEL"]), int(os.environ["BENCH_GATEWAY"])
 
 os.environ["MOAWEE_PASSERELLE"] = f"http://127.0.0.1:{PORT_PASSERELLE}/"
 os.environ.pop("MOAWEE_CLE", None)
@@ -51,7 +51,7 @@ for chemin in PRESENTS:
     (MAISON / chemin).parent.mkdir(parents=True, exist_ok=True)
     (MAISON / chemin).write_bytes(b"")
 (MAISON / "voix").mkdir(exist_ok=True)
-serveur.HOME = MAISON
+serveur.HOME = serveur.MAISON = MAISON
 serveur.WINDOWS = serveur.SANS_SYSTEMD = False  # this bench plays a Linux machine, wherever it runs
 serveur.BIN = MAISON / ".local/bin"
 VRAI_CATALOGUE = serveur.CATALOGUE

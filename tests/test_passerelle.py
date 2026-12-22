@@ -193,8 +193,10 @@ class Passerelle(unittest.TestCase):
         PANNES.clear()
         passerelle.SERVICES.update(self.adresses)
         passerelle.CLE, passerelle.ORIGINES, passerelle.PILOTE = "", set(), False
+        passerelle.SYSTEMD = True  # these tests play the Orange Pi, wherever they run
         passerelle.FICHIER_ETAT = self.etat
         passerelle.ECHECS.clear()
+        passerelle.ARRETES.clear()
         self.etats()  # nothing locked, nothing warm
         self.etat.with_name("connections.json").unlink(missing_ok=True)
         self.redemarrer()  # no connection, and never this machine's own
@@ -362,6 +364,9 @@ class Passerelle(unittest.TestCase):
 
             def failed(self, unite):
                 return morts.get(unite)
+
+            def alive(self, unite):
+                return True
 
         remplacer = {"SYSTEMD": False, "LANCEUR": Lanceur(), "MAISON": dossier.parent, "systemctl": VRAI_SYSTEMCTL}
         for nom, valeur in remplacer.items():
@@ -751,7 +756,8 @@ class Passerelle(unittest.TestCase):
         canaux = json.loads(self.demander("GET", "/v1/capabilities")[1])["channels"]
         self.assertEqual(canaux, {"llm": {"name": "Chat", "model": "lfm3-1.7b", "streaming": "tokens",
                                           "models": ["lfm3-1.7b", "ministral-3-3b", "gemma-4-e2b"],
-                                          "loaded": False, "locked": False, "warm": False}})
+                                          "loaded": False, "locked": False, "warm": False,
+                                          "managed": True, "running": False}})
         (chat / "chat.env").write_text("MODELE=LFM3-1.7B-QAD-Q4_0.gguf\n", encoding="utf-8")
         self.installer(chat.parent / "piper" / "voix" / "en_US-lessac-medium.onnx")
         canaux = json.loads(self.demander("GET", "/v1/capabilities")[1])["channels"]
@@ -828,6 +834,60 @@ class Passerelle(unittest.TestCase):
         statut, corps = resultat
         erreur = (corps if isinstance(corps, dict) else json.loads(corps))["error"]
         return getattr(statut, "status", statut), erreur["code"], erreur["message"]
+
+    def test_the_page_loads_stops_and_restarts_an_engine(self):
+        commandes, dossier = self.machine("traduction")
+        statut, canal = self.regler("stt", loaded=False)
+        self.assertEqual((statut, canal["loaded"], canal["running"], canal["managed"]), (200, False, False, True))
+        self.assertEqual(self.regler("stt", loaded=True)[1]["running"], True)
+        self.assertEqual(self.regler("stt", restart=True)[1]["running"], True)
+        self.assertEqual(commandes, ["stop transcription.service", "start transcription.service",
+                                     "stop transcription.service", "start transcription.service"])
+        # Loading a text model takes the place of the other, as a request does; a locked one keeps it.
+        commandes.clear()
+        self.assertEqual(self.regler("llm", loaded=True)[0], 200)
+        self.assertEqual(commandes, ["stop plamo.service", "start chat.service"])
+        self.assertEqual(self.regler("llm", locked=True)[0], 200)
+        self.assertEqual(self.refus(self.regler("translation", loaded=True))[:2], (503, "model_locked"))
+        self.assertEqual(self.refus(self.regler("llm", loaded=False))[:2], (409, "channel_locked"))
+        self.assertEqual(self.refus(self.regler("llm", model="qwen3.5-2b"))[:2], (409, "channel_locked"))
+        # Memory decides here too.
+        self.regler("tts", loaded=False)
+        self.libre = 100
+        self.assertEqual(self.refus(self.regler("tts", loaded=True))[0], 503)
+
+    def test_the_page_changes_the_machines_own_model(self):
+        commandes, dossier = self.machine("discussion")
+        self.assertEqual(self.regler("llm", model="qwen3.5-2b")[1]["model"], "qwen3.5-2b")  # running: loaded at once
+        self.assertEqual(commandes[-1], "restart chat.service")
+        commandes.clear()
+        self.regler("llm", loaded=False)
+        self.assertEqual(self.regler("llm", model="lfm3-1.7b")[1]["model"], "lfm3-1.7b")
+        self.assertEqual(commandes, ["stop chat.service"])  # not running: only noted
+        self.assertEqual((dossier / "chat.env").read_text(encoding="utf-8"), "MODELE=LFM3-1.7B-QAD-Q4_0.gguf\n")
+        voix = dossier.parent / "piper" / "voix"
+        voix.mkdir(parents=True, exist_ok=True)
+        (voix / "fr_FR-tom-medium.onnx").touch()
+        canal = self.regler("tts", model="piper", voice="tom")[1]
+        self.assertEqual((canal["model"], canal["voice"], commandes[-1]), ("piper", "tom", "restart voix.service"))
+        for corps, attendu in (({"model": "piper", "voice": "nobody"}, (400, "voice_not_found")),
+                               ({"model": "piper", "voice": "siwis"}, (404, "voice_not_found")),
+                               ({"model": "piper", "voice": 3}, (400, "invalid_body"))):
+            self.assertEqual(self.refus(self.regler("tts", **corps))[:2], attendu)
+
+    def test_a_warm_channel_stopped_by_hand_stays_stopped(self):
+        self.etats(stt={"warm": True})
+        commandes, _ = self.machine()
+        self.regler("stt", loaded=False)
+        commandes.clear()
+        passerelle.rechauffer()
+        self.assertEqual(commandes, [])
+        self.assertEqual(self.regler("stt", loaded=True)[0], 200)
+        passerelle.rechauffer()  # seen loaded: the watch keeps it again
+        CHARGES.discard("transcription")
+        commandes.clear()
+        passerelle.rechauffer()
+        self.assertEqual(commandes, ["start transcription.service"])
 
     def test_a_missing_or_broken_state_file_means_nothing_locked_or_warm(self):
         for contenu in (None, "{", "[]", '{"channels": []}', '{"channels": {"stt": "locked"}}'):
@@ -912,7 +972,8 @@ class Passerelle(unittest.TestCase):
         for chemin in ("/v1/channels", "/moawee/v1/channels", "/v1/models", "/moawee/v2/channels/stt"):
             self.erreur(self.demander("PUT", chemin, b"{}"), 404, "not_found")
         self.erreur(self.json("/v1/channels/stt", {"locked": True}), 404, "not_found")  # PUT only
-        for corps in ({}, {"model": "piper"}, {"locked": "yes"}, {"locked": True, "warm": 1}):
+        self.assertEqual(self.refus(self.regler("stt", model="piper"))[:2], (400, "model_not_supported"))
+        for corps in ({}, {"model": 3}, {"locked": "yes"}, {"locked": True, "warm": 1}, {"loaded": "yes"}, {"restart": 1}):
             self.assertEqual(self.refus(self.regler("stt", **corps))[:2], (400, "invalid_body"), corps)
         self.assertEqual(passerelle.etats()["stt"], {"locked": False, "warm": False})
         self.piloter()  # a machine that only has the chat models: no such channel on it
@@ -1773,7 +1834,7 @@ class Passerelle(unittest.TestCase):
         statut, canal = self.regler("llm", model="lm/gemma-4-e4b")
         self.assertEqual((statut, canal), (200, {
             "name": "Chat", "model": "lm/gemma-4-e4b", "streaming": "tokens", "loaded": False, "locked": False,
-            "warm": False, "warnings": [], "models": ["lfm3-1.7b", "qwen3.5-2b", "ministral-3-3b", "gemma-4-e2b",
+            "managed": True, "running": passerelle.pret("discussion"), "warm": False, "warnings": [], "models": ["lfm3-1.7b", "qwen3.5-2b", "ministral-3-3b", "gemma-4-e2b",
                                                       "lm/gemma-4-e4b", "lm/whisper-large-v3", "lm/kokoro"]}))
         rien = {"locked": False, "warm": False}
         self.assertEqual(json.loads(self.etat.read_text(encoding="utf-8")), {"channels": {
@@ -1811,7 +1872,7 @@ class Passerelle(unittest.TestCase):
     def test_choosing_a_connected_model_refusals(self):
         self.relier(models={"whisper-large-v3": {"hidden": True}})
         for modele, statut, code in (
-                ("piper", 400, "invalid_body"), ("lfm3-1.7b", 400, "invalid_body"), (5, 400, "invalid_body"),
+                ("piper", 400, "model_not_supported"), ("lfm3-1.7b", 409, "not_managed"), (5, 400, "invalid_body"),
                 ("", 400, "invalid_body"), ("nowhere/gemma-4-e4b", 404, "model_not_found"),
                 ("lm/absent-1b", 404, "model_not_found"), ("lm/google/translategemma-4b", 400, "model_not_supported"),
                 ("lm/text-embedding-nomic-embed-text-v1.5", 400, "model_not_supported"),
