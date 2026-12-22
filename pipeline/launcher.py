@@ -112,6 +112,9 @@ def command(name, model, home, files, port, machine, code, voice=""):
                  "--host", "127.0.0.1", "--port", str(port), "-c", str(settings.get("context", 4096)), "--parallel", "1",
                  "-t", str(given.get("write") or writing_threads(allowed)), "-tb", str(given.get("read") or len(allowed)),
                  "--poll", "0", "--jinja", "--cache-ram", "0", "--load-mode", settings.get("load_mode", "none"),
+                 # Fitting the model to a graphics card loads it twice: a small ARM board has none
+                 # (PLaMo ready in 3.6 s instead of 5.7 on a Galaxy A70).
+                 *(["-fit", "off"] if platform.machine().lower() in ("aarch64", "armv8l") and platform.system() != "Darwin" else []),
                  *(["--reasoning", "off"] if chat else []), *settings.get("args", [])], {}, cores)
     pythons = machine.get("python") or {}
     if engine == "transcribe.cpp":

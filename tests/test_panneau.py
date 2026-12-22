@@ -67,6 +67,22 @@ class SansSystemd(unittest.TestCase):
                 self.panneau.agir(demande)
 
 
+class Temperature(unittest.TestCase):
+    def read(self, *zones):
+        with tempfile.TemporaryDirectory() as folder:
+            for number, (kind, value) in enumerate(zones):
+                zone = Path(folder) / f"thermal_zone{number}"
+                zone.mkdir()
+                (zone / "type").write_text(kind)
+                (zone / "temp").write_text(value)
+            return charger(None).temperature(Path(folder))
+
+    def test_a_phone_says_the_one_of_its_processor(self):
+        self.assertEqual(self.read(("modem", "-274000"), ("battery", "28000"), ("cpu-1-0", "61000"), ("cpu-1-1", "63500")), 63)
+        self.assertEqual(self.read(("cpu-0", "-274000"), ("soc", "41000")), 41)
+        self.assertIsNone(self.read(("modem", "-274000"), ("broken", "?")))
+
+
 class AvecSystemd(unittest.TestCase):
     def test_systemctl_decides(self):
         self.assertFalse(charger("/usr/bin/systemctl").SANS_SYSTEMD)

@@ -9,6 +9,9 @@ Environment=MOAWEE_PILOTE=1 MOAWEE_LAUNCHER=own
 # An engine the kernel kills for lack of memory does not take the gateway with it; one limit for all.
 OOMPolicy=continue
 MemoryMax=3400M
+# Never the swap for a loaded model: loading the chat sent the transcription there, and the next
+# dictation took 6.5 s instead of 1.2. The kernel drops its file cache instead.
+MemorySwapMax=0
 # Facultatif : MOAWEE_CLE, MOAWEE_ORIGINES (voir FORMAT.md)
 EnvironmentFile=-%h/pipeline/pipeline.env
 ExecStart=/usr/bin/python3 %h/pipeline/passerelle.py

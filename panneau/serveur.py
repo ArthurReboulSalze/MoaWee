@@ -419,6 +419,21 @@ VERROU_CONNEXIONS = threading.Lock()
 CONNEXIONS = {"quand": None, "attente": 0, "reponse": None, "reglages": {}, "tour": 0}
 
 
+def temperature(zones):
+    """Degrees of the processor: the warmest of its zones, else the first zone that says something possible.
+    A phone has dozens, of its battery or its modem, and some that answer -274."""
+    lues = []
+    for zone in sorted(zones.glob("thermal_zone*"), key=lambda z: (len(z.name), z.name)):
+        try:
+            degres = int((zone / "temp").read_text().strip()) // 1000
+            genre = (zone / "type").read_text().strip().lower() if (zone / "type").exists() else ""
+        except (OSError, ValueError):
+            continue
+        if 0 < degres < 130:
+            lues.append((degres, "cpu" in genre))
+    return max((d for d, cpu in lues if cpu), default=lues[0][0] if lues else None)
+
+
 def oublier():
     """After a change: the next reading asks the gateway again, for the connections and the channels."""
     CONNEXIONS.update(quand=None, tour=CONNEXIONS["tour"] + 1)
@@ -1135,12 +1150,7 @@ def systeme():
         ctypes.windll.kernel32.GetTickCount64.restype = ctypes.c_ulonglong
         return {"uptime": int(ctypes.windll.kernel32.GetTickCount64() // 1000), "coeurs": os.cpu_count()}
     systeme = {"temp": None, "coeurs": os.cpu_count()}
-    for zone in sorted(Path("/sys/class/thermal").glob("thermal_zone*/temp")):
-        try:
-            systeme["temp"] = int(zone.read_text().strip()) // 1000
-            break
-        except (OSError, ValueError):
-            continue
+    systeme["temp"] = temperature(Path("/sys/class/thermal"))
     try:
         systeme["charge"] = list(os.getloadavg())
     except (AttributeError, OSError):
