@@ -25,14 +25,15 @@ import soundfile as sf
 import soxr
 import transcribe_cpp
 
-MODEL = Path(__file__).resolve().parent / "models" / os.environ.get(
+MODEL = Path(os.environ.get("TRANSCRIBE_MODELS") or Path(__file__).resolve().parent / "models") / os.environ.get(
     "TRANSCRIBE_MODEL", "cohere-transcribe-2.0-nano-Q4_K_M.gguf")
 LANGUAGE = os.environ.get("TRANSCRIBE_LANGUAGE", "fr")
 HOTE = os.environ.get("TRANSCRIBE_HOST", "127.0.0.1")
 PORT = int(os.environ.get("TRANSCRIBE_PORT", "8882"))
 # Tous les cœurs : 17,9 s d'audio en 5,3 s avec 8 cœurs, 7,0 s avec 4 (Orange Pi, 21/12/2026).
 # Avec PLaMo sur 2 cœurs, les deux en même temps restent corrects (8,6 s).
-THREADS = int(os.environ.get("TRANSCRIBE_THREADS", len(os.sched_getaffinity(0))))
+# Windows ne dit pas quels cœurs sont permis.
+THREADS = int(os.environ.get("TRANSCRIBE_THREADS") or len(getattr(os, "sched_getaffinity", lambda _: range(os.cpu_count() or 1))(0)))
 MAX_BODY = 30_000_000
 SESSION = None
 LOCK = threading.Lock()  # une seule transcription à la fois

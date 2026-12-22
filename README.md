@@ -198,6 +198,16 @@ Then copy the folders to their place (table above) and run:
 `voix` and `chat` stay disabled: the gateway loads them on demand.
 `systemd/panneau.service` needs adapting (see Known issues).
 
+## Panel password
+
+The panel is open to the local network until you set a password, from the page
+itself or on the machine. Each browser and the desktop app then ask for it
+once, for 90 days. The machine keeps its hash in `~/.config/moawee/panel.json`,
+never the password. A forgotten one is removed on the machine:
+
+    python3 ~/panneau/serveur.py --password         # set or replace it
+    python3 ~/panneau/serveur.py --reset-password   # remove it
+
 ## Panel over HTTPS
 
 The panel is served over HTTPS, with a certificate signed by an authority of
@@ -225,8 +235,7 @@ web panel in a real browser and needs Edge or Chrome, and Node 22 or later.
 
 ## Known issues
 
-- The panel has no password: any device on the network can start or stop the
-  services.
+- Until a password is set, any device on the network can use the panel.
 - `systemd/panneau.service` has the `/home/orangepi` path hard-coded.
 
 ## Logo

@@ -18,6 +18,7 @@ Chaque route répond en une fois ou en flux (SSE). Le format complet est dans FO
 Aucun modèle ici : la passerelle appelle les services locaux, qui traitent chacun une
 demande à la fois. Bibliothèque standard seulement, Python 3.9.
 """
+import atexit
 import base64
 import hmac
 import ipaddress
@@ -25,8 +26,11 @@ import json
 import os
 import platform
 import re
+import shutil
+import signal
 import socket
 import subprocess
+import sys
 import threading
 import time
 from contextlib import contextmanager
@@ -41,6 +45,7 @@ from pathlib import Path
 from urllib.parse import urlencode, urlsplit
 
 import connections  # next to this file: the folder is deployed as it is
+import launcher
 
 VERSION = "0.2.0"  # of this server: /health and /v1/capabilities give it
 SPEC = 2           # of the interface it speaks, docs/spec-v2.md
@@ -235,14 +240,14 @@ LOURDS = {nom for nom in CATALOGUE if est_lourd(nom)}
 # - a warm channel is loaded at start, and again when it is found unloaded and nothing has to
 #   be unloaded for it; a channel that is not warm is never started for a state's sake.
 PILOTE = os.environ.get("MOAWEE_PILOTE") == "1"
-# Windows has no engine of its own yet (docs/standardisation.md, step 5): there, no model of the
-# catalogue counts as installed and only connections serve. MOAWEE_PILOTE=0 says that the engines
-# answer all the same, at the addresses of SERVICES.
+# Without MOAWEE_PILOTE, Windows counts no model of the catalogue as installed and only connections
+# serve. MOAWEE_PILOTE=0 says that the engines answer all the same, at the addresses of SERVICES.
 MOTEURS = os.name != "nt" or "MOAWEE_PILOTE" in os.environ
 UNITES = {"traduction": "plamo.service", "discussion": "chat.service",
           "transcription": "transcription.service", "voix": "voix.service"}
 TEXTES = ("discussion", "traduction")  # one text model in memory at a time, as the units say (Conflicts=)
-CHAT = Path.home() / "chat"  # chat.env (modèle de discussion choisi) et models/
+MAISON = Path(os.environ.get("MOAWEE_HOME") or Path.home())  # chat/, plamo/, transcription/, piper/… with their models
+CHAT = MAISON / "chat"  # chat.env (modèle de discussion choisi) et models/
 DELAI_CHARGEMENT = 180
 VEILLE = 30         # seconds between two looks at the warm channels
 PAUSE_ECHEC = 600   # after a warm reload that failed, before trying that channel again
@@ -251,6 +256,10 @@ ECHECS = {}         # channel -> when it may be tried again
 # is the only one to write this file, so it is read once.
 FICHIER_ETAT = Path(os.environ.get("MOAWEE_STATE") or Path.home() / ".config" / "moawee" / "state.json")
 ETATS = None
+# The engines are systemd's services where there is a systemctl (MOAWEE_LAUNCHER=systemd), and the
+# gateway's own children elsewhere (MOAWEE_LAUNCHER=own).
+SYSTEMD = (os.environ.get("MOAWEE_LAUNCHER") or ("systemd" if shutil.which("systemctl") else "own")) == "systemd"
+LANCEUR = None  # the launcher of those children, made at its first use
 CONNEXIONS = None  # other programs' APIs that serve channels, read once like the states
 VERROU_TEXTE = threading.RLock()  # les changements de modèle, et les demandes de texte, une à une
 # Demandes en cours sur la transcription et la voix : un gros modèle attend qu'elles finissent.
@@ -514,7 +523,39 @@ def demande_traduction(texte, langue, modele=None):
 
 
 def systemctl(action, unite):
-    subprocess.run(["systemctl", "--user", action, unite], check=True, timeout=90, capture_output=True)
+    if SYSTEMD:
+        subprocess.run(["systemctl", "--user", action, unite], check=True, timeout=90, capture_output=True)
+    else:
+        lanceur().run(action, unite)
+
+
+def lanceur():
+    global LANCEUR
+    if LANCEUR is None:
+        LANCEUR = launcher.Launcher(commande, FICHIER_ETAT.parent / "engines",
+                                    together=[[UNITES[texte] for texte in TEXTES]])
+    return LANCEUR
+
+
+def commande(unite):
+    """What starts a service that systemd does not hold: its channel's model, on its port."""
+    canal = next(CANAL[role] for role, nom in UNITES.items() if nom == unite)
+    nom = modele_du_service(canal) or (MODELE_PAR_DEFAUT if not fichier_discussion() else None)
+    if not nom:
+        raise launcher.EngineError(f"{fichier_discussion()} is not a model of the catalogue")
+    if not installe(nom):
+        raise launcher.EngineError(f"the files of {nom} are not in {dossier(nom)}")
+    machine_dite = launcher.read_machine(os.environ.get("MOAWEE_MACHINE") or FICHIER_ETAT.parent / "machine.json")
+    return launcher.command(nom, MODELES[nom], MAISON, dossier(nom), urlsplit(SERVICES[ROLE[canal]]).port,
+                            machine_dite, Path(__file__).resolve().parents[1], voix_reglee() if canal == "tts" else "")
+
+
+def voix_reglee():
+    """The voice chosen on this machine, "" when none was."""
+    try:
+        return CHAT.parent.joinpath("voix", "voix.env").read_text(encoding="utf-8").strip().partition("=")[2]
+    except OSError:
+        return ""
 
 
 def pret(role):
@@ -563,10 +604,7 @@ def modele_du_service(canal):
     if PILOTE and canal == "llm":
         return nom_du_fichier(fichier_discussion())  # None: a file the catalogue does not know
     if PILOTE and canal == "tts":
-        try:
-            voix = CHAT.parent.joinpath("voix", "voix.env").read_text(encoding="utf-8").strip().partition("=")[2]
-        except OSError:
-            voix = ""
+        voix = voix_reglee()
         return next((nom for nom, m in MODELES.items() if voix in m.get("voices", {})), CANAUX[canal]["default"])
     return CANAUX[canal]["default"]
 
@@ -588,6 +626,9 @@ def attendre(role):
     while not pret(role):
         if time.monotonic() > limite:
             raise Erreur(503, "model_loading", f"{role} : modèle trop long à charger")
+        mort = None if SYSTEMD or not LANCEUR else LANCEUR.failed(UNITES[role])
+        if mort:  # no need to wait for an engine that is gone
+            raise panne_systeme(role, mort)
         time.sleep(0.5)
 
 
@@ -1655,5 +1696,10 @@ if __name__ == "__main__":
     etats()
     connexions().ask_the_stale()  # their programs are asked for their models now, without waiting for them
     if PILOTE:
+        if not SYSTEMD:  # the engines are this program's children: they leave with it
+            lanceur().sweep()
+            atexit.register(lanceur().close)
+            for signe in {signal.SIGTERM, getattr(signal, "SIGHUP", signal.SIGTERM)}:
+                signal.signal(signe, lambda *_: sys.exit(0))
         threading.Thread(target=veiller, daemon=True).start()
     ThreadingHTTPServer((HOTE, PORT), Handler).serve_forever()

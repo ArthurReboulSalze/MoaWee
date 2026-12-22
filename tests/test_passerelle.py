@@ -168,6 +168,9 @@ def formulaire(**champs):
     return corps + b"--XX--\r\n", "multipart/form-data; boundary=XX"
 
 
+VRAI_SYSTEMCTL = passerelle.systemctl
+
+
 class Passerelle(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -344,6 +347,37 @@ class Passerelle(unittest.TestCase):
 
     def demander_modele(self, modele):
         return self.json("/v1/chat/completions", {"model": modele, "messages": [{"role": "user", "content": "x"}]})
+
+    def test_without_systemd_the_gateway_starts_the_engines_itself(self):
+        _, dossier = self.piloter("traduction")
+        vus, morts = [], {}
+
+        class Lanceur:
+            def run(self, action, unite):
+                vus.append((action, unite, passerelle.commande(unite)[1].get("VOIX") if action == "start" and
+                            unite == "voix.service" else None))
+                if not morts:
+                    (CHARGES.discard if action == "stop" else CHARGES.add)(
+                        next(role for role, nom in passerelle.UNITES.items() if nom == unite))
+
+            def failed(self, unite):
+                return morts.get(unite)
+
+        remplacer = {"SYSTEMD": False, "LANCEUR": Lanceur(), "MAISON": dossier.parent, "systemctl": VRAI_SYSTEMCTL}
+        for nom, valeur in remplacer.items():
+            self.addCleanup(setattr, passerelle, nom, getattr(passerelle, nom))
+            setattr(passerelle, nom, valeur)
+        self.assertEqual(self.demander_modele("lfm3-1.7b")[0].status, 200)
+        self.assertEqual([v[:2] for v in vus], [("stop", "plamo.service"), ("start", "chat.service")])
+        # An engine that dies while it loads: said at once, with its last words, not after the longest wait.
+        CHARGES.discard("discussion")
+        morts["chat.service"] = "it stopped with code 1: out of memory"
+        debut = time.monotonic()
+        self.erreur(self.demander_modele("lfm3-1.7b"), 503, "service_unavailable")
+        self.assertLess(time.monotonic() - debut, 5)
+        # Its files are not there: the engine is not started, and the reason is given.
+        with self.assertRaisesRegex(passerelle.launcher.EngineError, "the files of piper are not in"):
+            passerelle.commande("voix.service")
 
     def test_traduire_decharge_la_discussion(self):
         commandes, _ = self.piloter("discussion")

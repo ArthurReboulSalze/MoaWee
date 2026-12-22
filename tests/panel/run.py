@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Tests of the administration page in a real browser, with fake machines behind it.
 
-    python tests/panel/run.py [services] [connected] [windows]
+    python tests/panel/run.py [services] [connected] [access] [windows]
 
 Needs a Chromium browser (Edge, Chrome; MOAWEE_BROWSER gives another path) and Node 22 or later, so
 it is not part of `python -m unittest discover tests`: run it after any change to panneau/. Nothing
@@ -10,6 +10,7 @@ whose path is printed (reports and screenshots), and what is started is stopped.
 
 services   a Linux machine and its services: start, stop, lock, keep warm, model choice (machine.py)
 connected  the same machine with channels served by another program (machine_connected.py)
+access     the password: set, asked for, wrong, changed, signed out (machine.py)
 windows    the panel as it is on Windows, with connections added, edited, removed (Windows only)
 """
 import os
@@ -28,6 +29,7 @@ BROWSERS = [os.environ.get("MOAWEE_BROWSER"),
             *map(shutil.which, ("microsoft-edge", "google-chrome", "chromium", "chromium-browser"))]
 SUITES = {"services": [(["machine.py"], "http://127.0.0.1:8899/health", {})],
           "connected": [(["machine_connected.py"], "http://127.0.0.1:8899/health", {})],
+          "access": [(["machine.py"], "http://127.0.0.1:8899/health", {})],
           "windows": [(["gateway.py", "8897"], "http://127.0.0.1:8897/moawee/v1/capabilities", {}),
                       ([str(ICI.parents[1] / "panneau" / "serveur.py")], "http://127.0.0.1:18890/health",
                        {"MOAWEE_PASSERELLE": "http://127.0.0.1:8897", "MOAWEE_PANEL_PORT": "18890"})]}
@@ -44,7 +46,8 @@ def answers(url):
 def start(command, url, folder, extra, log):
     if answers(url):
         sys.exit(f"something already answers at {url}: stop it first")
-    env = dict(os.environ, MOAWEE_BENCH=str(folder), PYTHONIOENCODING="utf-8", PYTHONDONTWRITEBYTECODE="1", **extra)
+    env = dict(os.environ, MOAWEE_BENCH=str(folder), PYTHONIOENCODING="utf-8", PYTHONDONTWRITEBYTECODE="1",
+               MOAWEE_PANEL_ACCESS=str(folder / f"{log}.access.json"), **extra)
     for name in ("MOAWEE_CLE", "MOAWEE_CATALOGUE"):
         env.pop(name, None)
     with open(folder / log, "wb") as out:

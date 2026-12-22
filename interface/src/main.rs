@@ -17,8 +17,9 @@ async fn appel(
     methode: String,
     chemin: String,
     corps: Option<Value>,
+    jeton: Option<String>,
 ) -> Result<Value, String> {
-    serveur::appeler(&client, &serveur, &cible, &methode, &chemin, corps).await
+    serveur::appeler(&client, &serveur, &cible, &methode, &chemin, corps, jeton).await
 }
 
 #[tauri::command]

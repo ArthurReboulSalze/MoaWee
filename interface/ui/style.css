@@ -41,7 +41,7 @@ svg.courbe { width:100%; height:56px; }
 .case { display:flex; align-items:center; gap:7px; font-size:13px; color:var(--doucement); }
 .case input { accent-color:var(--vert); width:15px; height:15px; }
 
-button, select, input[type=text] { background:#262d35; color:var(--texte); border:1px solid var(--bord);
+button, select, input:is([type=text], [type=password]) { background:#262d35; color:var(--texte); border:1px solid var(--bord);
   border-radius:7px; padding:5px 10px; font:inherit; font-size:13px; }
 button { cursor:pointer; display:inline-flex; align-items:center; gap:6px; }
 button:hover:not(:disabled) { border-color:var(--rose); }
@@ -49,7 +49,7 @@ svg.ic { width:16px; height:16px; flex:none; fill:none; stroke:currentColor; str
          stroke-linecap:round; stroke-linejoin:round; }
 button:disabled { opacity:.45; cursor:default; }
 button.principal { border-color:var(--rose); background:var(--rose-fond); }
-input[type=text] { flex:1; min-width:200px; }
+input:is([type=text], [type=password]) { flex:1; min-width:200px; }
 textarea { background:none; border:1px solid var(--bord); border-radius:10px; color:var(--texte); font:inherit;
            padding:10px 12px; outline:none; width:100%; resize:none; }
 textarea:focus, input:focus { border-color:var(--rose); outline:none; }
@@ -132,8 +132,12 @@ dialog::backdrop { background:rgba(0,0,0,.55); }
 #listepersonas button small { color:var(--rose); margin-left:auto; }
 .dlgfiche { flex:1; min-width:0; padding:14px; display:flex; flex-direction:column; gap:12px; }
 .champ { display:flex; flex-direction:column; gap:5px; font-size:12.5px; color:var(--doucement); }
-.champ input[type=text] { flex:none; }
+.champ input:is([type=text], [type=password]) { flex:none; }
 .champ textarea { background:#191b20; font-size:13.5px; }
 #pcouleurs { display:inline-flex; gap:6px; }
 #pcouleurs button { width:20px; height:20px; padding:0; border-radius:50%; background:var(--c); border:2px solid transparent; }
 #pcouleurs button.actif { border-color:#fff; }
+
+/* The administration password, asked in the Status view. */
+.porte { grid-column:1 / -1; max-width:460px; }
+.porte input { flex:1; }

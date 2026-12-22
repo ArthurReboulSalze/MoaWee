@@ -78,9 +78,11 @@ as for several.
 1. **Engines answer the machine only.** Done on 22/12/2026: speech (8880)
    and speech to text (8882) listened on the whole network with no key; all
    four engines now bind to `127.0.0.1`, and only the gateway reaches them.
-2. **A password on the administration page**, before the page can
-   benchmark or place models on other machines: one password kept hashed
-   on the machine, never in the repository, and a session cookie.
+2. **A password on the administration page.** Written on 22/12/2026, to be
+   installed: one password kept hashed on the machine, never in the
+   repository, and a session per browser or app. It is optional for what the
+   page does today; the network's routes (nodes, keys, pairing) will not be
+   relayed by the page until one is set.
 3. **Keys and encryption on the gateway**, before any access from outside:
    the keys of network.md as they are, one per client (`mwc_…`) and per
    node (`mwn_…`), revocable, managed through `/moawee/v1/keys`, with TLS

@@ -2,7 +2,16 @@
 """MoaWee's administration page: the machine's stats, one card per channel, a model choice for each.
 
 Chat, dictation and translation are in the MoaWee app (interface/), which only calls
-GET /api/etat, POST /api/action and GET /health here.
+GET /api/etat, POST /api/action, GET /health and /api/access here.
+
+A password can protect the page (access.py): without one it is open to the local network. Once it is
+set, everything under /api/ needs a session, except what it takes to open one:
+  GET  /api/access           {"password": is one set?, "open": may this caller go on?}
+  POST /api/access/login     {"password"} -> a session, in a cookie
+  POST /api/access/logout
+  POST /api/access/password  {"new", "current"}: sets it, or changes it and ends the other sessions
+A program with no cookie of its own (no Origin header) is given the token in the answer, and shows it
+as "Authorization: Bearer <token>".
 
 The channels are the ones the catalogue declares, and those the gateway reports. Whether a channel
 is locked or kept warm, and the connections to other programs' APIs, are the gateway's business
@@ -23,13 +32,17 @@ import shutil
 import socket
 import ssl
 import subprocess
+import sys
 import threading
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from http.cookies import CookieError, SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+
+import access
 
 HOME = Path.home()
 ICI = Path(__file__).resolve().parent
@@ -1059,8 +1072,12 @@ def systeme():
     return systeme
 
 
+ACCES = access.Access()
+COOKIE = "moawee_panel"
+
+
 class Handler(BaseHTTPRequestHandler):
-    def envoyer(self, code, corps, mime="application/json", cache=None):
+    def envoyer(self, code, corps, mime="application/json", cache=None, entetes=()):
         if not isinstance(corps, bytes):
             corps = json.dumps(corps).encode()
         self.send_response(code)
@@ -1068,11 +1085,66 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(corps)))
         if cache:
             self.send_header("Cache-Control", cache)
+        for nom, valeur in entetes:
+            self.send_header(nom, valeur)
         self.end_headers()
         self.wfile.write(corps)
 
+    # --- who may use the page
+
+    def jeton(self):
+        """The session's token this request shows, or ""."""
+        genre, _, jeton = self.headers.get("Authorization", "").partition(" ")
+        if genre.lower() == "bearer":
+            return jeton.strip()
+        try:
+            biscuit = SimpleCookie(self.headers.get("Cookie", "")).get(COOKIE)
+        except CookieError:
+            return ""
+        return biscuit.value if biscuit else ""
+
+    def ferme(self):
+        """Refuses a request without a session, once a password is set. True when it did."""
+        if ACCES.allows(self.jeton()):
+            return False
+        self.envoyer(401, {"error": "This page is protected by a password.", "code": "login_required"})
+        return True
+
+    def session(self, jeton):
+        """The answer that opens (or with "" ends) a session. The page never sees the token: the
+        browser keeps it in a cookie its scripts cannot read, and sends it to this page only."""
+        attributs = "; Path=/; HttpOnly; SameSite=Strict" + ("; Secure" if isinstance(self.connection, ssl.SSLSocket) else "")
+        corps = {"ok": True}
+        if jeton and not self.headers.get("Origin"):
+            corps["token"] = jeton
+        self.envoyer(200, corps, entetes=[("Set-Cookie", f"{COOKIE}={jeton}; Max-Age={access.LIFE if jeton else 0}{attributs}")])
+
+    def acces(self, quoi):
+        """POST /api/access/<quoi>."""
+        adresse = self.client_address[0]
+        try:
+            if quoi == "logout":
+                ACCES.leave(self.jeton())
+                return self.session("")
+            donnees = self.objet()
+            champs = {"login": ("password",), "password": ("new", "current")}[quoi]
+            mots = [donnees.get(champ, "") for champ in champs]
+            if not all(isinstance(mot, str) and len(mot) <= access.LONGEST for mot in mots):
+                raise ValueError(f"{' and '.join(champs)}: text expected, {access.LONGEST} characters at most")
+            self.session(ACCES.enter(*mots, adresse) if quoi == "login" else ACCES.set(*mots, adresse))
+        except access.Refused as refus_acces:
+            self.envoyer(refus_acces.http, {"error": refus_acces.message, "code": refus_acces.code})
+        except KeyError:
+            self.envoyer(404, {"error": "chemin inconnu"})
+        except ValueError as erreur:
+            self.envoyer(400, {"error": str(erreur)})
+
     def do_GET(self):
         chemin = self.path.split("?", 1)[0]
+        if chemin == "/api/access":
+            return self.envoyer(200, {"password": ACCES.protected(), "open": ACCES.allows(self.jeton())}, cache="no-store")
+        if chemin.startswith("/api/") and self.ferme():
+            return None
         if chemin == "/health":  # pour panneauctl, comme les autres services
             return self.envoyer(200, {"status": "ok"})
         if chemin == "/api/etat":
@@ -1105,6 +1177,10 @@ class Handler(BaseHTTPRequestHandler):
         if self.autre_site():
             return self.envoyer(403, {"error": "origine refusee"})
         morceaux = self.path.split("?", 1)[0].strip("/").split("/")
+        if methode == "POST" and morceaux[:2] == ["api", "access"] and len(morceaux) == 3:
+            return self.acces(morceaux[2])
+        if self.ferme():
+            return None
         ident = urllib.parse.unquote(morceaux[2]) if len(morceaux) > 2 else ""
         try:
             if methode == "POST" and morceaux == ["api", "action"]:
@@ -1196,7 +1272,25 @@ class Serveur(ThreadingHTTPServer):
         pass
 
 
+def regler_mot_de_passe(option):
+    """From the machine itself: --password asks for a new one, --reset-password removes it."""
+    if option == "--reset-password":
+        print("The password is removed: the page is open again." if ACCES.reset() else "No password was set.")
+        return
+    import getpass
+    nouveau = getpass.getpass("New password for the administration page: ")
+    if nouveau != getpass.getpass("Again: "):
+        sys.exit("The two are different: nothing changed.")
+    try:
+        ACCES.set(nouveau, "", "", owner=True)
+    except access.Refused as refus_acces:
+        sys.exit(refus_acces.message)
+    print("The password is set.")
+
+
 if __name__ == "__main__":
+    if sys.argv[1:] in (["--password"], ["--reset-password"]):
+        sys.exit(regler_mot_de_passe(sys.argv[1]))
     # A PC that is not set up as a server answers itself only, unless told otherwise.
     hote = os.environ.get("MOAWEE_PANEL_HOST") or ("127.0.0.1" if WINDOWS else "0.0.0.0")
     serveur = Serveur((hote, PORT), Handler)

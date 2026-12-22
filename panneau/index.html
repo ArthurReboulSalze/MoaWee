@@ -76,6 +76,7 @@
 
   /* Block 2: the channels, one card each */
   .note { border:1px solid var(--ambre); border-radius:12px; padding:12px 16px; margin-bottom:16px; font-size:14px; }
+  #sansmotdepasse { margin:20px 0 0; }
   .canaux { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:16px; }
   .canal { display:flex; flex-direction:column; gap:14px; }
   .canal > header { display:flex; align-items:center; gap:10px; }
@@ -262,10 +263,13 @@
       <button class="primaire" id="charger">Load all</button>
       <button id="decharger">Unload all</button>
     </div>
+    <button class="outil" id="acces" type="button" hidden></button>
   </div>
 </header>
 
 <main class="large">
+  <p class="note" id="sansmotdepasse" hidden>No password is set: anyone on your network can use this page.
+    <button type="button" id="proteger">Set a password</button></p>
   <section aria-labelledby="t-machine">
     <div class="entete"><h2 id="t-machine">Machine</h2><span class="doux" id="maj"></span></div>
     <div class="machine">
@@ -352,6 +356,24 @@
     <p class="alerte" id="f-erreur" role="alert" hidden></p>
     <footer><button type="button" id="f-annuler">Cancel</button>
       <button class="primaire" type="submit" id="f-valider">Add</button></footer>
+  </form>
+</dialog>
+
+<!-- Signing in, and setting, changing or leaving: one form, told apart by "mode". -->
+<dialog id="porte" aria-labelledby="p-titre">
+  <form class="fiche" id="p-form">
+    <header><h3 id="p-titre"></h3></header>
+    <p class="doux" id="p-aide"></p>
+    <input type="text" autocomplete="username" value="MoaWee administration" hidden>
+    <label class="champ" id="p-actuel-l"><b>Current password</b>
+      <input type="password" id="p-actuel" maxlength="200" autocomplete="current-password"></label>
+    <label class="champ" id="p-nouveau-l"><b>New password<small>8 characters or more</small></b>
+      <input type="password" id="p-nouveau" maxlength="200" minlength="8" autocomplete="new-password"></label>
+    <label class="champ" id="p-encore-l"><b>New password, again</b>
+      <input type="password" id="p-encore" maxlength="200" autocomplete="new-password"></label>
+    <p class="alerte" id="p-erreur" role="alert" hidden></p>
+    <footer><button type="button" id="p-sortir">Sign out</button><button type="button" id="p-annuler">Cancel</button>
+      <button class="primaire" type="submit" id="p-valider"></button></footer>
   </form>
 </dialog>
 
@@ -776,10 +798,111 @@ function afficher(e) {
   afficherConnexions();  // it names the channels, and marks the models they use
 }
 
+// ---------------------------------------------------------------- the password
+// Once one is set, the server answers 401 "login_required" to a browser without a session. The page
+// then stops asking, and shows the form. The session is a cookie this script cannot read.
+
+let ferme = false;       // a session is needed, and there is none
+let protege = null;      // is a password set? null until the server has said
+let mode = "entrer";     // what the form does: "entrer", "poser" or "changer"
+
+const PORTE = {
+  entrer: {titre:"MoaWee administration", aide:"This page is protected by a password.", valider:"Sign in",
+    actuel:"Password", champs:["actuel"]},
+  poser: {titre:"Set a password", aide:"Every browser and the desktop app will ask for it once. If you forget it, it can " +
+    "only be removed on the machine itself.", valider:"Set the password", champs:["nouveau", "encore"]},
+  changer: {titre:"Change the password", aide:"The other browsers and the desktop app will have to sign in again.",
+    valider:"Change it", actuel:"Current password", champs:["actuel", "nouveau", "encore"]},
+};
+
+function ouvrirPorte(quoi) {
+  mode = quoi;
+  const p = PORTE[quoi];
+  $("p-titre").textContent = p.titre;
+  $("p-aide").textContent = p.aide;
+  $("p-valider").textContent = p.valider;
+  if (p.actuel) $("p-actuel-l").querySelector("b").textContent = p.actuel;
+  for (const champ of ["actuel", "nouveau", "encore"]) {
+    $(`p-${champ}-l`).hidden = !p.champs.includes(champ);
+    $(`p-${champ}`).required = p.champs.includes(champ);
+    $(`p-${champ}`).value = "";
+  }
+  $("p-annuler").hidden = quoi === "entrer";
+  $("p-sortir").hidden = quoi !== "changer";
+  $("p-erreur").hidden = true;
+  if (!$("porte").open) $("porte").showModal();
+  $(`p-${p.champs[0]}`).focus();
+}
+
+function afficherAcces() {
+  $("sansmotdepasse").hidden = protege !== false;
+  $("acces").hidden = ferme || !protege;
+  document.querySelector("main").inert = ferme;
+}
+
+async function lireAcces() {
+  try {
+    const a = await (await fetch("/api/access")).json();
+    protege = a.password;
+    ferme = !a.open;
+  } catch { return; }   // the server is unreachable: rafraichir says so
+  afficherAcces();
+  if (ferme && !($("porte").open && mode === "entrer")) ouvrirPorte("entrer");
+}
+
+// An answer of the server, or null when it asks for a session: the form is then shown.
+async function demander(chemin, options) {
+  if (ferme) return null;
+  const reponse = await fetch(chemin, options);
+  if (reponse.status !== 401) return reponse;
+  document.querySelectorAll("dialog[open]").forEach(d => d.close());
+  ferme = true;
+  lireAcces();
+  return null;
+}
+
+$("p-form").onsubmit = async ev => {
+  ev.preventDefault();
+  const dire = texte => { $("p-erreur").textContent = texte; $("p-erreur").hidden = !texte; };
+  if (mode !== "entrer" && $("p-nouveau").value !== $("p-encore").value) return dire("The two new passwords are different.");
+  $("p-valider").disabled = true;
+  dire("");
+  try {
+    const reponse = await fetch(mode === "entrer" ? "/api/access/login" : "/api/access/password", {method:"POST",
+      headers:{"Content-Type":"application/json"},
+      body:JSON.stringify(mode === "entrer" ? {password:$("p-actuel").value} : {new:$("p-nouveau").value, current:$("p-actuel").value})});
+    const r = await reponse.json();
+    if (!reponse.ok) return dire(r.error || `HTTP ${reponse.status}`);
+    const fait = mode;
+    ferme = false;
+    $("porte").close();
+    for (const champ of ["actuel", "nouveau", "encore"]) $(`p-${champ}`).value = "";
+    await lireAcces();
+    if (fait !== "entrer") toast(fait === "poser" ? "The password is set." : "The password is changed.");
+    rafraichir();
+    rafraichirConnexions();
+  } catch (erreur) {
+    dire("Server unreachable: " + erreur.message);
+  } finally {
+    $("p-valider").disabled = false;
+  }
+};
+$("p-annuler").onclick = () => $("porte").close();
+$("porte").addEventListener("cancel", ev => { if (mode === "entrer") ev.preventDefault(); });
+$("porte").addEventListener("close", () => { if (ferme) ouvrirPorte("entrer"); });   // a browser lets a second Escape through
+$("p-sortir").onclick = async () => {
+  await fetch("/api/access/logout", {method:"POST"});
+  location.reload();   // nothing of what was shown stays behind the form
+};
+$("proteger").onclick = () => ouvrirPorte("poser");
+$("acces").append(icone("ferme"), el("span", {text:"Password"}));
+$("acces").onclick = () => ouvrirPorte("changer");
+
 async function rafraichir() {
   let e;
   try {
-    const reponse = await fetch("/api/etat");
+    const reponse = await demander("/api/etat");
+    if (!reponse) return;
     if (!reponse.ok) throw new Error(`HTTP ${reponse.status}`);
     e = await reponse.json();
   } catch (erreur) {
@@ -814,8 +937,10 @@ async function envoyer(corps, c) {
     c.etat.textContent = "working…";
   }
   try {
-    const r = await (await fetch("/api/action", {method:"POST",
-      headers:{"Content-Type":"application/json"}, body:JSON.stringify(corps)})).json();
+    const reponse = await demander("/api/action", {method:"POST",
+      headers:{"Content-Type":"application/json"}, body:JSON.stringify(corps)});
+    if (!reponse) return;
+    const r = await reponse.json();
     toast(r.sortie || r.error || (r.ok ? "Done" : "Failed"), !r.ok);
   } catch (erreur) {
     toast("Server unreachable: " + erreur.message, true);
@@ -863,7 +988,8 @@ function outil(trait, texte, attributs, action) {
 
 async function rafraichirConnexions() {
   try {
-    const reponse = await fetch("/api/connexions");
+    const reponse = await demander("/api/connexions");
+    if (!reponse) return;
     if (!reponse.ok) throw new Error(`HTTP ${reponse.status}`);
     liaisons = await reponse.json();
   } catch (erreur) {
@@ -884,9 +1010,9 @@ async function changerConnexion(methode, chemin, corps, apres) {
   geler(true);
   let r;
   try {
-    const reponse = await fetch(chemin, {method:methode,
+    const reponse = await demander(chemin, {method:methode,
       ...(corps === undefined ? {} : {headers:{"Content-Type":"application/json"}, body:JSON.stringify(corps)})});
-    r = await reponse.json();
+    r = reponse ? await reponse.json() : {ok:false, sortie:"Sign in, then try again."};
     r = {...r, ok:r.ok === true, sortie:r.sortie || r.error || (r.ok ? "Done" : "Failed")};
   } catch (erreur) {
     r = {ok:false, sortie:"Server unreachable: " + erreur.message};
@@ -1121,8 +1247,7 @@ function afficherConnexions(force) {
 }
 
 construire();
-rafraichir();
-rafraichirConnexions();
+lireAcces().then(() => { rafraichir(); rafraichirConnexions(); });
 setInterval(rafraichir, 5000);
 setInterval(rafraichirConnexions, 30000);
 </script>

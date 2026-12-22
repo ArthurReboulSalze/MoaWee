@@ -4,13 +4,19 @@ import importlib.util
 import json
 import os
 import subprocess
+import sys
 import tempfile
+import threading
 import time
 import unittest
+from http.client import HTTPConnection
 from pathlib import Path
 from unittest import mock
 
 DEPOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(DEPOT / "panneau"))
+os.environ["MOAWEE_PANEL_ACCESS"] = os.devnull + "/never"  # no test reads or writes the machine's own
+import access  # noqa: E402
 
 
 def charger(systemctl):
@@ -65,6 +71,118 @@ class AvecSystemd(unittest.TestCase):
     def test_systemctl_decides(self):
         self.assertFalse(charger("/usr/bin/systemctl").SANS_SYSTEMD)
         self.assertTrue(charger(None).SANS_SYSTEMD)
+
+
+class Password(unittest.TestCase):
+    """One password for the page, and the sessions it opens, through the panel's real handler."""
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.file = Path(folder.name) / "moawee" / "panel.json"
+        self.panneau = charger("/usr/bin/systemctl")
+        self.panneau.ACCES = access.Access(self.file)
+        self.panneau.etat = lambda: {"etat": "vu"}
+        self.panneau.connexions = lambda: {"statut": "ok"}
+        self.panneau.agir = lambda donnees: {"ok": True, "sortie": "fait"}
+        server = self.panneau.Serveur(("127.0.0.1", 0), self.panneau.Handler)
+        self.port = server.server_address[1]
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+
+    def ask(self, method, path, body=None, **headers):
+        connection = HTTPConnection("127.0.0.1", self.port, timeout=10)
+        connection.request(method, path, None if body is None else json.dumps(body), headers)
+        answer = connection.getresponse()
+        given = answer.status, json.loads(answer.read()), answer.getheader("Set-Cookie")
+        connection.close()
+        return given
+
+    def browser(self, path, body, **headers):
+        """As the page sends it. Returns the status, the answer, and the cookie to show next."""
+        status, answer, cookie = self.ask("POST", path, body, Origin=f"http://127.0.0.1:{self.port}", **headers)
+        return status, answer, (cookie or "").split(";")[0]
+
+    def test_without_a_password_nothing_changes(self):
+        self.assertEqual(self.ask("GET", "/api/access")[1], {"password": False, "open": True})
+        self.assertEqual(self.ask("GET", "/api/etat")[:2], (200, {"etat": "vu"}))
+        self.assertEqual(self.ask("POST", "/api/action", {"service": "chat", "action": "on"})[0], 200)
+        self.assertEqual(self.ask("POST", "/api/access/login", {"password": "whatever"})[1]["code"], "no_password")
+        self.assertFalse(self.file.exists())
+
+    def test_once_set_everything_needs_a_session(self):
+        self.assertEqual(self.browser("/api/access/password", {"new": "short"})[1]["code"], "password_length")
+        status, answer, cookie = self.browser("/api/access/password", {"new": "correct horse"})
+        self.assertEqual((status, answer), (200, {"ok": True}))  # the page is not given the token
+        for method, path, body in (("GET", "/api/etat", None), ("GET", "/api/connexions", None),
+                                   ("POST", "/api/action", {"service": "chat", "action": "on"}),
+                                   ("DELETE", "/api/connexions/lm", None), ("GET", "/api/unknown", None)):
+            self.assertEqual((method, path, self.ask(method, path, body)[1].get("code")), (method, path, "login_required"))
+        self.assertEqual(self.ask("GET", "/api/etat", Cookie=cookie)[0], 200)
+        self.assertEqual(self.ask("GET", "/api/etat", Cookie=cookie + "x")[0], 401)
+        self.assertEqual(self.ask("GET", "/health")[0], 200)
+        self.assertEqual(self.ask("GET", "/api/access")[1], {"password": True, "open": False})
+        kept = self.file.read_text(encoding="utf-8")
+        self.assertNotIn("correct horse", kept)
+        self.assertNotIn(cookie.partition("=")[2], kept)
+
+    def test_the_cookie_is_the_browsers_alone(self):
+        cookie = self.ask("POST", "/api/access/password", {"new": "correct horse"})[2]
+        for attribute in ("HttpOnly", "SameSite=Strict", "Path=/"):
+            self.assertIn(attribute, cookie)
+
+    def test_a_program_signs_in_with_a_token(self):
+        self.browser("/api/access/password", {"new": "correct horse"})
+        token = self.ask("POST", "/api/access/login", {"password": "correct horse"})[1]["token"]
+        self.assertEqual(self.ask("GET", "/api/etat", Authorization=f"Bearer {token}")[0], 200)
+        self.assertEqual(self.ask("POST", "/api/access/logout", {}, Authorization=f"Bearer {token}")[0], 200)
+        self.assertEqual(self.ask("GET", "/api/etat", Authorization=f"Bearer {token}")[0], 401)
+
+    def test_changing_it_needs_the_current_one_and_ends_the_other_sessions(self):
+        first = self.browser("/api/access/password", {"new": "correct horse"})[2]
+        self.assertEqual(self.browser("/api/access/password", {"new": "another one", "current": "wrong"})[1]["code"], "wrong_password")
+        # A session is not enough either.
+        self.assertEqual(self.browser("/api/access/password", {"new": "another one"}, Cookie=first)[1]["code"], "wrong_password")
+        status, _, second = self.browser("/api/access/password", {"new": "another one", "current": "correct horse"})
+        self.assertEqual(status, 200)
+        self.assertEqual([self.ask("GET", "/api/etat", Cookie=c)[0] for c in (first, second)], [401, 200])
+        self.assertEqual(self.browser("/api/access/login", {"password": "correct horse"})[0], 401)
+
+    def test_wrong_passwords_have_to_wait(self):
+        self.browser("/api/access/password", {"new": "correct horse"})
+        codes = [self.browser("/api/access/login", {"password": f"guess {i}"})[1]["code"] for i in range(access.TRIES + 1)]
+        self.assertEqual(codes, ["wrong_password"] * access.TRIES + ["too_many_tries"])
+        self.assertEqual(self.browser("/api/access/login", {"password": "correct horse"})[0], 429)  # even the right one
+        self.panneau.ACCES.failures["127.0.0.1"] = (access.TRIES, 0)
+        self.assertEqual(self.browser("/api/access/login", {"password": "correct horse"})[0], 200)
+        self.assertEqual(self.panneau.ACCES.failures, {})
+
+    def test_another_site_cannot_set_or_use_it(self):
+        for path, body in (("/api/access/password", {"new": "correct horse"}), ("/api/access/logout", {})):
+            self.assertEqual(self.ask("POST", path, body, Origin="http://evil.example")[0], 403)
+        self.assertFalse(self.file.exists())
+
+    def test_a_session_ends_and_a_damaged_file_opens_nothing(self):
+        cookie = self.browser("/api/access/password", {"new": "correct horse"})[2]
+        kept = json.loads(self.file.read_text(encoding="utf-8"))
+        kept["sessions"] = {d: 1 for d in kept["sessions"]}
+        self.file.write_text(json.dumps(kept), encoding="utf-8")
+        self.assertEqual(self.ask("GET", "/api/etat", Cookie=cookie)[0], 401)
+        for damaged in ("{", "[]", '{"password": null}', "{}"):
+            self.file.write_text(damaged, encoding="utf-8")
+            self.assertEqual((damaged, self.ask("GET", "/api/etat", Cookie=cookie)[0]), (damaged, 401))
+            self.assertEqual(self.browser("/api/access/password", {"new": "mine from now"})[1]["code"], "access_unreadable")
+        self.assertTrue(self.panneau.ACCES.reset())
+        self.assertEqual(self.ask("GET", "/api/etat")[0], 200)
+
+    def test_the_owner_sets_it_on_the_machine(self):
+        self.browser("/api/access/password", {"new": "correct horse"})
+        with self.assertRaises(access.Refused):
+            self.panneau.ACCES.set("short", "", "", owner=True)
+        self.assertEqual(self.browser("/api/access/login", {"password": "correct horse"})[0], 200)  # still there
+        self.panneau.ACCES.set("another one", "", "", owner=True)
+        self.assertEqual(self.browser("/api/access/login", {"password": "another one"})[0], 200)
 
 
 if __name__ == "__main__":
