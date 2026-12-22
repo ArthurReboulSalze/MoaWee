@@ -610,7 +610,7 @@ other way round, the PC's MoaWee can borrow every model of the board.
 
 | Piece | What it gives | State |
 |---|---|---|
-| a. **Hook** in the gateway | Models served elsewhere go through one object: the connections and the nodes. Nothing changes for a machine alone. | tried, not merged |
+| a. **Hook** in the gateway | Models served elsewhere go through one object: the connections and the nodes. Nothing changes for a machine alone. | done |
 | b. **TLS port and keys** | Port 8885 answers a node with a valid key, and nothing else: no client route on it yet. Client keys for the plain port. | done |
 | c. **Pairing** | A code made on the host by a command, `network.py join` on the node, a node listed and revoked. | done |
 | d. **Lines and heartbeat** | The node's models are in the host's list and serve its channels, streaming included; a node that sleeps is seen. | done |

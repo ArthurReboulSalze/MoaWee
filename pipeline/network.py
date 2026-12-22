@@ -38,7 +38,7 @@ import urllib.error
 import urllib.request
 from http.server import BaseHTTPRequestHandler
 from pathlib import Path
-from urllib.parse import unquote, urlsplit
+from urllib.parse import quote, unquote, urlsplit
 
 import connections
 import keys
@@ -54,6 +54,7 @@ IDLE = 300         # seconds an idle line is kept before it is renewed
 WAIT_LINE = 5      # seconds a request waits for a line when all are busy
 CODE_LIFE = 600    # seconds a pairing code works
 ASK_AGAIN = 5      # seconds between two questions of a node that waits to be accepted
+LOADING = 240      # seconds a node has to load the model of a channel it is told to lock
 MAX_BODY = 2_000_000
 MAX_MODELS = 500
 ALPHABET = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ"  # 32 signs, without those mistaken for another
@@ -490,6 +491,17 @@ class Host:
                 node.name = before
                 raise
             return node.card()
+
+    def set_channel(self, ident, channel, data):
+        """A channel's states and model on a node. The node decides, and its answer comes back as it is,
+        refusals included."""
+        node = self.get(ident)
+        with self.ask(node, "PUT", "/moawee/v1/channels/" + quote(channel, safe=""), json.dumps(data).encode(),
+                      timeout=LOADING) as answer:
+            try:
+                return json.loads(answer.read())
+            except ValueError:
+                raise Error(502, "node_lost", f"{node.name} did not answer in JSON") from None
 
     def revoke(self, ident):
         """Its key stops working and its lines are cut: at once, and nobody else is concerned."""
@@ -990,6 +1002,7 @@ class Network:
             ("PATCH", "nodes", one): lambda data: self.hosting().rename(one, data),
             ("DELETE", "nodes", one): lambda data: self.hosting().revoke(one),
             ("POST", "nodes", one, "accept"): lambda data: self.hosting().accept(one),
+            ("PUT", "nodes", one, "channels", parts[-1]): lambda data: self.hosting().set_channel(one, parts[-1], data),
         }.get((method, *parts))
         if not found:
             return None
