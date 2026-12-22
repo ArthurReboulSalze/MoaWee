@@ -41,7 +41,7 @@ def model(name, *channels, **more):
 class Machine:
     """A small gateway with the module under test: what passerelle.py will do with it, and no more."""
 
-    def __init__(self, test, folder, models=(), spec=2, shared_key=""):
+    def __init__(self, test, folder, models=(), spec=2):
         self.models, self.spec, self.seen = list(models), spec, []
         self.gate = threading.Event()  # closed, a stream stops after its first piece
         self.gate.set()
@@ -79,7 +79,7 @@ class Machine:
 
             do_GET = do_POST = do_PUT = do_PATCH = do_DELETE = handle_any
 
-        self.network = network.Network(folder, Gateway, self.describe, shared_key, address="127.0.0.1",
+        self.network = network.Network(folder, Gateway, self.describe, address="127.0.0.1",
                                        port=free_port())
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), Gateway)
         self.server.daemon_threads = True
@@ -164,7 +164,7 @@ class Temporary(unittest.TestCase):
 
 class Keys(Temporary):
     def keys(self, shared=""):
-        return keys.Keys(self.folder / "keys.json", shared)
+        return keys.Keys(self.folder / "keys.json", lambda: shared)
 
     @staticmethod
     def sent(key):
@@ -625,7 +625,9 @@ class Lines(Encrypted):
         node = self.host.network.host.nodes["pc"]
         with self.open(self.host, "stream") as answer:
             answer.read1(100)
-            self.node.network.link.stopped.set()
+            link = self.node.network.link
+            link.stopped.set()  # it says nothing more, and its lines stay open: a machine asleep
+            link.wake.set()
             time.sleep(0.8)
             started = time.monotonic()
             node.seen = time.monotonic() - network.AWAY - 1

@@ -57,11 +57,16 @@ def label(name, what):
 class Keys:
     """The client keys of a machine, in a JSON file that the gateway alone writes."""
 
-    def __init__(self, path, shared=""):
-        self.path, self.shared = Path(path), shared
+    def __init__(self, path, shared=lambda: ""):
+        """`shared` gives MOAWEE_CLE, "" when there is none."""
+        self.path, self.read_shared = Path(path), shared
         self.lock = threading.RLock()
         self.items = None    # digest -> {"id", "name", "created", "last_used"}
         self.broken = None   # why the file could not be read
+
+    @property
+    def shared(self):
+        return self.read_shared()
 
     def all(self):
         with self.lock:
@@ -90,16 +95,16 @@ class Keys:
         """Lets a request through, or raises the refusal. With no key defined, access is free. MOAWEE_CLE,
         when there is one, is asked everywhere, as before. `admin`: an administration request from the
         machine itself, which the client keys alone do not lock out: that is where they are made."""
-        items = self.all()
-        if not (items or self.broken or self.shared):
+        items, shared = self.all(), self.shared
+        if not (items or self.broken or shared):
             return
         given = bearer(headers)
-        if self.shared and hmac.compare_digest(given.encode("utf-8", "replace"), self.shared.encode()):
+        if shared and hmac.compare_digest(given.encode("utf-8", "replace"), shared.encode()):
             return
         sha = digest(given)
         if given and sha in items:  # what is looked up is a digest: its timing says nothing of a key
             return self.used(sha)
-        if admin and not self.shared:
+        if admin and not shared:
             return
         if self.broken:
             raise Error(500, "keys_unreadable", "the keys of this machine cannot be read: see its log")

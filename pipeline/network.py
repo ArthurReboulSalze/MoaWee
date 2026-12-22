@@ -695,6 +695,7 @@ class Link:
         self.network, self.host = network, dict(network.settings["host"])
         self.status, self.why = "connecting", None
         self.stopped = threading.Event()
+        self.wake = threading.Event()    # something happened to a line: give a sign of life now
         self.lock = threading.Lock()
         self.open, self.free = set(), 0  # every line, and how many wait for a request or are being opened
         self.said = None                 # what the machine says of itself, read apart: an engine may be slow
@@ -776,14 +777,19 @@ class Link:
             with self.lock:
                 self.open -= {place, sock}
                 self.free -= 1
-            if time.monotonic() - started > 1:  # its end was not a refusal: another takes its place now
-                self.supply()
+            if time.monotonic() - started > 1:  # its end was not a refusal
+                self.wake.set()  # a client that left, its age, or the host that stops: the answer will tell
 
     def cut(self):
         with self.lock:
             lines = [line for line in self.open if isinstance(line, socket.socket)]
         for line in lines:
             tls.cut(line)
+
+    def stop(self):
+        self.stopped.set()
+        self.wake.set()
+        self.cut()
 
     def describe(self):
         while not self.stopped.is_set():
@@ -820,7 +826,8 @@ class Link:
                     print(f"network: connected to {self.host['name']}", flush=True)
                 self.status, self.why, failed = "online", None, 0
                 self.supply()
-                self.stopped.wait(BEAT)
+                self.wake.wait(BEAT)
+                self.wake.clear()
             except (OSError, ValueError, http.client.HTTPException) as error:
                 if sock:
                     tls.cut(sock)
@@ -829,7 +836,7 @@ class Link:
                 if failed > 1:  # once is the end of an idle connection
                     self.cut()
                     self.search()
-                self.stopped.wait(min(2 ** failed, BEAT))
+                self.stopped.wait(min(failed, BEAT))
         if sock:
             tls.finish(sock)
 
@@ -846,8 +853,7 @@ class Link:
 
     def leave(self):
         """Tells the host, if it answers, and stops."""
-        self.stopped.set()
-        self.cut()
+        self.stop()
         if self.status == "revoked":
             return
         try:
@@ -869,9 +875,9 @@ class Link:
 class Network:
     """The place of this machine in the network: alone, a host, or a node."""
 
-    def __init__(self, folder, handler, describe, shared_key="", address="0.0.0.0", port=None):
+    def __init__(self, folder, handler, describe, shared_key=lambda: "", address="0.0.0.0", port=None):
         """`handler`: the gateway's request handler. `describe`: gives what the machine says of itself,
-        (its capabilities, the list of its models)."""
+        (its capabilities, the list of its models). `shared_key`: gives MOAWEE_CLE, "" without one."""
         self.folder, self.handler, self.describe = Path(folder) / "network", handler, describe
         self.address, self.port = address, PORT if port is None else port
         self.path = self.folder / "network.json"
@@ -941,8 +947,7 @@ class Network:
             if self.host:
                 self.host.close()
             if self.link:
-                self.link.stopped.set()
-                self.link.cut()
+                self.link.stop()
             self.host = self.link = None
 
     # --- what the gateway asks
