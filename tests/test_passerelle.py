@@ -1640,6 +1640,7 @@ class Passerelle(unittest.TestCase):
             "model": "gemma-4-e4b", "top_p": 0.5, "messages": [{"role": "user", "content": "x"}]})])
         self.assertNotIn("Authorization", PROGRAMME["entetes"])  # no key of its own: none is sent
         # A model's name keeps its own slashes, colons and capitals; the connection's is not case-sensitive.
+        PROGRAMME["modeles"].append({"id": "Qwen/Qwen3:4b", "object": "model"})
         for nom, distant in (("lm/google/translategemma-4b", "google/translategemma-4b"),
                              ("LM/Qwen/Qwen3:4b", "Qwen/Qwen3:4b"), (" lm/gemma-4-e4b ", "gemma-4-e4b")):
             self.assertEqual(self.demander_modele(nom)[0].status, 200)
@@ -1932,7 +1933,13 @@ class Passerelle(unittest.TestCase):
 
     def test_errors_of_a_connected_program_are_named(self):
         self.relier()
+        # A name its program does not list is refused here: some programs would answer it with
+        # whichever model they hold in memory, and a typo would go unnoticed.
+        avant = len(RECU)
+        self.erreur(self.demander_modele("lm/gemma-4-e4bb"), 404, "model_not_found")
+        self.assertEqual([r for r in RECU[avant:] if r[1] == "/v1/chat/completions"], [])
         # Its own error is passed on, with its HTTP status and its code.
+        PROGRAMME["modeles"].append({"id": "absent", "object": "model"})
         reponse, corps = self.demander_modele("lm/absent")
         self.assertEqual((reponse.status, json.loads(corps)), (404, {"error": {
             "message": "LM Studio: No such model", "type": "upstream_error", "code": "model_not_found"}}))

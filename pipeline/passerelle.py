@@ -1044,6 +1044,10 @@ def relie(modele, attendu):
         permis = ("llm", "translation") if attendu == "discussion" else (CANAL[attendu],)
         if not set(permis) & set(relies.channels_of(*trouve)):
             raise Erreur(400, "model_not_supported", f"model « {modele} » does not serve this route")
+        # Some programs answer an unknown name with whichever model they have in memory: a typo
+        # would be served by another model without a word. The program's own list decides.
+        if not relies.lists(*trouve):
+            raise Erreur(404, "model_not_found", f"{trouve[0]['name']} has no model « {trouve[1]} »")
         return (*trouve, attendu, "")
     role, langue, _ = modele_de(modele, attendu)
     lie = connecte(CANAL[role])

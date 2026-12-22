@@ -178,13 +178,13 @@ the channels, next to the catalogue's, and clients use them the same way.
 | `name` | display name |
 | `kind` | the API it speaks (below) |
 | `address` | where it answers, e.g. `http://127.0.0.1:1234/v1` |
-| `key` | optional; stored on the machine, never returned |
+| `key` | optional; stored on the machine, never returned: a connection says `has_key` |
 | `channels` | the channels it may serve |
 | `models` | per model, optional: `{"channels": [...]}` to move it to another channel, `{"hidden": true}` to leave it out |
 
 | `kind` | Speaks | Serves |
 |---|---|---|
-| `openai` | OpenAI's routes: `/models`, `/chat/completions`, `/audio/transcriptions`, `/audio/speech` | `llm`, `translation`, `stt`, `tts`, whichever the server has |
+| `openai` | OpenAI's routes: `/models`, `/chat/completions`, `/audio/transcriptions`, `/audio/speech` | `llm` and `translation`; `stt` and `tts` when its `channels` say so, since a server cannot be asked whether it has them |
 | `voicestudio` | VoiceStudio's local API: OpenAI's audio routes, plus its own list of voices and its sound effects | `tts`, `stt`, `sound`; planned |
 | `wangp` | WanGP's agent server (Model Context Protocol over HTTP), which the user switches on in WanGP | `image`, `video`, `music`, `sound`; planned |
 | `freevideo` | FreeVideo's agent API, with its token | `video`, `image`; planned |
@@ -203,8 +203,15 @@ Rules:
 - **Models** appear in `/v1/models` as `<id>/<model>`, with `connection`,
   `channels`, and `memory_mb: null`: their memory is the other program's,
   MoaWee neither counts nor unloads it. Embedding models are left out. A
-  model whose name says it translates goes to `translation`, the others to
-  `llm`; `models` corrects a wrong guess.
+  model goes to the channel its name points to (`translation` for a name
+  that says it translates, `stt` or `tts` likewise when the connection may
+  serve them), the others to `llm`; `models` corrects a wrong guess.
+- **A name the program does not list is refused** (`model_not_found`). Some
+  programs answer an unknown name with whichever model they hold in memory:
+  a typo would be served by another model without a word.
+- **A channel with nothing of its own.** On a machine that has no model of
+  its own for a channel, the channel's model is a connected one, one
+  already in the program's memory first, until one is chosen.
 - **Using one**: a client names it, or the administrator makes it a
   channel's active model (`PUT /moawee/v1/channels/<channel>` with
   `{"model": "lmstudio/gemma-4-e4b"}`); then `llm` means that model.
@@ -218,7 +225,10 @@ Rules:
   connection is created with `"remote": true`.
 - **Failures are named**: `connection_unreachable` (502) when the program
   does not answer, with its name and address; an error the program itself
-  returns is passed on with `type: "upstream_error"`.
+  returns is passed on with `type: "upstream_error"` and its own status.
+  Administration refuses with `connection_exists`, `connection_not_found`,
+  `connection_not_local`, and `connected_model` when a connected channel is
+  asked to lock or keep warm.
 - `locked` and `warm` do not apply: MoaWee does not hold these models.
 - **A fixed list of calls.** Some of these programs also offer, at the same
   address, to run code, read files or change their settings. MoaWee calls
@@ -277,6 +287,23 @@ there, plus a route in the gateway when no existing route fits.
 
 Adding a model is adding an entry and its files. Thread counts measured on a
 given board go in `catalogue/machines/`, not in the model's entry.
+
+## Settings of a machine
+
+Read from the environment when the gateway starts.
+
+| Variable | Meaning |
+|---|---|
+| `MOAWEE_PORT`, `MOAWEE_HOST` | where the gateway listens (8884, every interface) |
+| `MOAWEE_CLE` | one client key; none means open access on the local network |
+| `MOAWEE_ORIGINES` | web pages allowed to call the gateway |
+| `MOAWEE_CATALOGUE` | the catalogue file |
+| `MOAWEE_STATE`, `MOAWEE_CONNECTIONS` | the files holding the channel states and the connections (`~/.config/moawee/`) |
+| `MOAWEE_LOCAL_NETWORKS` | networks that count as local, beyond the private ones |
+| `MOAWEE_PILOTE` | `1`: the gateway starts and stops the engines itself (systemd). `0`: engines are assumed to answer at their addresses. Unset: only what is installed or connected is served |
+
+On Windows there is no engine of MoaWee's own yet: the gateway serves what
+its connections offer.
 
 ## Unchanged from version 1
 
