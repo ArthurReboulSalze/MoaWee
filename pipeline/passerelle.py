@@ -1603,7 +1603,9 @@ class Handler(BaseHTTPRequestHandler):
         donnees = self.json()
         voulu = {cle: donnees[cle] for cle in ("locked", "warm") if cle in donnees}
         moteur = {cle: donnees[cle] for cle in ("loaded", "restart") if cle in donnees}
-        propre = donnees.get("model") in MODELES if isinstance(donnees.get("model"), str) else False
+        # A model of the catalogue that only a node has is chosen like a connected one.
+        propre = isinstance(donnees.get("model"), str) and donnees["model"] in MODELES and (
+            installe(donnees["model"]) or not ailleurs().find(donnees["model"]))
         if propre and canal not in MODELES[donnees["model"]]["channels"]:
             raise Erreur(400, "model_not_supported", f"{donnees['model']} does not serve {CANAUX[canal]['name']}")
         if (not (voulu or moteur or "model" in donnees) or not isinstance(donnees.get("voice", ""), str)
