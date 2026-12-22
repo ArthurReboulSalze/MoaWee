@@ -185,8 +185,9 @@ the channels, next to the catalogue's, and clients use them the same way.
 | `kind` | Speaks | Serves |
 |---|---|---|
 | `openai` | OpenAI's routes: `/models`, `/chat/completions`, `/audio/transcriptions`, `/audio/speech` | `llm`, `translation`, `stt`, `tts`, whichever the server has |
-| `voicestudio` | VoiceStudio's local API | `tts`, `stt`; planned |
-| `mcp` | a Model Context Protocol server over HTTP (WanGP, VoiceStudio) | new channels such as `video`; planned |
+| `voicestudio` | VoiceStudio's local API: OpenAI's audio routes, plus its own list of voices and its sound effects | `tts`, `stt`, `sound`; planned |
+| `wangp` | WanGP's agent server (Model Context Protocol over HTTP), which the user switches on in WanGP | `image`, `video`, `music`, `sound`; planned |
+| `freevideo` | FreeVideo's agent API, with its token | `video`, `image`; planned |
 
 Administration, from the machine itself only, like the channel states:
 
@@ -216,6 +217,14 @@ Rules:
   does not answer, with its name and address; an error the program itself
   returns is passed on with `type: "upstream_error"`.
 - `locked` and `warm` do not apply: MoaWee does not hold these models.
+- **A fixed list of calls.** Some of these programs also offer, at the same
+  address, to run code, read files or change their settings. MoaWee calls
+  only what a channel needs (list models, generate, follow, fetch) and
+  never passes an arbitrary call through, whatever a client sends.
+- A kind is written for a program, not for a protocol: knowing how to talk
+  to a program does not say which of its models makes a video. Each kind
+  places the program's models in channels from the program's own
+  description of them.
 
 **A connection is not a node.** A connection calls another program's API:
 MoaWee does not manage that program, count its memory or lock its models,
