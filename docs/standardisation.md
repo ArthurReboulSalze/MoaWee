@@ -4,8 +4,10 @@ MoaWee started as four models tuned for one 4 GB board and one client, Handy.
 The goal now: any OpenAI-compatible client, any machine from a single-board
 computer to a workstation, on Linux ARM64, Linux x86-64 and Windows.
 
-Everything is organised around **four channels**. Each channel has a catalogue
-of models, one of which is active.
+Everything is organised around **channels**, four today. Each channel has a
+catalogue of models, one of which is active. The list is open: MoaWee is
+meant to become the one place where a home's models live, so image
+generation, for instance, would be a fifth channel.
 
 | Channel | Does | Today's role name | Today's model |
 |---|---|---|---|
@@ -78,6 +80,9 @@ stay accepted.
      stays in the desktop app. Both interfaces in English.
    - Tests that streams arrive piece by piece, and `streaming` in
      `/v1/capabilities`.
+   - Lock a channel (never unloaded) or keep it warm (always reloaded), from
+     the administration page; refusals explained with the memory figures.
+   - Channels declared by the catalogue, not fixed at four.
 2. **Machine profile**
    - Memory, cores, architecture and OS read at start (GPU later), with named
      tiers that the model watch can reuse.

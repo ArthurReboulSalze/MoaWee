@@ -9,8 +9,10 @@ Target of the [standardisation](standardisation.md). Version 1
    other ports nor the engines.
 2. **OpenAI's format wherever it exists**, so existing programs work by
    entering MoaWee's address.
-3. **Four channels**: `stt`, `tts`, `translation`, `llm`. A client names a
-   channel and gets its active model, or names a model.
+3. **Channels**: `stt`, `tts`, `translation`, `llm` today. A client names a
+   channel and gets its active model, or names a model. The list is open:
+   the catalogue declares the channels, so another kind of model (`image`
+   for instance) is a new channel, not a new server.
 4. **The machine decides what fits.** A client never has to know how much
    memory the server has.
 5. **Streaming first.** On a small machine a full answer takes seconds, its
@@ -27,6 +29,7 @@ Target of the [standardisation](standardisation.md). Version 1
 | `POST /v1/pipeline` | all | several channels in one call, unchanged from v1 |
 | `GET /v1/models` | – | OpenAI list, with MoaWee fields |
 | `GET /v1/capabilities` | – | what this machine serves |
+| `PUT /v1/channels/<channel>` | – | lock a channel or keep it warm; from the machine itself only |
 | `GET /health` | – | `{"status": "ok", "version"}` |
 
 ## Streaming
@@ -73,6 +76,7 @@ OpenAI's shape plus:
 | `active` | channels it is the active model of |
 | `loaded` | in memory now |
 | `exclusive` | on this machine it only fits alone |
+| `locked`, `warm` | the state of the channel it is the active model of (see below) |
 | `languages` | languages it handles, when the list is closed |
 | `voices` | for `tts`: voice names and their language |
 
@@ -88,16 +92,21 @@ The channel entries of version 1 (`transcription`, `voix`) stay in the list.
   "spec": 2,
   "machine": {"os": "linux", "arch": "aarch64", "cores": 8, "memory_mb": 3847, "tier": "tiny"},
   "channels": {
-    "stt": {"model": "cohere-transcribe-2.0-nano", "models": ["cohere-transcribe-2.0-nano"], "streaming": "whole"},
-    "tts": {"model": "piper", "models": ["piper", "kokoro"], "streaming": "sentences"},
-    "translation": {"model": "plamo-3-translate", "models": ["plamo-3-translate"], "streaming": "tokens"},
-    "llm": {"model": "lfm3-1.7b", "models": ["lfm3-1.7b", "qwen3.5-2b"], "streaming": "tokens"}
+    "stt": {"name": "Speech to text", "model": "cohere-transcribe-2.0-nano", "models": ["cohere-transcribe-2.0-nano"],
+            "streaming": "whole", "loaded": true, "locked": true, "warm": true},
+    "tts": {"name": "Text to speech", "model": "piper", "models": ["piper", "kokoro"],
+            "streaming": "sentences", "loaded": false, "locked": false, "warm": false},
+    "translation": {"name": "Translation", "model": "plamo-3-translate", "models": ["plamo-3-translate"],
+                    "streaming": "tokens", "loaded": true, "locked": false, "warm": true},
+    "llm": {"name": "Chat", "model": "lfm3-1.7b", "models": ["lfm3-1.7b", "qwen3.5-2b"],
+            "streaming": "tokens", "loaded": false, "locked": false, "warm": false}
   }
 }
 ```
 
 `models` lists what is installed. A channel with no installed model is absent:
-a machine may serve only some channels.
+a machine may serve only some channels. A client must not assume these four:
+it shows the channels it is given, by their `name`.
 
 Tiers, from the memory a machine can give to models (GPU memory will count
 when GPUs are supported):
@@ -108,6 +117,36 @@ when GPUs are supported):
 | `small` | up to 8 GB | Raspberry Pi 5, a mini PC |
 | `medium` | up to 16 GB | a laptop |
 | `large` | more | a workstation |
+
+## Keeping a model in memory
+
+Two states, set per channel on each machine, and kept across restarts:
+
+| State | Meaning |
+|---|---|
+| `warm` | kept ready so it answers at once: loaded when the server starts, and loaded again whenever it is found unloaded and fits. It can still be unloaded to make room for a request. |
+| `locked` | never unloaded to make room, by a request or by "unload all". Stopping it or changing its model needs unlocking first. |
+
+The two combine: `warm` and `locked` together is "always there".
+
+`PUT /v1/channels/<channel>` with `{"locked": true}` and/or `{"warm": false}`
+sets them and returns the channel as in `/v1/capabilities`. It is accepted
+from the machine itself only: the administration page relays it.
+
+**Memory decides.** MoaWee refuses, and says why with the figures, instead
+of obeying and running out of memory:
+
+| Situation | HTTP | `code` |
+|---|---|---|
+| Locking a channel loads its model; it does not fit in the free memory | 503 | `insufficient_memory` |
+| The locked channels together would not fit in the machine | 409 | `lock_too_large` |
+| A request needs room that only a locked channel could give | 503 | `model_locked` |
+
+The message names the model, what it needs, what is free and what is
+locked, for instance: `qwen3.5-2b needs 1750 MB: 900 MB are free and Speech
+to text (450 MB) is locked. Unlock it or choose a smaller model.` When
+locking succeeds but leaves too little room for another channel's model,
+the answer says so in `warnings`.
 
 ## Choosing the active model
 
@@ -129,6 +168,10 @@ wants a given model names it in its request.
 | `memory_mb` | measured at the loading peak |
 | `settings` | what the engine needs: sampling, load mode, threads |
 | `languages`, `voices` | as in `/v1/models` |
+
+The file also declares the channels, each with its display `name`, its
+`streaming` grain and its default model. Adding a channel is adding an entry
+there, plus a route in the gateway when no existing route fits.
 
 Adding a model is adding an entry and its files. Thread counts measured on a
 given board go in `catalogue/machines/`, not in the model's entry.

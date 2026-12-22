@@ -1,10 +1,10 @@
 {
   "catalogue": 1,
   "channels": {
-    "stt": {"role": "transcription", "port": 8882, "default": "cohere-transcribe-2.0-nano"},
-    "tts": {"role": "voix", "port": 8880, "default": "piper"},
-    "translation": {"role": "traduction", "port": 8881, "default": "plamo-3-translate"},
-    "llm": {"role": "discussion", "port": 8883, "default": "lfm3-1.7b"}
+    "stt": {"name": "Speech to text", "streaming": "whole", "role": "transcription", "port": 8882, "default": "cohere-transcribe-2.0-nano"},
+    "tts": {"name": "Text to speech", "streaming": "sentences", "role": "voix", "port": 8880, "default": "piper"},
+    "translation": {"name": "Translation", "streaming": "tokens", "role": "traduction", "port": 8881, "default": "plamo-3-translate"},
+    "llm": {"name": "Chat", "streaming": "tokens", "role": "discussion", "port": 8883, "default": "lfm3-1.7b"}
   },
   "models": {
     "cohere-transcribe-2.0-nano": {
