@@ -267,6 +267,9 @@ LANCEUR = None  # the launcher of those children, made at its first use
 MESURES = None  # what this machine takes to load each model, read at its first use
 RESEAU = None      # this machine's keys and its place among others (network.py), made at its first use
 CONNEXIONS = None  # other programs' APIs that serve channels, read once like the states
+# These are made at their first use, by whichever thread comes first, and once: with two networks, the
+# lines to the host were open on one while the other was asked for them.
+CREATION = threading.RLock()
 VERROU_TEXTE = threading.RLock()  # les changements de modèle, et les demandes de texte, une à une
 # Demandes en cours sur la transcription et la voix : un gros modèle attend qu'elles finissent.
 EN_COURS = {"transcription": 0, "voix": 0}
@@ -328,18 +331,21 @@ def ecrire_etats(nouveaux):
 def connexions():
     """The connections of this machine (connections.py): MOAWEE_CONNECTIONS, or next to the state file."""
     global CONNEXIONS
-    if CONNEXIONS is None:
-        CONNEXIONS = connections.Connections(
-            os.environ.get("MOAWEE_CONNECTIONS") or FICHIER_ETAT.with_name("connections.json"), CANAUX_SERVIS)
-    return CONNEXIONS
+    with CREATION:
+        if CONNEXIONS is None:
+            CONNEXIONS = connections.Connections(
+                os.environ.get("MOAWEE_CONNECTIONS") or FICHIER_ETAT.with_name("connections.json"), CANAUX_SERVIS)
+        return CONNEXIONS
 
 
 def reseau():
     """The network of this machine (network.py): alone, a host or a node, and its keys."""
     global RESEAU
-    if RESEAU is None:
-        RESEAU = network.Network(FICHIER_ETAT.parent, Handler, lambda: (capacites(), liste_modeles()), shared_key=lambda: CLE)
-    return RESEAU
+    with CREATION:
+        if RESEAU is None:
+            RESEAU = network.Network(FICHIER_ETAT.parent, Handler, lambda: (capacites(), liste_modeles()),
+                                     shared_key=lambda: CLE)
+        return RESEAU
 
 
 def ailleurs():
@@ -553,16 +559,18 @@ def systemctl(action, unite):
 
 def lanceur():
     global LANCEUR
-    if LANCEUR is None:
-        LANCEUR = launcher.Launcher(commande, FICHIER_ETAT.parent / "engines")
-    return LANCEUR
+    with CREATION:
+        if LANCEUR is None:
+            LANCEUR = launcher.Launcher(commande, FICHIER_ETAT.parent / "engines")
+        return LANCEUR
 
 
 def mesures():
     global MESURES
-    if MESURES is None:
-        MESURES = measures.Measures(os.environ.get("MOAWEE_MEASURES") or FICHIER_ETAT.parent / "measures.json")
-    return MESURES
+    with CREATION:
+        if MESURES is None:
+            MESURES = measures.Measures(os.environ.get("MOAWEE_MEASURES") or FICHIER_ETAT.parent / "measures.json")
+        return MESURES
 
 
 BANC = threading.Lock()  # one benchmark at a time

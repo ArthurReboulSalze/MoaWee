@@ -483,6 +483,24 @@ class Passerelle(unittest.TestCase):
         fiche = next(m for m in json.loads(self.demander("GET", "/v1/models")[1])["data"] if m["id"] == "lfm3-1.7b")
         self.assertEqual((fiche["measured"]["load_s"], "tried" in fiche["measured"]), (5.4, False))
 
+    def test_what_threads_share_is_made_once(self):
+        """Seen on a phone: its gateway was linked to its host and said it had none, after a start where two
+        threads had each made a network."""
+        for nom, module, classe, donner in (
+                ("RESEAU", passerelle.network, "Network", passerelle.reseau),
+                ("CONNEXIONS", passerelle.connections, "Connections", passerelle.connexions),
+                ("LANCEUR", passerelle.launcher, "Launcher", passerelle.lanceur),
+                ("MESURES", passerelle.measures, "Measures", passerelle.mesures)):
+            with self.subTest(nom), mock.patch.object(passerelle, nom, None), mock.patch.object(
+                    module, classe, side_effect=lambda *_, **__: time.sleep(0.05) or object()) as fabrique:
+                recus = []
+                fils = [threading.Thread(target=lambda: recus.append(donner())) for _ in range(4)]
+                for fil in fils:
+                    fil.start()
+                for fil in fils:
+                    fil.join()
+                self.assertEqual((fabrique.call_count, len(set(map(id, recus)))), (1, 1))
+
     def test_the_reserve_is_what_the_machine_really_keeps(self):
         self.machine(memoire=5529)
         for nom in ("RESERVE_MO", "LOURDS"):
