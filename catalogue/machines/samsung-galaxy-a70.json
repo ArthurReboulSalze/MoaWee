@@ -1,0 +1,8 @@
+{
+  "machine": "Samsung Galaxy A70 (SM-A705FN), 6 GB, Android 15, Termux",
+  "measured": "2026-12-22",
+  "threads": {
+    "plamo-3-translate": {"write": 2, "read": 6},
+    "lfm3-1.7b": {"write": 2, "read": 6}
+  }
+}
