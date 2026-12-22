@@ -26,7 +26,7 @@ import numpy as np
 import onnxruntime as ort
 import soundfile as sf
 
-HOME = Path.home()
+HOME = Path(os.environ.get("MOAWEE_HOME") or Path.home())
 VOIX = os.environ.get("VOIX", "jessica")
 # nom de fichier du modèle Piper (sans .onnx) et id du locuteur si le modèle en porte plusieurs
 PIPER = {"jessica": ("fr_FR-upmc-medium", 0), "pierre": ("fr_FR-upmc-medium", 1),
@@ -57,7 +57,8 @@ def session(model):
     options = ort.SessionOptions()
     # Tous les cœurs, sans attente active. Mesuré sur l'Orange Pi (21/12/2026) : plus rapide qu'avec 4,
     # y compris quand un modèle de texte écrit en même temps.
-    options.intra_op_num_threads = int(os.environ.get("VOIX_THREADS", len(os.sched_getaffinity(0))))
+    options.intra_op_num_threads = int(
+        os.environ.get("VOIX_THREADS") or len(getattr(os, "sched_getaffinity", lambda _: range(os.cpu_count() or 1))(0)))
     options.add_session_config_entry("session.intra_op.allow_spinning", "0")
     return ort.InferenceSession(str(model), options, providers=["CPUExecutionProvider"])
 
