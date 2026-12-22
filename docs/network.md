@@ -36,8 +36,7 @@ other, see the README). On three machines the steps of a chain really overlap.
    works the same at home and from outside.
 6. **The node stays the judge of its own memory.** It can still answer
    `insufficient_memory` or `model_locked`; the host then tries elsewhere.
-7. **Everything is a stream**, in both directions, passed on piece by piece
-   and never held back.
+7. **Streaming passes through untouched**, piece by piece, never held back.
 8. **In clear at home, encrypted outside, without exception.** And what is
    unsafe does not start, instead of warning.
 9. **One level.** A node has one host and never forwards further.
@@ -116,16 +115,15 @@ must manage.
 
 8885 is a proposed number. The node keeps a few idle requests open to the
 host (`link/next`, each waiting 25 s at most for work, then asked again). The
-host answers one with a job; the node runs it on its own gateway at
-`127.0.0.1` and sends the result back on a second request
-(`link/jobs/<id>`). A request is already open when work arrives, so no
+host answers one with a client's request; the node runs it on its own gateway
+at `127.0.0.1` and sends the answer back on a second request
+(`link/replies/<id>`). A request is already open when work arrives, so no
 connection time is added. LocalAI's distributed mode works the same way.
 
-**A job's body and its result are both streams**, each on its own request.
-The host writes into the first while the node writes into the second. A short
-request is simply a stream that ends at once; audio sent while speaking and a
-ten-minute generation use the same two streams and nothing more (see
-[Going through the host](#going-through-the-host)).
+The request's body is passed on as it arrives and the answer as it is
+produced. Nothing in the link is special to a channel: a chat answer, a
+piece of audio, the progress of a job and a video file all cross it the same
+way (see [Going through the host](#going-through-the-host)).
 
 ### Discovery on the local network
 
@@ -167,13 +165,13 @@ Nothing new is invented: it is what spec v2 already makes a machine say.
 | When | What |
 |---|---|
 | On joining, and again whenever it changes | Its **profile**: `/moawee/v1/capabilities` and `/v1/models` as spec v2 defines them, with the planned `acceleration` (and graphics memory), `storage.read_mb_s` and each model's `measured`. |
-| Every 10 s, the **heartbeat** | Only what moves: free memory (machine and graphics card), each channel's model and state (`loaded`, `locked`, `warm`, `awake`), requests in progress, running tasks, whether each of its connections answers, plugged in or on battery. |
+| Every 10 s, the **heartbeat** | Only what moves: free memory (`memory_free_mb`, and the graphics card's), each channel's model and state (`loaded`, `locked`, `warm`, `awake`), requests in progress, running jobs, whether each of its connections answers, plugged in or on battery. |
 
 | State of a node | Meaning |
 |---|---|
 | `detected` | heard on the local network, not paired: shown, never used |
 | `online` | paired and heard from in the last 30 s |
-| `draining` | finishes its requests and tasks, gets no new one |
+| `draining` | finishes its requests and jobs, gets no new one |
 | `unhealthy` | 3 failed requests in a row; left alone 30 s, then retried |
 | `offline` | no heartbeat for 30 s, or its link dropped |
 | `revoked` | its key no longer works |
@@ -188,8 +186,8 @@ The host refuses a node whose `spec` differs from its own.
 | In the middle of a stream | Cannot be resumed: an `error` event with code `node_lost`, then the end. A partial text is never passed off as complete. |
 | During the chain (`pipeline`) | Steps already received stay valid. A step that produced nothing yet is retried elsewhere. |
 | While the user is speaking | Sentences already closed at a pause stay valid. The host keeps the audio since the last pause (a few seconds) and replays it on another node, or reports `node_lost`. |
-| During a long task, the link drops but the node keeps working | The task goes on. The host gives its last known state, marked as out of reach, not as failed. On return the node reports its tasks and events resume. |
-| During a long task, the node lost it (restart, power) | `failed`, code `node_lost`. Never restarted silently: a generation takes minutes and does not come out the same twice, so the client decides. |
+| During a job, the link drops but the node keeps working | The job goes on. The host gives its last known state with `"stale": true`, not `failed`. On return the node reports its jobs and events resume. |
+| During a job, the node lost it (restart, power) | `failed`, code `node_lost`. Never restarted by itself, as spec v2 rules: the client decides. |
 | No node left | `503 no_node_available`, saying why each node was ruled out. |
 
 ## Routes
@@ -212,8 +210,8 @@ added to capabilities, `"role": "host"` and `"nodes": 3`. Answers carry an
 |---|---|---|
 | `POST /moawee/v1/link/join` | code → node key | below |
 | `POST /moawee/v1/link/heartbeat` | what moves, every 10 s | below |
-| `POST /moawee/v1/link/next` | wait for a job (`204` when none came) | `{"id": "j_81f3", "method": "POST", "path": "/v1/audio/transcriptions"}` in a header; the body is the client's, byte for byte, as it arrives |
-| `POST /moawee/v1/link/jobs/<id>` | stream a job's result back | `{"status": 200, "content_type": "text/event-stream"}`, then the answer unchanged, in chunks |
+| `POST /moawee/v1/link/next` | wait for a request (`204` when none came) | `{"id": "r_81f3", "method": "POST", "path": "/v1/audio/transcriptions"}` in a header; the body is the client's, byte for byte, as it arrives |
+| `POST /moawee/v1/link/replies/<id>` | stream its answer back | `{"status": 200, "content_type": "text/event-stream"}`, then the answer unchanged, in chunks |
 
 ```json
 {"code": "J7KQ-2M9X-TR4C", "password": "optional", "name": "pc",
@@ -223,12 +221,15 @@ added to capabilities, `"role": "host"` and `"nodes": 3`. Answers carry an
 {"node": "pc", "key": "mwn_Xk3…", "status": "online", "heartbeat_s": 10}
 ```
 ```json
-{"memory_free_mb": 21400, "acceleration": {"cuda": {"memory_free_mb": 9200}}, "power": {"plugged": true},
+{"memory_free_mb": 21400, "power": {"plugged": true},
  "channels": {"llm": {"model": "lmstudio/gemma-4-e4b", "loaded": null, "busy": 1},
               "stt": {"model": "cohere-transcribe-2.0-nano", "loaded": true, "locked": false, "warm": true, "busy": 0}},
  "connections": {"lmstudio": true, "wangp": true},
- "tasks": [{"id": "t_52c1", "channel": "video", "status": "running", "progress": 0.4}]}
+ "jobs": [{"id": "video_52c1", "channel": "video", "status": "running", "progress": 0.4}]}
 ```
+
+Free graphics memory travels with it, under the name spec v2 gives it in
+`acceleration`.
 
 ### For administration (from the host itself only)
 
@@ -250,8 +251,8 @@ itself, relayed by the panel, never reachable from the network.
 carry the body of spec v2's `PUT /moawee/v1/channels/<channel>` and
 `POST /moawee/v1/benchmarks` to the node, untouched, and bring back the
 node's answer, refusals included (`insufficient_memory`, `lock_too_large`,
-`model_locked`, `channel_not_found`). On a paired node, a call that arrives
-by its host's link counts as coming from the machine itself. The host adds
+`model_locked`, `channel_not_found`). Spec v2 makes a node accept them from
+its host, over their link. The host adds
 only `node_not_found` (404) and `node_offline` (503), and sends a node no
 request while it is being measured.
 
@@ -367,37 +368,36 @@ any node can leave and serve alone again.
 
 ### Audio while speaking
 
-Spec v2 plans audio that arrives in pieces, with three events coming back
-(`transcript.text.partial`, `.delta`, `.done`). Through a host:
+Spec v2 proposes a session made of ordinary requests (open, add a piece of
+audio, close), with its events read as a stream that can be resumed. Through
+a host, each of these is relayed like any other request. The host adds two
+things:
 
-- The host writes each piece of audio into the job's body as it arrives from
-  the client; the node writes each event into the job's result. Two streams,
-  one each way, at the same time. Each piece is delayed by the relay's 1 to
-  10 ms, nothing more.
-- The node cuts at pauses, as on one machine. The host cuts nothing.
-- If the client speaks `/v1/realtime` (WebSocket, still open in spec v2),
-  the host ends the WebSocket and carries its messages on the same two
-  streams. The link itself needs no WebSocket.
+- **One session, one node.** The host remembers which node a session was
+  opened on and sends every piece there. The node cuts at pauses, as on one
+  machine; the host cuts nothing.
+- Each piece is delayed by the relay's 1 to 10 ms, nothing more.
 
-### Long tasks: image, video, music, sound
+If `/v1/realtime` (WebSocket) is offered one day, it is the host, the
+gateway the client talks to, that ends the WebSocket. The link needs none.
 
-Spec v2 plans these channels as tasks: start one, follow it, fetch the
-result. Whatever routes it gives them, through a host:
+### Jobs: image, video, music, sound
 
-- **Starting** is a short relayed request. The answer is the task's id,
-  given by the host.
-- **The task lives on the node** that runs it, with its files. The host
-  keeps a small record of each (id, client key, model, node, state, last
-  progress), on disk, so that any later request about that id finds its
-  node, also after the host restarts.
-- **Progress and previews** are numbered events. A client, or a link, that
-  reconnects asks for what follows the last number it saw. A ten-minute task
-  never depends on one connection staying open.
-- **The result** stays on the node until fetched. The host passes it through
-  piece by piece without storing it, and honours byte ranges, so an
-  interrupted download resumes where it stopped. The size limits of requests
-  (30 MB) do not apply to results.
-- A node that is `draining` finishes its tasks first.
+Spec v2 defines jobs: `GET /moawee/v1/jobs/<id>`, its `events` resumed with
+`Last-Event-ID`, its `content` fetched with `Range`. They were shaped to
+cross a host, which adds little:
+
+- **Starting** is a short relayed request. The job's id is the node's,
+  unchanged.
+- **The job lives on the node** that runs it, with its files, as spec v2
+  says. The host keeps only a small record (id, client key, node, last known
+  state), on disk, so that any later request about that id finds its node,
+  also after the host restarts.
+- **Following and fetching** are relayed requests. A dropped connection, on
+  either side of the host, is resumed by the client with `Last-Event-ID` or
+  `Range`; the host stores neither events nor files.
+- The size limits of requests (30 MB) do not apply to results.
+- A node that is `draining` finishes its jobs first.
 
 ## The star view
 
@@ -409,7 +409,7 @@ end of each branch.
 | Each node: name, kind of machine, accelerator, state (colour) | `GET /moawee/v1/nodes`: `status`, the profile |
 | Memory: a bar for the machine, one for the graphics card | profile and heartbeat |
 | Its models, with loaded, warm, locked, awake marks; a mark for models that come from a connection, which have none of these | heartbeat, and `placement` for what is assigned |
-| Requests in progress, running tasks with their progress | heartbeat |
+| Requests in progress, running jobs with their progress | heartbeat |
 | The branch: solid when online, grey when offline, moving when a request passes; the delay written on it | `status`, `rtt_ms` |
 | Plugged in or on battery | heartbeat |
 | Detected, unpaired nodes: dashed outline, a **Pair** button | `status: "detected"`, from discovery |
@@ -424,8 +424,8 @@ window shows the host alone and what was detected.
 The order of work is the plan's: [standardisation.md](standardisation.md),
 Security 1 (engines answer the machine only, done), 2 (a password on the
 administration page) and 3 (keys and encryption on the gateway). This
-section details Security 3, for one machine as for several, and adds what
-only a network needs.
+section is the reference for point 3, for one machine as for several, and
+adds what only a network needs.
 
 ### Keys
 
@@ -490,8 +490,8 @@ Some Internet offers share one public address between customers (common on
 4G and 5G boxes): no port can be opened there, and a VPN is the only way.
 
 **The certificate.** The TLS port presents a certificate from the home
-authority, as the plan says (Security 3). What a caller checks depends on
-where it is:
+authority the panel already uses. What a caller checks depends on where it
+is:
 
 | Way | Needs | Works for |
 |---|---|---|
@@ -561,7 +561,7 @@ the previous one working.
 | 2 | **The network at home.** The TLS port, node keys, discovery, pairing, the link, nodes closed to everyone but their host. A PC can join through its own connections. | Security 2 and 3 |
 | 3 | **The panel.** The star view, assigning models, states per node, measuring a node from the host, proposals from the profiles. | Step 2 (profile and benchmark); step 3 for `awake` |
 | 4 | **Internet.** The TLS port opened on the router, hardened; by fingerprint for MoaWee's clients and nodes, then a public name for other programs. The VPN documented as the alternative. | Security 3 only |
-| 5 | **The rest, as the plan delivers it.** Audio while speaking through the host; a phone or an x86 machine running its own engines; long tasks on a node; downloads on a click. | Step 4; step 5 (the launcher); step 6; none |
+| 5 | **The rest, as the plan delivers it.** Audio while speaking through the host; a phone or an x86 machine running its own engines; jobs on a node; downloads on a click. | Step 4; step 5 (the launcher); step 6; none |
 
 ## Still open
 
@@ -574,29 +574,23 @@ For the owner:
    right network password be paired with one click, no code typed?
 3. **A server in front of the opened port** (Caddy, nginx): recommended here,
    not required. Should MoaWee require it?
-4. **Generated files**: they stay on the node that made them until fetched,
-   so that node must stay on. Should the host keep a copy when it has the
-   disk for it?
+4. **Generated files**: they stay on the node that made them, 24 hours by
+   default, so that node must stay on until they are fetched. Should the
+   host keep a copy when it has the disk for it?
 
-With the spec (proposed to its author, not yet agreed):
+With the spec, small points left after the two documents were aligned:
 
-- A connection to another MoaWee imports only that MoaWee's own models, not
-  those it gets from its own connections; otherwise two machines connected
-  to each other list each other without end.
-- The administration routes of a paired node accept its host's link as "the
-  machine itself".
-- Free memory, of the machine and of the graphics card, in the machine block
-  of capabilities, so the heartbeat needs no format of its own.
-- Tasks have an id a client can ask about later, and numbered events.
-- One TLS port beside the plain one, or TLS on the same port.
+- `POST /moawee/v1/benchmarks` accepted from a node's host over their link,
+  as the channel states already are.
+- The name of free graphics memory under `acceleration`.
+- Sessions of audio and jobs each need the host to remember which node
+  holds them: one small table for both.
 
 For the implementation:
 
 - Pinning a key's fingerprint in Handy and in the app.
 - mDNS with the standard library only; if too heavy, a plain UDP
   announcement carrying the same fields.
-- A WebSocket ended by the host with the standard library only, when
-  `/v1/realtime` comes.
 
 ## Sources
 
