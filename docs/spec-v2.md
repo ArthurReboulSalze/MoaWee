@@ -268,6 +268,13 @@ it. See the steps in [standardisation.md](standardisation.md).
 - **`awake`**, a third channel state, only on a locked channel: memory
   pinned and the model woken at intervals, so it answers at once after any
   silence.
+- **Channels for what is generated**, each its own even when one program
+  serves several: `image`, `video`, `music` and `sound` (effects and
+  ambience; speech stays in `tts`). A generation takes seconds to minutes,
+  so these channels work as jobs: start one, follow its progress and
+  previews as events, fetch the result. Routes follow the rule above:
+  OpenAI's where it has one (`/v1/images/generations`, its videos API),
+  MoaWee's own under `/moawee/v1/` for `music` and `sound`.
 - **Speech to text while speaking.** Audio arrives in pieces and the server
   cuts at pauses. Three events, whatever the transport: `transcript.text.partial`
   (`text`: the sentence being spoken, as heard so far; it replaces the

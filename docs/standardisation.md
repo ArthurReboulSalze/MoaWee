@@ -163,7 +163,10 @@ stay accepted.
 6. **Models for bigger machines**
    - Multi-channel models, starting with LFM3-Omni-2B (too slow on the
      Orange Pi: 82 s against 19 s for the same request).
-   - New channels, such as image generation.
+   - New channels, kept separate: `image`, `video`, `music` and `sound`.
+     First served through connections to programs that already do it (WanGP
+     for all four, FreeVideo for video and image), each model placed in its
+     channel from the program's own description of it.
 7. **Spec version 2 published**
    - English identifiers with the French ones kept as aliases, error messages
      in English with their codes unchanged (clients rely on the codes, not on
