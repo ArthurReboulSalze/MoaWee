@@ -7,7 +7,8 @@ POST /v1/audio/transcriptions  voix -> texte            (format OpenAI)
 POST /v1/chat/completions      discussion, traduction   (format OpenAI)
 POST /v1/audio/speech          texte -> voix            (format OpenAI)
 POST /moawee/v1/pipeline       plusieurs étapes en un appel
-PUT  /moawee/v1/channels/<channel>  lock a channel or keep it warm, from the machine itself
+PUT  /moawee/v1/channels/<channel>  lock a channel, keep it warm or choose a connected model, from the machine itself
+     /moawee/v1/connections         other programs' APIs that serve channels (connections.py), from the machine itself
 GET  /health
 
 The routes OpenAI does not define are MoaWee's own, under /moawee/v1/. They answer under /v1/
@@ -39,11 +40,14 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlencode, urlsplit
 
+import connections  # next to this file: the folder is deployed as it is
+
 VERSION = "0.2.0"  # of this server: /health and /v1/capabilities give it
 SPEC = 2           # of the interface it speaks, docs/spec-v2.md
 # The routes that OpenAI does not define are MoaWee's own: under /moawee, and as before without it.
 PROPRES = ("/v1/capabilities", "/v1/channels/", "/v1/pipeline")
 PORT = int(os.environ.get("MOAWEE_PORT", "8884"))
+HOTE = os.environ.get("MOAWEE_HOST") or "0.0.0.0"  # 127.0.0.1: this machine's programs only
 SERVICES = {
     "transcription": os.environ.get("MOAWEE_TRANSCRIPTION", "http://127.0.0.1:8882"),
     "traduction": os.environ.get("MOAWEE_TRADUCTION", "http://127.0.0.1:8881"),
@@ -163,8 +167,24 @@ RESERVE_MO = 700  # système, Hermès et un peu de cache, qui ne se libèrent pa
 MARGE_MO = 300    # gardée libre au chargement, pour ne pas finir dans le swap
 
 
+def memoire_windows():
+    """(total, free) in MB, as Windows gives them (GlobalMemoryStatusEx)."""
+    import ctypes
+    champs = ("dwLength", "dwMemoryLoad", "ullTotalPhys", "ullAvailPhys", "ullTotalPageFile", "ullAvailPageFile",
+              "ullTotalVirtual", "ullAvailVirtual", "ullAvailExtendedVirtual")
+
+    class Etat(ctypes.Structure):
+        _fields_ = [(champ, ctypes.c_ulong if champ.startswith("dw") else ctypes.c_ulonglong) for champ in champs]
+    etat = Etat(dwLength=ctypes.sizeof(Etat))
+    if not ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(etat)):
+        raise OSError("GlobalMemoryStatusEx failed")
+    return etat.ullTotalPhys >> 20, etat.ullAvailPhys >> 20
+
+
 def memoire_totale():
     try:
+        if os.name == "nt":
+            return memoire_windows()[0]
         for ligne in Path("/proc/meminfo").read_text().splitlines():
             if ligne.startswith("MemTotal:"):
                 return int(ligne.split()[1]) // 1024
@@ -175,6 +195,8 @@ def memoire_totale():
 
 def memoire_libre():
     """Mémoire que le système peut donner tout de suite, sans swap (MemAvailable)."""
+    if os.name == "nt":
+        return memoire_windows()[1]
     for ligne in Path("/proc/meminfo").read_text().splitlines():
         if ligne.startswith("MemAvailable:"):
             return int(ligne.split()[1]) // 1024
@@ -184,11 +206,15 @@ def memoire_libre():
 def machine():
     """What /v1/capabilities says of the machine. The tier comes from the memory it can give to models."""
     memoire, arch = memoire_totale(), platform.machine().lower()
+    try:
+        libre = memoire_libre()  # read at each call
+    except OSError:
+        libre = None  # a system that does not say
     palier = next((nom for nom, limite in (("tiny", 4096), ("small", 8192), ("medium", 16384))
                    if memoire <= limite), "large")
     # One name per architecture, whatever the system calls it.
     return {"os": platform.system().lower(), "arch": {"amd64": "x86_64", "arm64": "aarch64"}.get(arch, arch),
-            "cores": os.cpu_count() or 1, "memory_mb": memoire, "tier": palier}
+            "cores": os.cpu_count() or 1, "memory_mb": memoire, "memory_free_mb": libre, "tier": palier}
 
 
 def est_lourd(nom):
@@ -209,6 +235,10 @@ LOURDS = {nom for nom in CATALOGUE if est_lourd(nom)}
 # - a warm channel is loaded at start, and again when it is found unloaded and nothing has to
 #   be unloaded for it; a channel that is not warm is never started for a state's sake.
 PILOTE = os.environ.get("MOAWEE_PILOTE") == "1"
+# Windows has no engine of its own yet (docs/standardisation.md, step 5): there, no model of the
+# catalogue counts as installed and only connections serve. MOAWEE_PILOTE=0 says that the engines
+# answer all the same, at the addresses of SERVICES.
+MOTEURS = os.name != "nt" or "MOAWEE_PILOTE" in os.environ
 UNITES = {"traduction": "plamo.service", "discussion": "chat.service",
           "transcription": "transcription.service", "voix": "voix.service"}
 TEXTES = ("discussion", "traduction")  # one text model in memory at a time, as the units say (Conflicts=)
@@ -221,6 +251,7 @@ ECHECS = {}         # channel -> when it may be tried again
 # is the only one to write this file, so it is read once.
 FICHIER_ETAT = Path(os.environ.get("MOAWEE_STATE") or Path.home() / ".config" / "moawee" / "state.json")
 ETATS = None
+CONNEXIONS = None  # other programs' APIs that serve channels, read once like the states
 VERROU_TEXTE = threading.RLock()  # les changements de modèle, et les demandes de texte, une à une
 # Demandes en cours sur la transcription et la voix : un gros modèle attend qu'elles finissent.
 EN_COURS = {"transcription": 0, "voix": 0}
@@ -233,6 +264,17 @@ LANGUES_TRADUCTION = set(MODELES[MODELE_TRADUCTION]["languages"])
 # Langues qui ont une voix : les mêmes que VOIX_LANG dans voix/server.py.
 LANGUES_VOIX = tuple(langue for m in MODELES.values() for langue in m.get("default_voices", {}))
 MIMES = {"wav": "audio/wav", "mp3": "audio/mpeg", "opus": "audio/ogg", "ogg": "audio/ogg"}
+# Languages by their name, for the instruction a connected model that is not a PLaMo is given.
+NOMS_LANGUES = {code: nom.replace("_", " ") for code, _, nom in (paire.partition(":") for paire in (
+    "ar:Arabic az:Azerbaijani be:Belarusian bg:Bulgarian bn:Bengali ca:Catalan ceb:Cebuano cs:Czech da:Danish "
+    "de:German el:Greek en:English es:Spanish et:Estonian eu:Basque fa:Persian fi:Finnish fr:French gu:Gujarati "
+    "he:Hebrew hi:Hindi hr:Croatian hu:Hungarian hy:Armenian id:Indonesian it:Italian ja:Japanese jv:Javanese "
+    "ka:Georgian kk:Kazakh km:Khmer ko:Korean lt:Lithuanian lv:Latvian ml:Malayalam mr:Marathi ms:Malay "
+    "my:Burmese ne:Nepali nl:Dutch no:Norwegian pa:Punjabi pl:Polish pt:Portuguese ro:Romanian ru:Russian "
+    "si:Sinhala sk:Slovak sl:Slovenian sr:Serbian sv:Swedish sw:Swahili ta:Tamil te:Telugu th:Thai tl:Tagalog "
+    "tr:Turkish uk:Ukrainian ur:Urdu uz:Uzbek vi:Vietnamese zh:Chinese zh-hans:Simplified_Chinese "
+    "zh-hant:Traditional_Chinese").split())}
+NOM_DU_FICHIER = "file.name"  # where a form's fields keep the name its audio file came with
 
 OUVREUR = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
@@ -243,7 +285,10 @@ def etats():
     if ETATS is None:
         try:
             lus = json.loads(FICHIER_ETAT.read_text(encoding="utf-8"))["channels"]
-            ETATS = {canal: {cle: lus.get(canal, {}).get(cle) is True for cle in ("locked", "warm")}
+            # « model »: the connected model made the channel's active model, when there is one.
+            ETATS = {canal: dict({cle: lus.get(canal, {}).get(cle) is True for cle in ("locked", "warm")},
+                                 **{cle: nom for cle, nom in lus.get(canal, {}).items()
+                                    if cle == "model" and isinstance(nom, str)})
                      for canal in CANAUX}
         except (OSError, ValueError, LookupError, TypeError, AttributeError) as erreur:
             print(f"state file {FICHIER_ETAT} not read ({type(erreur).__name__}: {erreur}): "
@@ -265,9 +310,40 @@ def ecrire_etats(nouveaux):
     ETATS = nouveaux
 
 
+def connexions():
+    """The connections of this machine (connections.py): MOAWEE_CONNECTIONS, or next to the state file."""
+    global CONNEXIONS
+    if CONNEXIONS is None:
+        CONNEXIONS = connections.Connections(
+            os.environ.get("MOAWEE_CONNECTIONS") or FICHIER_ETAT.with_name("connections.json"), CANAUX_SERVIS)
+    return CONNEXIONS
+
+
+def connecte(canal, nom=None):
+    """(connection, its model's name) when another program serves the channel; None: the machine's own.
+    It is the connected model made the channel's active model (`nom`, or the one the state file keeps),
+    or, on a machine that has no model of its own for the channel, the first one a connection gives.
+    Nothing of the machine's own is started, stopped, locked or kept warm for such a channel."""
+    relies = connexions()
+    if not relies.all():
+        return None
+    choisi = relies.find(etats()[canal].get("model", "") if nom is None else nom)
+    if choisi and canal in relies.channels_of(*choisi):
+        return choisi
+    if any(canal in m["channels"] and installe(modele) for modele, m in MODELES.items()):
+        return None
+    offerts = sorted(relies.listed(canal), key=lambda offert: not offert[1]["loaded"])  # in memory first
+    return (offerts[0][0], offerts[0][1]["id"]) if offerts else None
+
+
+def nom_relie(lie):
+    """A connected model as clients name it: « lmstudio/gemma-4-e4b »."""
+    return f"{lie[0]['id']}/{lie[1]}"
+
+
 def verrouille(role):
     """Its channel is locked: its service is never stopped to make room."""
-    return etats()[CANAL[role]]["locked"]
+    return etats()[CANAL[role]]["locked"] and not connecte(CANAL[role])
 
 
 def tenu(role):
@@ -284,24 +360,20 @@ def local(adresse):
     return (getattr(ip, "ipv4_mapped", None) or ip).is_loopback
 
 
-class Erreur(Exception):
-    """Une erreur à rendre au client, au format OpenAI."""
-
-    def __init__(self, http, code, message):
-        super().__init__(message)
-        self.http, self.code, self.message = http, code, message
-
-    def corps(self):
-        genre = "invalid_request_error" if self.http < 500 else "server_error"
-        return {"message": self.message, "type": genre, "code": self.code}
+class Erreur(connections.Error):
+    """Une erreur à rendre au client, au format OpenAI. Those of a connected program are
+    connections.Error themselves, with « upstream_error » as their type when the program said them."""
 
 
 # ---------------------------------------------------------------- appels aux services
 
 def appeler(role, chemin, corps, mime="application/json"):
-    """Envoie une demande à un service local et rend sa réponse ouverte."""
+    """Envoie une demande à un service local et rend sa réponse ouverte.
+    `role` may be a connection instead: another program's API, which has the /v1 in its address."""
     if not isinstance(corps, bytes):
         corps = json.dumps(corps, ensure_ascii=False).encode()
+    if isinstance(role, dict):
+        return connexions().open(role, chemin[len("/v1"):], corps, mime, DELAI)
     demande = urllib.request.Request(SERVICES[role] + chemin, data=corps, headers={"Content-Type": mime})
     try:
         return OUVREUR.open(demande, timeout=DELAI)
@@ -335,6 +407,52 @@ def lire(role, reponse):
             return reponse.read()
     except OSError as erreur:
         raise panne(role, erreur) from None
+
+
+def incompris(source, reponse, extraire):
+    """What a JSON answer holds. A connected program that answers something else is named."""
+    try:
+        return extraire(json.loads(lire(source, reponse)))
+    except (ValueError, LookupError, TypeError, AttributeError):
+        if not isinstance(source, dict):
+            raise
+        raise connections.Error(502, "upstream_error", f"{source['name']}: its answer is not the one this "
+                                "route expects", "upstream_error") from None
+
+
+def formulaire_relie(champs, modele):
+    """The form of a transcription for a connected program: (body, type). Each field goes on as it
+    came, but « model », which becomes the program's own name for it, and a language left to the model."""
+    separateur, corps = "moawee" + os.urandom(12).hex(), b""
+    for nom, valeur in dict(champs, model=modele).items():
+        if nom == NOM_DU_FICHIER or not re.fullmatch(r"[\w.-]+", nom) or nom == "language" and valeur in ("", "auto"):
+            continue
+        entete = f'--{separateur}\r\nContent-Disposition: form-data; name="{nom}"'
+        if nom == "file":  # the name says what kind of audio it is to programs that go by it
+            fichier = re.sub(r"[^\w.-]", "_", champs.get(NOM_DU_FICHIER) or "") or "audio.wav"
+            entete += f'; filename="{fichier}"\r\nContent-Type: application/octet-stream'
+        corps += entete.encode() + b"\r\n\r\n" + (valeur if isinstance(valeur, bytes) else valeur.encode()) + b"\r\n"
+    return corps + f"--{separateur}--\r\n".encode(), f"multipart/form-data; boundary={separateur}"
+
+
+def entendre(audio, nom, langue, clean):
+    """The step of /v1/pipeline that listens: the stt channel's active model, a connected one or not."""
+    lie = connecte("stt")
+    if not lie:
+        return transcrire(audio, langue, clean)
+    champs = {"file": audio, NOM_DU_FICHIER: nom, "language": langue, **({"clean": "1"} if clean else {})}
+    reponse = appeler(lie[0], "/v1/audio/transcriptions", *formulaire_relie(champs, lie[1]))
+    return incompris(lie[0], reponse, lambda recu: str(recu["text"]))
+
+
+def prononcer(texte, voix="", langue=""):
+    """The step of /v1/pipeline that speaks, in Ogg/Opus: the tts channel's active model."""
+    lie = connecte("tts")
+    if not lie:
+        return synthetiser(texte, "opus", voix, langue)
+    corps = {"model": lie[1], "input": texte, "response_format": "opus",
+             **({"voice": voix} if voix else {}), **({"lang": langue} if langue else {})}
+    return lire(lie[0], appeler(lie[0], "/v1/audio/speech", corps))
 
 
 def transcrire(audio, langue, clean):
@@ -372,9 +490,25 @@ def demande_discussion(consigne, texte):
             "max_tokens": 600}
 
 
-def demande_traduction(texte, langue):
-    """Réglages imposés par PLaMo : pas de hasard, et arrêt sur ses propres marqueurs."""
-    return {"messages": [{"role": "user", "content": texte}],
+def plamo(modele):
+    """The translation model is a PLaMo, which takes its own prompt: the machine's own (None), or a
+    connected model whose name says so."""
+    return not modele or modele.rpartition("/")[2].lower().startswith("plamo")
+
+
+def demande_traduction(texte, langue, modele=None):
+    """Réglages imposés par PLaMo : pas de hasard, et arrêt sur ses propres marqueurs.
+    A connected model that is not a PLaMo is told in plain words what to do."""
+    if not plamo(modele):
+        cible = f"{NOMS_LANGUES[langue]} ({langue})" if langue in NOMS_LANGUES else f"the language « {langue} »"
+        return {"messages": [{"role": "user", "content": f"Translate the following text into {cible}. "
+                              f"Reply with the translation only.\n\n{texte}"}],
+                "temperature": 0, "max_tokens": 2048}
+    # A connected PLaMo is told its language twice: its template reads it in a settings line too, which
+    # reaches it through programs that do not pass chat_template_kwargs on, such as LM Studio. Without
+    # either it would switch between Japanese and English, and say nothing.
+    reglage = [{"role": "system", "content": f"[plamo-translate] target_lang={langue}"}] if modele and langue else []
+    return {"messages": reglage + [{"role": "user", "content": texte}],
             "chat_template_kwargs": {"target_lang": langue} if langue else {},
             "temperature": 0, "max_tokens": 2048, "stop": ["<|plamo:tag|>", "<|plamo:bos|>"]}
 
@@ -414,9 +548,10 @@ def dossier(nom):
 
 
 def installe(nom):
-    """Its files are on the machine. Off the machine nothing is looked at: every model counts as there."""
+    """Its files are on the machine. Off the machine nothing is looked at: every model counts as there,
+    or none where the machine has no engine of its own."""
     if not PILOTE:
-        return True
+        return MOTEURS
     modele, ici = MODELES[nom], dossier(nom)
     if modele.get("files"):
         return all(ici.joinpath(fichier).is_file() for fichier in modele["files"])
@@ -646,11 +781,20 @@ def charge(canal):
 
 
 def fiche_canal(canal):
-    """A channel as /v1/capabilities gives it; None when the machine has none of its models."""
-    installes = [nom for nom, m in MODELES.items() if canal in m["channels"] and installe(nom)]
-    if installes:
-        return {"name": CANAUX[canal]["name"], "model": modele_actif(canal), "models": installes,
-                "streaming": CANAUX[canal]["streaming"], "loaded": charge(canal), **etats()[canal]}
+    """A channel as /v1/capabilities gives it; None when the machine has none of its models and no
+    connection serves it."""
+    modeles = [nom for nom, m in MODELES.items() if canal in m["channels"] and installe(nom)]
+    lie = connecte(canal)
+    if connexions().all():
+        modeles += [nom_relie((connexion, modele["id"])) for connexion, modele, _ in connexions().listed(canal)]
+        if lie and nom_relie(lie) not in modeles:  # its program does not answer now: the channel's model all the same
+            modeles.append(nom_relie(lie))
+    if modeles:
+        return {"name": CANAUX[canal]["name"], "model": nom_relie(lie) if lie else modele_actif(canal),
+                "models": modeles, "streaming": CANAUX[canal]["streaming"],
+                "loaded": connexions().loaded(*lie) if lie else charge(canal),
+                # Neither applies while another program holds the model.
+                **{cle: etats()[canal][cle] and not lie for cle in ("locked", "warm")}}
 
 
 def obstacle(canal):
@@ -693,7 +837,7 @@ def consequences(verrous, total):
     texte = next((canal for canal in verrous if ROLE[canal] in TEXTES), None)
     for canal in CANAUX:
         nom = modele_actif(canal)
-        if canal in verrous or not installe(nom) or nom in map(modele_actif, verrous):
+        if canal in verrous or connecte(canal) or not installe(nom) or nom in map(modele_actif, verrous):
             continue
         besoin = MODELES[nom]["memory_mb"] + MARGE_MO
         if ROLE[canal] in TEXTES and texte:
@@ -717,11 +861,23 @@ def consequences(verrous, total):
 
 def regler(canal, voulu):
     """Sets « locked » and « warm » of a channel, and returns the warnings. Under VERROU_TEXTE.
-    A lock that the memory cannot hold is refused with its figures, and nothing changes."""
+    A lock that the memory cannot hold is refused with its figures, and nothing changes.
+    « model » in `voulu` makes a connected model the channel's active model; None, the machine's own."""
     pilote, avertis = PILOTE and ROLE[canal] in UNITES, []  # elsewhere the states are only kept and given
-    nouveaux = dict(etats(), **{canal: dict(etats()[canal], **voulu)})
+    nouveau = {cle: valeur for cle, valeur in dict(etats()[canal], **voulu).items() if valeur is not None}
+    nouveaux = dict(etats(), **{canal: nouveau})
+    lies = {c: connecte(c, nouveaux[c].get("model", "")) for c in CANAUX}
+    if lies[canal]:
+        if voulu.get("model") and etats()[canal]["locked"] and nouveau["locked"]:
+            raise Erreur(409, "channel_locked",
+                         f"{CANAUX[canal]['name']} is locked: unlock it before changing its model.")
+        if voulu.get("locked") or voulu.get("warm"):
+            raise Erreur(409, "connected_model",
+                         f"{CANAUX[canal]['name']} is served by {nom_relie(lies[canal])}, a model of "
+                         f"{lies[canal][0]['name']}: MoaWee does not hold it, so it can neither lock it nor "
+                         "keep it warm.")
     if voulu.get("locked"):
-        verrous = [c for c in CANAUX if nouveaux[c]["locked"]]
+        verrous = [c for c in CANAUX if nouveaux[c]["locked"] and not lies[c]]
         # A model that serves several channels is in memory once.
         total = sum(MODELES[nom]["memory_mb"] for nom in {modele_actif(c) for c in verrous}) + RESERVE_MO
         if total > memoire_totale():
@@ -758,7 +914,8 @@ def rechauffer():
         return
     with VERROU_TEXTE:
         for canal in CANAUX:
-            if (not etats()[canal]["warm"] or ROLE[canal] not in UNITES or time.monotonic() < ECHECS.get(canal, 0)
+            if (not etats()[canal]["warm"] or connecte(canal) or ROLE[canal] not in UNITES
+                    or time.monotonic() < ECHECS.get(canal, 0)
                     or charge(canal) or obstacle(canal)):
                 continue
             try:
@@ -780,16 +937,27 @@ def veiller():
 
 def generer(role, demande, sur_morceau=None):
     """Fait écrire un modèle de texte ; rend (texte, coupé). `sur_morceau` reçoit le flux."""
+    lie = connecte(CANAL[role])
+    if lie:  # another program writes: nothing of the machine's own is loaded or unloaded for it
+        return ecrire(lie[0], dict(demande, model=lie[1]), sur_morceau)
     with VERROU_TEXTE:
         preparer(role)
         return ecrire(role, demande, sur_morceau)
 
 
+def rate(source, message):
+    """An answer that failed on the way: a service's, or a connected program's, named as the spec says."""
+    if isinstance(source, dict):
+        return connections.Error(502, "upstream_error", f"{source['name']}: {message}", "upstream_error")
+    return Erreur(502, "service_error", f"{source} : {message}")
+
+
 def ecrire(role, demande, sur_morceau):
+    """`role`: the service that writes, or the connection whose program does."""
     reponse = appeler(role, "/v1/chat/completions", dict(demande, stream=bool(sur_morceau)))
     if not sur_morceau:
-        choix = json.loads(lire(role, reponse))["choices"][0]
-        return choix["message"]["content"].strip(), choix.get("finish_reason") == "length"
+        return incompris(role, reponse, lambda recu: (recu["choices"][0]["message"]["content"].strip(),
+                                                      recu["choices"][0].get("finish_reason") == "length"))
     morceaux, fin = [], None
     with reponse:  # si le client part, la fermeture arrête aussi le calcul
         lignes = iter(reponse)
@@ -807,7 +975,9 @@ def ecrire(role, demande, sur_morceau):
                 break
             donnee = json.loads(donnee)
             if "error" in donnee:
-                raise Erreur(502, "service_error", f"{role} : {donnee['error'].get('message', 'échec')}")
+                erreur = donnee["error"]  # a connected program may say it in one string
+                raise rate(role, str(erreur) if isinstance(role, dict) and not isinstance(erreur, dict)
+                           else erreur.get("message", "échec"))
             for choix in donnee.get("choices", []):
                 fin = choix.get("finish_reason") or fin
                 morceau = choix.get("delta", {}).get("content")
@@ -815,7 +985,7 @@ def ecrire(role, demande, sur_morceau):
                     morceaux.append(morceau)
                     sur_morceau(morceau)
     if fin is None:  # flux interrompu : ne pas faire passer un texte partiel pour complet
-        raise Erreur(502, "service_error", f"{role} : réponse interrompue")
+        raise rate(role, "its answer stopped before the end" if isinstance(role, dict) else "réponse interrompue")
     return "".join(morceaux).strip(), fin == "length"
 
 
@@ -862,10 +1032,56 @@ def modele_de(modele, attendu):
     return role, langue, fichier
 
 
-def langue_traduction(langue):
+def relie(modele, attendu):
+    """What another program serves of a request, as (connection, its model's name, role, language):
+    « model » names a connected model, or a channel whose active model is one. None: the machine's own."""
+    relies = connexions()
+    if not relies.all() and MOTEURS:
+        return None
+    nom = str(modele or "").strip()
+    trouve = None if nom.lower() in MODELES else relies.find(nom)
+    if trouve:
+        permis = ("llm", "translation") if attendu == "discussion" else (CANAL[attendu],)
+        if not set(permis) & set(relies.channels_of(*trouve)):
+            raise Erreur(400, "model_not_supported", f"model « {modele} » does not serve this route")
+        return (*trouve, attendu, "")
+    role, langue, _ = modele_de(modele, attendu)
+    lie = connecte(CANAL[role])
+    if lie and nom.lower().partition(":")[0] not in MODELES:
+        return (*lie, role, langue)
+    if not MOTEURS:
+        raise Erreur(503, "service_unavailable", f"nothing serves {CANAUX[CANAL[role]]['name']} on this machine: "
+                     "connect a program to it from the administration page")
+    return None
+
+
+def modele_a_relier(canal, nom):
+    """The connected model an administrator makes a channel's active model, as the state file keeps it.
+    Its program is asked when its last list does not have the model."""
+    relies = connexions()
+    trouve = relies.find(nom) if isinstance(nom, str) else None
+    if not trouve:
+        if isinstance(nom, str) and "/" in nom:
+            raise Erreur(404, "model_not_found", f"no connection of this machine gives « {nom} »")
+        raise Erreur(400, "invalid_body", "« model » takes a connected model, such as lmstudio/gemma-4-e4b, or null "
+                     "for the machine's own, which are chosen from its administration page")
+    if not relies.lists(*trouve):
+        raise Erreur(404, "model_not_found", f"{trouve[0]['name']} has no model « {trouve[1]} »")
+    if canal not in relies.channels_of(*trouve):
+        raise Erreur(400, "model_not_supported", f"« {nom_relie(trouve)} » does not serve {CANAUX[canal]['name']}: "
+                     "the « channels » and « models » of its connection say what it may serve")
+    return nom_relie(trouve)
+
+
+def langue_traduction(langue, modele=None):
+    """`modele`: the connected model that translates, when one does."""
     langue = langue.strip().lower()
     if not langue:
         raise Erreur(400, "missing_language", "langue cible absente : choisir un modèle comme « traduction:en »")
+    if not plamo(modele):  # a general model has no closed list: any language code
+        if not re.fullmatch(r"[a-z]{2,3}(-[a-z0-9]{2,8})*", langue):
+            raise Erreur(400, "unsupported_language", f"« {langue} » is not a language code such as en or zh-hant")
+        return langue
     if langue not in LANGUES_TRADUCTION:
         raise Erreur(400, "unsupported_language", f"traduction impossible vers « {langue} »")
     return langue
@@ -920,7 +1136,7 @@ def lire_formulaire(type_contenu, corps):
         lignes = BytesParser(policy=HTTP).parsebytes(lignes.lstrip() + b"\r\n\r\n")
         nom = lignes.get_param("name", header="content-disposition")
         if nom == "file":
-            champs[nom] = contenu
+            champs[nom], champs[NOM_DU_FICHIER] = contenu, lignes.get_filename() or ""
         elif nom:
             try:
                 champs[str(nom)] = contenu.decode("utf-8").strip()
@@ -944,7 +1160,7 @@ class Demande:
     """Les champs de /v1/pipeline, vérifiés avant de lancer le moindre calcul."""
 
     def __init__(self, champs):
-        self.audio = champs.get("file")
+        self.audio, self.nom_audio = champs.get("file"), champs.get(NOM_DU_FICHIER, "")
         self.texte = champs.get("text", "")
         if bool(self.audio) == bool(self.texte):
             raise Erreur(400, "missing_input", "donner soit « file », soit « text »")
@@ -953,12 +1169,16 @@ class Demande:
         self.langue = champs.get("language", "")
         self.clean = vrai(champs.get("clean"))
         self.consigne = champs.get("prompt", "")
-        self.cible = langue_traduction(champs["translate_to"]) if champs.get("translate_to") else ""
+        self.traducteur = (connecte("translation") or (None, None))[1]  # a connected model's name, or None
+        self.cible = langue_traduction(champs["translate_to"], self.traducteur) if champs.get("translate_to") else ""
         parler = champs.get("speak", "")
         self.parler = parler.lower() not in ("", "0", "false", "non", "no")
         if self.parler:
             langue = self.cible or ("" if self.langue == "auto" else self.langue)
-            self.voix = voix_et_langue("" if vrai(parler) else parler, langue)
+            if connecte("tts"):  # the voices are the other program's: its own names, and no list of languages
+                self.voix = ("" if vrai(parler) else parler, langue)
+            else:
+                self.voix = voix_et_langue("" if vrai(parler) else parler, langue)
 
 
 def enchainer(demande, emettre, flux):
@@ -974,7 +1194,7 @@ def enchainer(demande, emettre, flux):
 
     texte = demande.texte
     if demande.audio:
-        texte = transcrire(demande.audio, demande.langue, demande.clean)
+        texte = entendre(demande.audio, demande.nom_audio, demande.langue, demande.clean)
         mesurer("transcription", debut)
         emettre("transcript.text.done", text=texte)
 
@@ -986,7 +1206,7 @@ def enchainer(demande, emettre, flux):
         if arret.is_set() or not prononcable(phrase):
             return
         depuis = time.perf_counter()
-        audio = synthetiser(phrase, "opus", *demande.voix)
+        audio = prononcer(phrase, *demande.voix)
         mesurer("voix", depuis)
         emettre("speech.audio.delta", audio=base64.b64encode(audio).decode())
 
@@ -1002,7 +1222,8 @@ def enchainer(demande, emettre, flux):
         etapes.append(("post_traitement", "discussion",
                        lambda t: demande_discussion(demande.consigne, t)))
     if demande.cible:
-        etapes.append(("traduction", "traduction", lambda t: demande_traduction(t, demande.cible)))
+        etapes.append(("traduction", "traduction",
+                       lambda t: demande_traduction(t, demande.cible, demande.traducteur)))
     resultat, coupe = texte, False
     try:
         if prononcable(texte):  # un silence ne doit pas faire inventer une réponse
@@ -1105,6 +1326,33 @@ class Handler(BaseHTTPRequestHandler):
     def formulaire(self):
         return lire_formulaire(self.headers.get("Content-Type", ""), self.corps(MAX_AUDIO))
 
+    def sans_corps(self):
+        """A request that needs no body may carry one: it is read, or it would pass for the next request."""
+        if self.headers.get("Content-Length", "0").strip() != "0":
+            self.corps(MAX_JSON)
+        self.corps_lu = True
+
+    def suivre(self, source, reponse):
+        """Sends a stream on as it comes, piece by piece. Closing it stops the model too if the client leaves."""
+        with reponse:
+            self.entetes(200, "text/event-stream")
+            while True:
+                try:
+                    bloc = reponse.read1(4096)
+                except OSError as erreur:
+                    raise panne(source, erreur) from None
+                if not bloc:
+                    break
+                self.wfile.write(bloc)
+                self.wfile.flush()
+
+    def relayer(self, connexion, reponse):
+        """Passes a connected program's answer on as it is: a stream piece by piece, anything else whole."""
+        mime = reponse.headers.get("Content-Type") or "application/octet-stream"
+        if mime.lower().startswith("text/event-stream"):
+            return self.suivre(connexion, reponse)
+        self.envoyer(200, lire(connexion, reponse), mime)
+
     def traiter(self, routes):
         self.commence, self.corps_lu, self.partiel = False, self.command == "GET", {}
         try:
@@ -1117,12 +1365,12 @@ class Handler(BaseHTTPRequestHandler):
                 if not route:
                     raise Erreur(404, "not_found", "chemin inconnu")
                 route(self)
-            except (Erreur, ConnectionError):
+            except (connections.Error, ConnectionError):
                 raise
             except Exception as erreur:  # une demande inattendue ne doit pas tuer la passerelle
                 print(f"echec : {type(erreur).__name__}: {erreur}", flush=True)
                 raise Erreur(500, "internal_error", "erreur interne") from erreur
-        except Erreur as erreur:
+        except connections.Error as erreur:
             self.echec(erreur)
         except ConnectionError:  # client parti
             self.close_connection = True
@@ -1132,11 +1380,11 @@ class Handler(BaseHTTPRequestHandler):
             print(f"echec : {erreur.code} {erreur.message}", flush=True)
         try:
             if self.commence:  # en plein flux, le code HTTP est déjà parti
-                self.evenement({"type": "error", "error": erreur.corps()})
+                self.evenement({"type": "error", "error": erreur.body()})
                 return
             if not self.corps_lu:  # sinon le corps non lu passerait pour la demande suivante
                 self.close_connection = True
-            self.envoyer(erreur.http, dict(self.partiel, error=erreur.corps()))
+            self.envoyer(erreur.http, dict(self.partiel, error=erreur.body()))
         except OSError:
             self.close_connection = True
 
@@ -1148,11 +1396,12 @@ class Handler(BaseHTTPRequestHandler):
     def modeles(self):
         # Les modèles réels. Les rôles (« discussion », « traduction:en »…) restent acceptés.
         # « lourd » : chargé seul, il arrête la transcription et la voix le temps de servir.
-        noms = ["transcription", "voix", MODELE_TRADUCTION]
+        noms = ["transcription", "voix", MODELE_TRADUCTION] if MOTEURS else []  # the machine's own, or none
         noms += [nom for nom in MODELES_DISCUSSION if installe(nom)]
         # Version 2: the models of the other channels, after the entries of version 1.
         noms += [nom for nom in MODELES if nom not in CATALOGUE and installe(nom)]
-        actifs = {canal: modele_actif(canal) for canal in CANAUX}
+        lies = {canal: connecte(canal) for canal in CANAUX}
+        actifs = {canal: nom_relie(lie) if lie else modele_actif(canal) for canal, lie in lies.items()}
         charges = {modele_du_service(canal) for canal in CANAUX if PILOTE and pret(ROLE[canal])}
 
         def fiche(nom):
@@ -1170,9 +1419,17 @@ class Handler(BaseHTTPRequestHandler):
                     **({"languages": modele["languages"]} if "languages" in modele else {}),
                     **({"voices": {voix: {"language": v["language"]} for voix, v in modele["voices"].items()}}
                        if "voices" in modele else {})}
+        # Then the models of the connections, as their programs last listed them. Their memory is the
+        # other program's: MoaWee neither counts nor unloads it.
+        relies = [dict({"id": nom_relie((connexion, modele["id"])), "object": "model", "created": 0,
+                        "owned_by": connexion["id"], "connection": connexion["id"], "channels": canaux,
+                        "memory_mb": None, "installed": True},
+                       active=[c for c in canaux if actifs[c] == nom_relie((connexion, modele["id"]))],
+                       **({"loaded": modele["loaded"]} if modele["loaded"] is not None else {}))
+                  for connexion, modele, canaux in (connexions().listed() if connexions().all() else ())]
         self.envoyer(200, {"object": "list", "data": [
             dict({"id": nom, "object": "model", "created": 0, "owned_by": "moawee"}, **fiche(nom))
-            for nom in noms]})
+            for nom in noms] + relies})
 
     def capacites(self):
         canaux = {canal: fiche_canal(canal) for canal in CANAUX}
@@ -1188,17 +1445,64 @@ class Handler(BaseHTTPRequestHandler):
             raise Erreur(404, "channel_not_found", f"this machine has no channel « {canal} »")
         donnees = self.json()
         voulu = {cle: donnees[cle] for cle in ("locked", "warm") if cle in donnees}
-        if not voulu or not all(type(valeur) is bool for valeur in voulu.values()):
-            raise Erreur(400, "invalid_body", "expected: « locked » and/or « warm », true or false")
+        if not (voulu or "model" in donnees) or not all(type(valeur) is bool for valeur in voulu.values()):
+            raise Erreur(400, "invalid_body", "expected: « locked » and/or « warm », true or false, and/or "
+                                              "« model », a connected model or null")
+        if "model" in donnees:  # asked of its program before the lock of the requests is taken
+            voulu["model"] = None if donnees["model"] is None else modele_a_relier(canal, donnees["model"])
         with VERROU_TEXTE:  # no request loads or unloads a model meanwhile
             avertis = regler(canal, voulu)
             self.envoyer(200, dict(fiche_canal(canal), warnings=avertis))
 
+    def administrer(self):
+        """The connections, for a caller on the machine itself: the administration page relays the others."""
+        if not local(self.client_address[0]):
+            raise Erreur(403, "local_only", "connections are managed from the machine itself only: "
+                                            "use its administration page")
+        return connexions()
+
+    def lister_connexions(self):
+        self.envoyer(200, {"connections": self.administrer().cards()})
+
+    def ajouter_connexion(self):
+        relies = self.administrer()
+        self.envoyer(200, relies.add(self.json()))
+
+    def changer_connexion(self, nom):
+        relies = self.administrer()
+        self.envoyer(200, relies.change(nom, self.json()))
+
+    def essayer_connexion(self, nom):
+        relies = self.administrer()
+        self.sans_corps()
+        self.envoyer(200, relies.test(nom))
+
+    def oter_connexion(self, nom):
+        relies = self.administrer()
+        self.sans_corps()
+        with VERROU_TEXTE:  # the states are written under it
+            relies.remove(nom)
+            # A channel whose active model was one of its models goes back to the machine's own.
+            restes = {canal: {cle: valeur for cle, valeur in etat.items()
+                              if cle != "model" or not valeur.lower().startswith(nom + "/")}
+                      for canal, etat in etats().items()}
+            if restes != etats():
+                try:
+                    ecrire_etats(restes)
+                except OSError as erreur:
+                    raise Erreur(500, "state_not_saved",
+                                 f"the state file {FICHIER_ETAT} cannot be written ({erreur})") from None
+        self.envoyer(200, {"deleted": nom})
+
     def ecouter(self):
         champs = self.formulaire()
-        modele_de(champs.get("model"), "transcription")
+        lie = relie(champs.get("model"), "transcription")
+        if not lie:
+            modele_de(champs.get("model"), "transcription")
         if not champs.get("file"):
             raise Erreur(400, "missing_input", "champ « file » absent")
+        if lie:  # another program listens: the request goes on to it, and its answer comes back as it is
+            return self.relayer(lie[0], appeler(lie[0], "/v1/audio/transcriptions", *formulaire_relie(champs, lie[1])))
         forme = champs.get("response_format") or "json"
         if forme not in ("json", "text"):
             raise Erreur(400, "unsupported_format", f"response_format « {forme} » non géré : json ou text")
@@ -1215,7 +1519,9 @@ class Handler(BaseHTTPRequestHandler):
 
     def discuter(self):
         donnees = self.json()
-        role, langue, fichier = modele_de(donnees.get("model"), "discussion")
+        lie = relie(donnees.get("model"), "discussion")  # another program writes
+        distant = lie[1] if lie else None
+        role, langue, fichier = (lie[2], lie[3], None) if lie else modele_de(donnees.get("model"), "discussion")
         messages = donnees.get("messages")
         if not isinstance(messages, list) or not all(isinstance(m, dict) for m in messages):
             raise Erreur(400, "missing_input", "« messages » absent ou invalide")
@@ -1226,39 +1532,35 @@ class Handler(BaseHTTPRequestHandler):
             reglages = donnees.get("chat_template_kwargs")
             langue = langue or str((reglages if isinstance(reglages, dict) else {}).get("target_lang", ""))
             # Une consigne PLaMo écrite à la main porte déjà sa langue.
-            if langue or not texte.startswith("<|plamo:tag|>"):
-                langue = langue_traduction(langue)
-            demande = demande_traduction(texte, langue)
+            if langue or not (plamo(distant) and texte.startswith("<|plamo:tag|>")):
+                langue = langue_traduction(langue, distant)
+            demande = demande_traduction(texte, langue, distant)
             for cle in ("stream", "stream_options", "max_tokens"):
                 if donnees.get(cle) is not None:
                     demande[cle] = donnees[cle]
         else:
             demande = dict(donnees, model=role)
+        if lie:  # nothing of the machine's own is loaded or unloaded, and its requests do not wait for this one
+            return self.relayer(lie[0], appeler(lie[0], "/v1/chat/completions", dict(demande, model=distant)))
         with VERROU_TEXTE:
             preparer(role, fichier)
             reponse = appeler(role, "/v1/chat/completions", demande)
             if not demande.get("stream"):
                 return self.envoyer(200, lire(role, reponse))
-            with reponse:
-                self.entetes(200, "text/event-stream")
-                while True:
-                    try:
-                        bloc = reponse.read1(4096)
-                    except OSError as erreur:
-                        raise panne(role, erreur) from None
-                    if not bloc:
-                        break
-                    self.wfile.write(bloc)
-                    self.wfile.flush()
+            self.suivre(role, reponse)
 
     def parler(self):
         donnees = self.json()
-        modele_de(donnees.get("model"), "voix")
+        lie = relie(donnees.get("model"), "voix")
+        if not lie:
+            modele_de(donnees.get("model"), "voix")
         texte = str(donnees.get("input") or "").strip()
         if not prononcable(texte):
             raise Erreur(400, "missing_input", "« input » vide")
         if len(texte) > MAX_TEXTE:
             raise Erreur(413, "text_too_long", f"« input » dépasse {MAX_TEXTE} caractères")
+        if lie:  # another program speaks, with its own voices and formats
+            return self.relayer(lie[0], appeler(lie[0], "/v1/audio/speech", dict(donnees, model=lie[1])))
         fmt = str(donnees.get("response_format") or "mp3")
         if fmt not in MIMES:
             raise Erreur(400, "unsupported_format", f"response_format « {fmt} » non géré : {', '.join(MIMES)}")
@@ -1314,15 +1616,23 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         self.traiter({"/health": Handler.sante, "/v1/models": Handler.modeles,
-                      "/v1/capabilities": Handler.capacites})
+                      "/v1/capabilities": Handler.capacites, "/moawee/v1/connections": Handler.lister_connexions})
 
     def do_POST(self):
+        essai = re.fullmatch(r"/moawee/v1/connections/([^/]+)/test", urlsplit(self.path).path.rstrip("/"))
         self.traiter({"/v1/audio/transcriptions": Handler.ecouter, "/v1/chat/completions": Handler.discuter,
-                      "/v1/audio/speech": Handler.parler, "/v1/pipeline": Handler.pipeline})
+                      "/v1/audio/speech": Handler.parler, "/v1/pipeline": Handler.pipeline,
+                      "/moawee/v1/connections": Handler.ajouter_connexion,
+                      **({essai.group(): lambda moi: moi.essayer_connexion(essai.group(1))} if essai else {})})
 
     def do_PUT(self):
-        canal = urlsplit(self.path).path.rstrip("/").rpartition("/")[2]
-        self.traiter({f"/v1/channels/{canal}": lambda moi: moi.etat_du_canal(canal)})
+        nom = urlsplit(self.path).path.rstrip("/").rpartition("/")[2]
+        self.traiter({f"/v1/channels/{nom}": lambda moi: moi.etat_du_canal(nom),
+                      f"/moawee/v1/connections/{nom}": lambda moi: moi.changer_connexion(nom)})
+
+    def do_DELETE(self):
+        nom = urlsplit(self.path).path.rstrip("/").rpartition("/")[2]
+        self.traiter({f"/moawee/v1/connections/{nom}": lambda moi: moi.oter_connexion(nom)})
 
     def do_OPTIONS(self):  # question préalable d'un navigateur, pour les origines autorisées
         autorisee = self.headers.get("Origin") in ORIGINES
@@ -1336,8 +1646,9 @@ class Handler(BaseHTTPRequestHandler):
 
 
 if __name__ == "__main__":
-    print(f"passerelle prete sur 0.0.0.0:{PORT}, cle {'demandee' if CLE else 'non demandee'}", flush=True)
+    print(f"passerelle prete sur {HOTE}:{PORT}, cle {'demandee' if CLE else 'non demandee'}", flush=True)
     etats()
+    connexions().ask_the_stale()  # their programs are asked for their models now, without waiting for them
     if PILOTE:
         threading.Thread(target=veiller, daemon=True).start()
-    ThreadingHTTPServer(("0.0.0.0", PORT), Handler).serve_forever()
+    ThreadingHTTPServer((HOTE, PORT), Handler).serve_forever()

@@ -15,6 +15,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 import unittest.mock
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -22,7 +23,14 @@ from pathlib import Path
 
 RACINE = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(RACINE / "pipeline"))
+import connections  # noqa: E402
 import passerelle  # noqa: E402
+
+# What the tests expect is a machine that has its engines and the memory of the 4 GB board,
+# whatever machine runs them: Windows has no engine, and gives its real memory.
+passerelle.MOTEURS = True
+passerelle.memoire_totale = lambda: 3847
+passerelle.LOURDS = {nom for nom in passerelle.CATALOGUE if passerelle.est_lourd(nom)}
 
 RECU = []        # (rôle, chemin, corps) de chaque demande arrivée aux faux services
 PANNES = set()   # rôles qui doivent échouer
@@ -79,6 +87,71 @@ def faux_service(role):
     return Faux
 
 
+PROGRAMME = {}             # how the fake program behaves, set again by each test
+LENT = threading.Event()   # closed, the fake program does not give its list of models
+LENT.set()
+MODELES_DU_PROGRAMME = ("gemma-4-e4b", "google/translategemma-4b", "text-embedding-nomic-embed-text-v1.5",
+                        "whisper-large-v3", "kokoro")
+
+
+class Programme(BaseHTTPRequestHandler):
+    """A fake OpenAI-compatible program, as a connection reaches it: LM Studio with « lmstudio »,
+    another MoaWee with « moawee », any other without."""
+
+    def log_message(self, *args):
+        pass
+
+    def rendre(self, code, corps, mime="application/json"):
+        corps = corps if isinstance(corps, bytes) else json.dumps(corps).encode()
+        self.send_response(code)
+        self.send_header("Content-Type", mime)
+        self.send_header("Content-Length", str(len(corps)))
+        self.end_headers()
+        self.wfile.write(corps)
+
+    def do_GET(self):
+        PROGRAMME["vus"].append(self.path)
+        if PROGRAMME.get("cle") and self.headers.get("Authorization") != "Bearer " + PROGRAMME["cle"]:
+            return self.rendre(401, {"error": {"message": "Invalid API key", "code": "invalid_api_key"}})
+        if self.path == "/v1/models":
+            with contextlib.suppress(OSError):  # the gateway may have stopped waiting
+                LENT.wait(5) and self.rendre(200, {"object": "list", "data": PROGRAMME["modeles"]})
+            return
+        if self.path == "/api/v0/models" and "lmstudio" in PROGRAMME:
+            return self.rendre(200, {"object": "list", "data": PROGRAMME["lmstudio"]})
+        if self.path == "/moawee/v1/capabilities" and PROGRAMME.get("moawee"):
+            return self.rendre(200, {"server": "moawee", "version": "0.2.0", "spec": 2})
+        self.rendre(404, {"error": "Unexpected endpoint or method."})
+
+    def do_POST(self):
+        corps = self.rfile.read(int(self.headers["Content-Length"]))
+        PROGRAMME["entetes"] = dict(self.headers)
+        if self.path == "/v1/audio/transcriptions":
+            RECU.append(("programme", self.path, corps))
+            return self.rendre(200, {"text": "Heard elsewhere."})
+        demande = json.loads(corps)
+        RECU.append(("programme", self.path, demande))
+        if demande["model"] == "absent":
+            return self.rendre(404, {"error": {"message": "No such model", "type": "invalid_request_error",
+                                               "code": "model_not_found"}})
+        if self.path == "/v1/audio/speech":
+            return self.rendre(200, b"WAV:" + demande["input"].encode(), "audio/wav")
+        mots = ["Bonjour ", "du ", "programme."]
+        if not demande.get("stream"):
+            return self.rendre(200, {"choices": [{"finish_reason": "stop",
+                                                  "message": {"role": "assistant", "content": "".join(mots)}}]})
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+        self.end_headers()
+        for mot in mots:
+            self.wfile.write(b"data: " + json.dumps({"choices": [{"delta": {"content": mot}}]}).encode() + b"\n\n")
+            if mot == mots[0] and not SUITE.wait(5):
+                return
+        if "coupure" in PANNES:
+            return
+        self.wfile.write(b'data: {"choices": [{"delta": {}, "finish_reason": "stop"}]}\n\ndata: [DONE]\n\n')
+
+
 def demarrer(handler):
     serveur = ThreadingHTTPServer(("127.0.0.1", 0), handler)
     serveur.daemon_threads = True
@@ -102,10 +175,12 @@ class Passerelle(unittest.TestCase):
         cls.adresses = {r: f"http://127.0.0.1:{s.server_address[1]}" for r, s in cls.serveurs.items()}
         cls.passerelle = demarrer(passerelle.Handler)
         cls.etat = Path(tempfile.mkdtemp()) / "moawee" / "state.json"  # never this machine's own states
+        cls.programme = demarrer(Programme)
+        cls.adresse = f"http://127.0.0.1:{cls.programme.server_address[1]}/v1"  # where the fake program answers
 
     @classmethod
     def tearDownClass(cls):
-        for serveur in [*cls.serveurs.values(), cls.passerelle]:
+        for serveur in [*cls.serveurs.values(), cls.passerelle, cls.programme]:
             serveur.shutdown()
             serveur.server_close()
         shutil.rmtree(cls.etat.parent.parent)
@@ -118,8 +193,19 @@ class Passerelle(unittest.TestCase):
         passerelle.FICHIER_ETAT = self.etat
         passerelle.ECHECS.clear()
         self.etats()  # nothing locked, nothing warm
+        self.etat.with_name("connections.json").unlink(missing_ok=True)
+        self.redemarrer()  # no connection, and never this machine's own
+        PROGRAMME.clear()
+        PROGRAMME.update(vus=[], modeles=[{"id": nom, "object": "model", "owned_by": "organization_owner"}
+                                          for nom in MODELES_DU_PROGRAMME])
         self.client = http.client.HTTPConnection("127.0.0.1", self.passerelle.server_address[1], timeout=10)
         self.addCleanup(self.client.close)
+
+    def redemarrer(self):
+        """The connections as a gateway that starts finds them in their file."""
+        passerelle.CONNEXIONS = connections.Connections(self.etat.with_name("connections.json"),
+                                                        passerelle.CANAUX_SERVIS)
+        return passerelle.CONNEXIONS
 
     def demander(self, methode, chemin, corps=None, entetes=None):
         self.client.request(methode, chemin, corps, entetes or {})
@@ -614,8 +700,12 @@ class Passerelle(unittest.TestCase):
         self.assertEqual(list(corps["channels"]["stt"]),
                          ["name", "model", "models", "streaming", "loaded", "locked", "warm"])  # as the spec writes it
         self.assertEqual(list(corps["channels"]), ["stt", "tts", "translation", "llm"])
-        self.assertEqual(sorted(machine), ["arch", "cores", "memory_mb", "os", "tier"])
+        self.assertEqual(list(machine), ["os", "arch", "cores", "memory_mb", "memory_free_mb", "tier"])
         self.assertEqual((machine["os"], machine["memory_mb"]), (platform.system().lower(), passerelle.memoire_totale()))
+        if machine["os"] in ("linux", "windows"):  # MemAvailable, or what Windows gives for it
+            self.assertGreater(machine["memory_free_mb"], 0)
+        else:
+            self.assertIsNone(machine["memory_free_mb"])
         self.assertEqual(machine["arch"], machine["arch"].lower())
         self.assertNotIn(machine["arch"], ("amd64", "arm64", ""))
         self.assertGreaterEqual(machine["cores"], 1)
@@ -648,10 +738,11 @@ class Passerelle(unittest.TestCase):
     # --- version 2: MoaWee's own routes under /moawee/v1/
 
     def test_own_routes_answer_the_same_under_moawee_v1_and_v1(self):
-        def sans_temps(resultat):  # all of an answer but its timing
+        def sans_temps(resultat):  # all of an answer but its timing, and the free memory, read at each call
             reponse, corps = resultat
             corps = json.loads(corps)
             corps.pop("timing", None)
+            corps.get("machine", {}).pop("memory_free_mb", None)
             return reponse.status, reponse.getheader("Content-Type"), corps
         reponses = []
         for prefixe in ("/moawee", ""):
@@ -1036,6 +1127,7 @@ class Passerelle(unittest.TestCase):
             autre = importlib.util.module_from_spec(fiche)
             fiche.loader.exec_module(autre)
         autre.PILOTE, autre.FICHIER_ETAT, autre.memoire_totale = False, self.etat, lambda: 3847
+        autre.MOTEURS, autre.CONNEXIONS = True, passerelle.CONNEXIONS
         autre.SERVICES.update(self.adresses)
         serveur = demarrer(autre.Handler)
         self.addCleanup(serveur.server_close)
@@ -1139,6 +1231,825 @@ class Passerelle(unittest.TestCase):
                          ("Nice ", "weather.", "Hello. Nice weather.", b"AUDIO:Nice weather."))
         self.assertIn("total", suite[4]["timing"])
 
+    # --- version 2: connections (docs/spec-v2.md, « Connections »)
+
+    def connexion(self, methode="GET", chemin="", corps=None):
+        """A call to the administration routes of the connections: (HTTP status, answer)."""
+        reponse, recu = self.demander(methode, "/moawee/v1/connections" + chemin,
+                                      None if corps is None else json.dumps(corps).encode(),
+                                      {"Content-Type": "application/json"})
+        return reponse.status, json.loads(recu)
+
+    def relier(self, nom="lm", **champs):
+        """Adds a connection to the fake program, as the administration page does."""
+        return self.connexion("POST", corps=dict({"id": nom, "name": "LM Studio", "kind": "openai",
+                                                  "address": self.adresse, "channels": ["llm", "translation"]},
+                                                 **champs))
+
+    def lmstudio(self):
+        """The fake program becomes LM Studio: its own list says what each model is, and which are loaded."""
+        PROGRAMME["modeles"].append({"id": "nomic-v2", "object": "model"})
+        PROGRAMME["lmstudio"] = [{"id": nom, "type": genre, "state": etat} for nom, genre, etat in (
+            ("gemma-4-e4b", "vlm", "not-loaded"), ("google/translategemma-4b", "llm", "loaded"),
+            ("text-embedding-nomic-embed-text-v1.5", "embeddings", "not-loaded"),
+            ("whisper-large-v3", "llm", "not-loaded"), ("kokoro", "llm", "not-loaded"),
+            ("nomic-v2", "embeddings", "not-loaded"))]
+
+    def eteint(self):
+        """An address of this machine where nothing listens, and a short patience: Windows takes two
+        seconds to say that a port is closed."""
+        self.addCleanup(setattr, connections, "SHORT", connections.SHORT)
+        self.addCleanup(setattr, passerelle, "DELAI", passerelle.DELAI)
+        connections.SHORT = passerelle.DELAI = 0.5
+        serveur = ThreadingHTTPServer(("127.0.0.1", 0), Programme)
+        serveur.server_close()
+        return f"http://127.0.0.1:{serveur.server_address[1]}/v1"
+
+    def attendre_les_programmes(self):
+        """Until the programs asked in the background have answered, or not."""
+        limite = time.monotonic() + 5
+        while passerelle.CONNEXIONS.asking and time.monotonic() < limite:
+            time.sleep(0.01)
+        self.assertEqual(passerelle.CONNEXIONS.asking, set())
+
+    def test_nothing_changes_without_a_connection(self):
+        self.assertEqual(self.connexion(), (200, {"connections": []}))
+        self.assertFalse(self.etat.with_name("connections.json").exists())  # looking writes nothing
+        self.assertTrue(all("/" not in nom and "connection" not in m for nom, m in self.liste().items()))
+        self.assertEqual(self.refus(self.demander_modele("lm/gemma-4-e4b"))[:2], (404, "model_not_found"))
+        self.assertEqual(PROGRAMME["vus"], [])
+
+    def test_a_missing_or_broken_connections_file_means_no_connection(self):
+        fichier = self.etat.with_name("connections.json")
+        une = {"id": "ici", "name": "Here", "kind": "openai", "address": "http://127.0.0.1:9/v1"}
+        for contenu, lignes, restent in (
+                (None, [], []), ("{", ["not read"], []), ("[]", ["not read"], []),
+                ('{"connections": 5}', ["not read"], []), ('{"connections": []}', [], []),
+                (json.dumps({"connections": [une, "x", dict(une, id="Wrong Id"), dict(une, id="là", kind="mcp")]}),
+                 ["one left out"] * 3, ["ici"])):
+            fichier.unlink(missing_ok=True)
+            if contenu is not None:
+                fichier.write_text(contenu, encoding="utf-8")
+            relies = self.redemarrer()
+            relies.seen["ici"] = {"ok": False, "ms": None, "error": None, "models": {}, "at": time.monotonic()}
+            with contextlib.redirect_stdout(io.StringIO()) as journal:
+                self.assertEqual([c["id"] for c in self.connexion()[1]["connections"]], restent, contenu)
+                self.assertEqual(self.demander("GET", "/v1/models")[0].status, 200)
+                self.assertEqual(self.demander("GET", "/v1/capabilities")[0].status, 200)
+            sorties = journal.getvalue().splitlines()
+            self.assertEqual(len(sorties), len(lignes), contenu)  # said once, not at each request
+            self.assertTrue(all(attendu in sortie for attendu, sortie in zip(lignes, sorties)), sorties)
+
+    def test_a_connection_is_kept_in_its_file_and_its_key_is_never_given(self):
+        PROGRAMME["cle"] = "sk-secret"
+        statut, carte = self.relier(key=" sk-secret ")
+        self.assertEqual((statut, carte["has_key"], carte["ok"], carte["error"]), (200, True, True, None))
+        fichier = self.etat.with_name("connections.json")
+        self.assertEqual(json.loads(fichier.read_text(encoding="utf-8")), {"connections": [{
+            "kind": "openai", "remote": False, "models": {}, "channels": ["llm", "translation"], "id": "lm",
+            "name": "LM Studio", "address": self.adresse, "key": "sk-secret", "program": "openai"}]})
+        self.assertEqual(sorted(f.name for f in fichier.parent.iterdir()), ["connections.json", "state.json"])
+        if os.name != "nt":
+            self.assertEqual(fichier.stat().st_mode & 0o077, 0)  # it holds the key: its owner only
+        self.redemarrer()  # the gateway starts again: the connection is there, with its key
+        self.assertEqual(self.demander_modele("lm/gemma-4-e4b")[0].status, 200)
+        self.assertEqual(PROGRAMME["entetes"]["Authorization"], "Bearer sk-secret")
+        # No route gives the key, changing something else keeps it, "" removes it.
+        statut, change = self.connexion("PUT", "/lm", {"name": "Studio"})
+        self.assertEqual((statut, change["name"], change["has_key"], change["ok"]), (200, "Studio", True, True))
+        for chemin in ("/moawee/v1/connections", "/v1/models", "/moawee/v1/capabilities"):
+            recu = self.demander("GET", chemin)[1].decode()
+            self.assertNotIn("sk-secret", recu)
+            self.assertNotIn('"key"', recu)
+        self.assertNotIn("sk-secret", json.dumps([carte, change, self.connexion("POST", "/lm/test")]))
+        statut, sans = self.connexion("PUT", "/lm", {"key": ""})
+        self.assertEqual((sans["has_key"], sans["ok"], sans["error"]["code"], sans["error"]["type"]),
+                         (False, False, "invalid_api_key", "upstream_error"))  # the program's own refusal
+        self.assertNotIn("key", json.loads(fichier.read_text(encoding="utf-8"))["connections"][0])
+
+    def test_connections_file_that_cannot_be_written_adds_nothing(self):
+        fichier = self.etat.with_name("connections.json")
+        fichier.mkdir()  # a folder where the file should be
+        self.addCleanup(fichier.rmdir)
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.redemarrer()
+            self.assertEqual(self.refus(self.relier())[:2], (500, "connections_not_saved"))
+            self.assertEqual(self.connexion(), (200, {"connections": []}))
+
+    def test_connection_routes(self):
+        self.lmstudio()
+        statut, carte = self.relier()
+        trouves = [
+            {"id": "lm/gemma-4-e4b", "model": "gemma-4-e4b", "channels": ["llm"], "hidden": False, "loaded": False},
+            {"id": "lm/google/translategemma-4b", "model": "google/translategemma-4b", "channels": ["translation"],
+             "hidden": False, "loaded": True},
+            {"id": "lm/text-embedding-nomic-embed-text-v1.5", "model": "text-embedding-nomic-embed-text-v1.5",
+             "channels": [], "hidden": False, "loaded": False},
+            {"id": "lm/whisper-large-v3", "model": "whisper-large-v3", "channels": ["llm"], "hidden": False,
+             "loaded": False},
+            {"id": "lm/kokoro", "model": "kokoro", "channels": ["llm"], "hidden": False, "loaded": False},
+            {"id": "lm/nomic-v2", "model": "nomic-v2", "channels": [], "hidden": False, "loaded": False}]
+        self.assertEqual((statut, carte), (200, {
+            "id": "lm", "name": "LM Studio", "kind": "openai", "address": self.adresse,
+            "channels": ["llm", "translation"], "remote": False, "has_key": False, "models": {},
+            "program": "lmstudio", "ok": True, "time_ms": carte["time_ms"], "error": None, "found": trouves}))
+        self.assertIsInstance(carte["time_ms"], int)
+        self.assertEqual(self.connexion(), (200, {"connections": [carte]}))
+        # Changed: the whole connection, as the administration page sends it back.
+        corrections = {"whisper-large-v3": {"hidden": True}, "gemma-4-e4b": {"channels": ["translation", "llm"]},
+                       "kokoro": {"hidden": False}}
+        statut, change = self.connexion("PUT", "/lm", dict(carte, name="Studio", models=corrections))
+        self.assertEqual((statut, change["name"], change["models"]), (200, "Studio", {
+            "whisper-large-v3": {"hidden": True}, "gemma-4-e4b": {"channels": ["translation", "llm"]}}))
+        self.assertEqual([(m["model"], m["channels"], m["hidden"]) for m in change["found"][:4]], [
+            ("gemma-4-e4b", ["llm", "translation"], False), ("google/translategemma-4b", ["translation"], False),
+            ("text-embedding-nomic-embed-text-v1.5", [], False), ("whisper-large-v3", [], True)])
+        # Tested: the answer time and the models found.
+        statut, essai = self.connexion("POST", "/lm/test", {})
+        self.assertEqual((statut, essai), (200, {"ok": True, "time_ms": essai["time_ms"], "found": change["found"]}))
+        self.assertEqual(self.demander("GET", "/health")[0].status, 200)  # the body of the test was read
+        # A second one, then both removed.
+        self.assertEqual(self.relier("autre", name="Other", channels=["llm"])[0], 200)
+        self.assertEqual([c["id"] for c in self.connexion()[1]["connections"]], ["lm", "autre"])
+        self.assertEqual(self.connexion("DELETE", "/lm"), (200, {"deleted": "lm"}))
+        self.assertEqual(self.connexion("DELETE", "/autre"), (200, {"deleted": "autre"}))
+        self.assertEqual(self.connexion(), (200, {"connections": []}))
+        self.assertEqual(json.loads(self.etat.with_name("connections.json").read_text(encoding="utf-8")),
+                         {"connections": []})
+        self.assertNotIn("lm/gemma-4-e4b", self.liste())
+
+    def test_connection_routes_refusals(self):
+        self.relier()
+        self.assertEqual(self.refus(self.relier())[:2], (409, "connection_exists"))
+        for methode, chemin in (("PUT", "/nowhere"), ("DELETE", "/nowhere"), ("POST", "/nowhere/test")):
+            self.assertEqual(self.refus(self.connexion(methode, chemin, {}))[:2], (404, "connection_not_found"))
+        # Under /moawee/v1/ only, and nothing else there.
+        self.erreur(self.demander("GET", "/v1/connections"), 404, "not_found")
+        self.erreur(self.json("/v1/connections", {"id": "x", "address": self.adresse}), 404, "not_found")
+        self.erreur(self.demander("DELETE", "/v1/connections/lm"), 404, "not_found")
+        self.erreur(self.json("/moawee/v1/connections/lm/other", {}), 404, "not_found")
+        self.erreur(self.demander("DELETE", "/moawee/v1/connections"), 404, "not_found")
+        # The key and Origin rules of every route.
+        self.erreur(self.demander("GET", "/moawee/v1/connections", entetes={"Origin": "http://mal.test"}),
+                    403, "origin_refused")
+        passerelle.CLE = "abc"
+        self.erreur(self.demander("GET", "/moawee/v1/connections"), 401, "invalid_api_key")
+        passerelle.CLE = ""
+        # From the machine itself only, like the channel states.
+        self.addCleanup(setattr, passerelle, "local", passerelle.local)
+        passerelle.local = lambda adresse: False
+        for methode, chemin in (("GET", ""), ("POST", ""), ("PUT", "/lm"), ("DELETE", "/lm"), ("POST", "/lm/test")):
+            statut, code, message = self.refus(self.connexion(methode, chemin, None if methode == "GET" else {}))
+            self.assertEqual((statut, code), (403, "local_only"), (methode, chemin))
+            self.assertIn("from the machine itself only", message)
+        self.assertEqual(self.demander("GET", "/health")[0].status, 200)
+        passerelle.local = lambda adresse: True
+        self.assertEqual([c["id"] for c in self.connexion()[1]["connections"]], ["lm"])  # nothing was changed
+
+    def test_a_connection_with_a_wrong_field_is_refused_in_plain_words(self):
+        bon = {"id": "x", "name": "X", "kind": "openai", "address": self.adresse, "channels": ["llm"]}
+        for champs, raison in (
+                ({"id": "Mon Studio"}, "« id » is a short name"), ({"id": ""}, "« id »"), ({"id": 3}, "« id »"),
+                ({"id": "a/b"}, "« id »"), ({"id": "x" * 33}, "« id »"),
+                ({"name": ""}, "« name »"), ({"name": "n" * 61}, "« name »"),
+                ({"kind": "mcp"}, "kind « mcp » is planned"), ({"kind": "voicestudio"}, "is planned"),
+                ({"kind": "ollama"}, "« kind » is the API"), ({"kind": ["openai"]}, "« kind »"),
+                ({"address": None}, "« address »"), ({"address": "127.0.0.1:1234"}, "« address »"),
+                ({"address": "ftp://127.0.0.1/v1"}, "« address »"), ({"address": "http://"}, "« address »"),
+                ({"address": "http://moi:secret@127.0.0.1:1234/v1"}, "« address »"),
+                ({"address": "http://127.0.0.1:1234/v1?key=1"}, "« address »"),
+                ({"address": "http://127.0.0.1:port/v1"}, "« address »"),
+                ({"channels": []}, "« channels »"), ({"channels": "llm"}, "« channels »"),
+                ({"channels": ["llm", "image"]}, "among stt, tts, translation, llm"),
+                ({"remote": "yes"}, "« remote »"), ({"key": 5}, "« key »"), ({"key": "a\nb"}, "« key »"),
+                ({"models": []}, "« models »"), ({"models": {"m": "hidden"}}, "« m »"),
+                ({"models": {"m": {"hidden": "yes"}}}, "« m »"), ({"models": {"m": {"channels": "llm"}}}, "« m »"),
+                ({"models": {"m": {"memory_mb": 5}}}, "« m »"),
+                ({"models": {"m": {"channels": ["tts"]}}}, "« m » cannot serve tts"),
+                ({"password": "x"}, "unknown field « password »")):
+            statut, code, message = self.refus(self.connexion("POST", corps=dict(bon, **champs)))
+            self.assertEqual((statut, code), (400, "invalid_body"), champs)
+            self.assertIn(raison, message)
+        for corps in ([], "x", 3):
+            self.assertEqual(self.refus(self.connexion("POST", corps=corps))[:2], (400, "invalid_body"))
+        self.erreur(self.demander("POST", "/moawee/v1/connections", b"{"), 400, "invalid_body")
+        self.assertEqual(self.refus(self.connexion("POST", corps={"address": self.adresse}))[:2],
+                         (400, "invalid_body"))  # the caller gives the id
+        self.assertEqual(self.connexion()[1], {"connections": []})
+        self.assertEqual(PROGRAMME["vus"], [])  # nothing was asked of the program
+        # What is left out takes its usual value, and an address without a path is the one of OpenAI's routes.
+        statut, carte = self.connexion("POST", corps={"id": "court", "address": self.adresse[:-3] + "/"})
+        self.assertEqual((statut, carte["name"], carte["kind"], carte["address"], carte["channels"], carte["ok"]),
+                         (200, "court", "openai", self.adresse, ["llm", "translation"], True))
+        # Changing: the id stays, and a wrong field changes nothing.
+        self.assertEqual(self.refus(self.connexion("PUT", "/court", {"id": "long"}))[:2], (400, "invalid_body"))
+        self.assertEqual(self.refus(self.connexion("PUT", "/court", {"channels": ["video"]}))[:2],
+                         (400, "invalid_body"))
+        self.assertEqual(self.connexion()[1]["connections"][0]["channels"], ["llm", "translation"])
+
+    def test_a_connection_is_local_unless_it_says_remote(self):
+        vues = []
+        noms = {"studio.home": {"192.168.1.20"}, "example.com": {"93.184.216.34"},
+                "mixed.example": {"10.0.0.2", "2606:2800:220:1::1"}, "localhost": {"127.0.0.1", "::1"}}
+
+        def adresses(hote):
+            vues.append(hote)
+            if hote in noms:
+                return noms[hote]
+            if re.fullmatch(r"[0-9a-f.:]+", hote):
+                return {hote}
+            raise OSError("unknown name")
+        self.addCleanup(setattr, connections, "addresses", connections.addresses)
+        connections.addresses = adresses
+        for rang, (adresse, locale) in enumerate((
+                ("http://127.0.0.1:1/v1", True), ("http://localhost:1/v1", True), ("http://[::1]:1/v1", True),
+                ("http://192.168.1.20:1/v1", True), ("http://10.1.2.3:1/v1", True), ("http://172.16.9.9:1/v1", True),
+                ("http://169.254.1.1:1/v1", True), ("http://[fd00::1]:1/v1", True), ("http://studio.home:1/v1", True),
+                ("http://8.8.8.8:1/v1", False), ("https://example.com/v1", False), ("http://172.32.0.1/v1", False),
+                ("http://[2606:2800:220:1::1]/v1", False), ("http://mixed.example/v1", False),
+                ("http://unknown.example/v1", False), ("http://100.64.0.7:1/v1", False))):
+            passerelle.CONNEXIONS.seen.clear()
+            with unittest.mock.patch.object(connections.Connections, "ask"):  # the address alone is looked at
+                statut, recu = self.connexion("POST", corps={"id": f"c{rang}", "address": adresse})
+                if locale:
+                    self.assertEqual((statut, recu["remote"]), (200, False), adresse)
+                    continue
+                self.assertEqual(self.refus((statut, recu))[:2], (400, "connection_not_local"), adresse)
+                self.assertIn('"remote": true', recu["error"]["message"])
+                # Said so, it is accepted, and the name is not even looked up.
+                del vues[:]
+                statut, recu = self.connexion("POST", corps={"id": f"c{rang}", "address": adresse, "remote": True})
+                self.assertEqual((statut, recu["remote"], vues), (200, True, []), adresse)
+                # Local again only if the address is.
+                self.assertEqual(self.refus(self.connexion("PUT", f"/c{rang}", {"remote": False}))[:2],
+                                 (400, "connection_not_local"))
+        # A name is looked up when the connection is added or its address changed, never for a request.
+        self.assertEqual(self.relier("ici")[0], 200)
+        self.assertEqual(vues[-1], "127.0.0.1")
+        del vues[:]
+        self.assertEqual(self.connexion("PUT", "/ici", {"name": "Here"})[0], 200)
+        self.assertEqual(self.connexion("POST", "/ici/test")[0], 200)
+        self.assertEqual(self.demander_modele("ici/gemma-4-e4b")[0].status, 200)
+        self.assertEqual((self.demander("GET", "/v1/models")[0].status, vues), (200, []))
+
+    def test_a_vpn_range_is_local_once_it_is_listed(self):
+        self.addCleanup(setattr, connections, "LOCAL_NETWORKS", connections.LOCAL_NETWORKS)
+        corps = {"id": "vpn", "address": "http://100.64.0.7:1/v1"}
+        self.assertEqual(self.refus(self.connexion("POST", corps=corps))[:2], (400, "connection_not_local"))
+        with contextlib.redirect_stdout(io.StringIO()) as journal:
+            connections.LOCAL_NETWORKS = connections.local_networks(" 100.64.0.0/10, tailscale ,, 10.0.0.300/8,fd7a::/48")
+        lignes = journal.getvalue().splitlines()
+        self.assertEqual(len(lignes), 2)  # one line for each wrong entry, and the others are kept
+        self.assertIn("« tailscale » is not a network", lignes[0])
+        with unittest.mock.patch.object(connections.Connections, "ask"):  # the address alone is looked at
+            statut, carte = self.connexion("POST", corps=corps)
+        self.assertEqual((statut, carte["remote"], carte["ok"]), (200, False, False))  # local now
+        self.assertEqual(self.refus(self.connexion("POST", corps=dict(corps, id="autre", address="http://100.128.0.1/v1")))[:2],
+                         (400, "connection_not_local"))
+
+    def test_local_addresses(self):
+        for adresse, attendu in (("127.0.0.1", True), ("127.9.9.9", True), ("::1", True), ("10.255.0.1", True),
+                                 ("172.16.0.1", True), ("172.31.255.254", True), ("172.32.0.1", False),
+                                 ("192.168.0.9", True), ("192.169.0.9", False), ("169.254.3.4", True),
+                                 ("fe80::1", True), ("fe80::1%eth0", True), ("fd12:3456::1", True),
+                                 ("::ffff:192.168.1.2", True), ("::ffff:8.8.8.8", False), ("100.64.0.1", False),
+                                 ("8.8.8.8", False), ("2001:4860:4860::8888", False), ("0.0.0.0", False),
+                                 ("localhost", False), ("", False)):  # in figures only: a name says nothing
+            self.assertEqual(connections.is_local(adresse), attendu, adresse)
+        with contextlib.redirect_stdout(io.StringIO()) as journal:
+            self.assertEqual(connections.local_networks(""), connections.local_networks(" , "))
+        self.assertEqual(journal.getvalue(), "")
+
+    def test_connected_models_are_listed_with_their_channels(self):
+        self.lmstudio()
+        self.relier()
+        liste = self.liste()
+        self.assertEqual(list(liste)[:10], ["transcription", "voix", "plamo-3-translate", "lfm3-1.7b", "qwen3.5-2b",
+                                            "ministral-3-3b", "gemma-4-e2b", "cohere-transcribe-2.0-nano", "piper",
+                                            "kokoro"])  # the machine's own, as before
+        # Embedding models are left out: LM Studio says which they are, or their name does.
+        self.assertEqual(list(liste)[10:], ["lm/gemma-4-e4b", "lm/google/translategemma-4b", "lm/whisper-large-v3",
+                                            "lm/kokoro"])
+        self.assertEqual(liste["lm/gemma-4-e4b"], {
+            "id": "lm/gemma-4-e4b", "object": "model", "created": 0, "owned_by": "lm", "connection": "lm",
+            "channels": ["llm"], "memory_mb": None, "installed": True, "active": [], "loaded": False})
+        self.assertEqual(liste["lm/google/translategemma-4b"], {
+            "id": "lm/google/translategemma-4b", "object": "model", "created": 0, "owned_by": "lm",
+            "connection": "lm", "channels": ["translation"], "memory_mb": None, "installed": True, "active": [],
+            "loaded": True})
+        self.assertEqual(liste["lfm3-1.7b"]["active"], ["llm"])  # the machine's own model is still the channel's
+        canaux = self.canaux()
+        self.assertEqual({canal: (c["model"], c["models"]) for canal, c in canaux.items()}, {
+            "stt": ("cohere-transcribe-2.0-nano", ["cohere-transcribe-2.0-nano"]),
+            "tts": ("piper", ["piper", "kokoro"]),
+            "translation": ("plamo-3-translate", ["plamo-3-translate", "lm/google/translategemma-4b"]),
+            "llm": ("lfm3-1.7b", ["lfm3-1.7b", "qwen3.5-2b", "ministral-3-3b", "gemma-4-e2b", "lm/gemma-4-e4b",
+                                  "lm/whisper-large-v3", "lm/kokoro"])})
+        # « channels » says that it listens and speaks too, « models » corrects a guess or hides a model.
+        statut, carte = self.connexion("PUT", "/lm", {"channels": ["stt", "tts", "translation", "llm"], "models": {
+            "gemma-4-e4b": {"channels": ["llm", "translation"]}, "google/translategemma-4b": {"hidden": True},
+            "nomic-v2": {"channels": ["llm"]}}})
+        self.assertEqual({m["model"]: m["channels"] for m in carte["found"]}, {
+            "gemma-4-e4b": ["translation", "llm"], "google/translategemma-4b": [], "whisper-large-v3": ["stt"],
+            "text-embedding-nomic-embed-text-v1.5": [], "kokoro": ["tts"], "nomic-v2": ["llm"]})
+        self.assertEqual({nom: m["channels"] for nom, m in self.liste().items() if "connection" in m}, {
+            "lm/gemma-4-e4b": ["translation", "llm"], "lm/whisper-large-v3": ["stt"], "lm/kokoro": ["tts"],
+            "lm/nomic-v2": ["llm"]})
+        self.assertEqual([c["models"][-1] for c in self.canaux().values()],
+                         ["lm/whisper-large-v3", "lm/kokoro", "lm/gemma-4-e4b", "lm/nomic-v2"])
+        # Any other program: the names alone say.
+        del PROGRAMME["lmstudio"]
+        statut, essai = self.connexion("POST", "/lm/test")
+        self.assertEqual((self.connexion()[1]["connections"][0]["program"], "loaded" in essai["found"][0]),
+                         ("openai", False))
+        self.assertEqual(essai["found"][-1], {"id": "lm/nomic-v2", "model": "nomic-v2", "channels": ["llm"],
+                                              "hidden": False})
+        self.assertNotIn("loaded", self.liste()["lm/gemma-4-e4b"])
+
+    def test_what_a_name_says_of_a_model(self):
+        relies = passerelle.CONNEXIONS
+        texte = {"id": "c", "channels": ["translation", "llm"], "models": {}}
+        tout = dict(texte, channels=["stt", "tts", "translation", "llm"])
+        for nom, attendu, partout in (
+                ("gemma-4-e4b", ["llm"], ["llm"]), ("qwen/qwen3-4b", ["llm"], ["llm"]), ("llama3.2:3b", ["llm"], ["llm"]),
+                ("google/translategemma-4b", ["translation"], ["translation"]),
+                ("mmnga/plamo-3-translate-gguf", ["translation"], ["translation"]),
+                ("nllb-200-distilled-600m", ["translation"], ["translation"]),
+                ("hunyuan-mt-7b", ["translation"], ["translation"]),
+                ("text-embedding-3-small", [], []), ("nomic-embed-text", [], []), ("bge-m3", [], []),
+                ("BAAI/bge-reranker-v2-m3", [], []), ("multilingual-e5-large", [], []),
+                ("whisper-1", ["llm"], ["stt"]), ("Systran/faster-whisper-small", ["llm"], ["stt"]),
+                ("gpt-4o-transcribe", ["llm"], ["stt"]), ("parakeet-tdt-0.6b", ["llm"], ["stt"]),
+                ("tts-1", ["llm"], ["tts"]), ("gpt-4o-mini-tts", ["llm"], ["tts"]), ("kokoro", ["llm"], ["tts"])):
+            self.assertEqual((relies.channels_of(texte, nom), relies.channels_of(tout, nom)), (attendu, partout), nom)
+        # A connection that serves no chat: a name that says nothing is whatever the connection is for.
+        self.assertEqual(relies.channels_of(dict(texte, channels=["translation"]), "gemma-4-e4b"), ["translation"])
+        self.assertEqual(relies.channels_of(dict(texte, channels=["stt", "tts"]), "speaches-1"), ["stt", "tts"])
+        self.assertEqual(relies.channels_of(dict(texte, channels=["tts"]), "whisper-1"), ["tts"])
+        self.assertEqual(relies.channels_of(dict(texte, channels=["llm"]), "translategemma"), ["llm"])
+
+    def test_a_slow_or_dead_program_never_slows_the_models_down(self):
+        eteinte = self.eteint()
+        self.addCleanup(LENT.set)
+        LENT.clear()  # the program takes the request and does not answer
+        self.etat.with_name("connections.json").write_text(json.dumps({"connections": [
+            {"id": "lent", "name": "Slow", "kind": "openai", "address": self.adresse},
+            {"id": "eteint", "name": "Off", "kind": "openai", "address": eteinte}]}), encoding="utf-8")
+        relies = self.redemarrer()  # as the gateway finds them when it starts: neither has been asked yet
+        connections.SHORT = 4
+        debut = time.monotonic()
+        liste, canaux = self.liste(), self.canaux()
+        self.assertLess(time.monotonic() - debut, 1.5)
+        self.assertEqual(relies.asking, {"lent", "eteint"})  # both are being asked meanwhile, once
+        self.assertEqual(len(liste), 10)  # the catalogue's models are all there
+        self.assertEqual(canaux["llm"]["models"], ["lfm3-1.7b", "qwen3.5-2b", "ministral-3-3b", "gemma-4-e2b"])
+        self.assertEqual(self.demander_modele("llm")[0].status, 200)
+        self.assertEqual([c["ok"] for c in self.connexion()[1]["connections"]], [False, False])
+        self.assertLess(time.monotonic() - debut, 2.5)
+        LENT.set()  # it answers at last: its models join the list
+        self.attendre_les_programmes()
+        self.assertIn("lent/gemma-4-e4b", self.liste())
+        cartes = {c["id"]: c for c in self.connexion()[1]["connections"]}
+        self.assertEqual((cartes["lent"]["ok"], cartes["eteint"]["ok"], cartes["eteint"]["error"]["code"]),
+                         (True, False, "connection_unreachable"))
+        # A list is given again for a while without asking; old, it is asked again in the background.
+        vus = len(PROGRAMME["vus"])
+        self.liste(), self.canaux(), self.connexion()
+        self.assertEqual((len(PROGRAMME["vus"]), relies.asking), (vus, set()))
+        relies.seen["lent"]["at"] -= connections.FRESH + 1
+        PROGRAMME["modeles"].append({"id": "nouveau-1b"})
+        self.assertNotIn("lent/nouveau-1b", self.liste())  # what it had, at once
+        self.attendre_les_programmes()
+        self.assertIn("lent/nouveau-1b", self.liste())
+        # A program that stops answering leaves the list: what is listed can be used.
+        relies.seen["lent"]["at"] -= connections.FRESH + 1
+        connections.SHORT = 0.3
+        LENT.clear()
+        self.liste()
+        self.attendre_les_programmes()
+        self.assertEqual([nom for nom in self.liste() if "/" in nom], [])
+
+    def test_chat_through_a_connection(self):
+        self.relier()
+        commandes, _ = self.machine("traduction")
+        reponse, corps = self.json("/v1/chat/completions", {
+            "model": "lm/gemma-4-e4b", "top_p": 0.5, "messages": [{"role": "user", "content": "x"}]})
+        self.assertEqual((reponse.status, reponse.getheader("Content-Type")), (200, "application/json"))
+        self.assertEqual(json.loads(corps)["choices"][0]["message"]["content"], "Bonjour du programme.")
+        self.assertEqual(RECU, [("programme", "/v1/chat/completions", {
+            "model": "gemma-4-e4b", "top_p": 0.5, "messages": [{"role": "user", "content": "x"}]})])
+        self.assertNotIn("Authorization", PROGRAMME["entetes"])  # no key of its own: none is sent
+        # A model's name keeps its own slashes, colons and capitals; the connection's is not case-sensitive.
+        for nom, distant in (("lm/google/translategemma-4b", "google/translategemma-4b"),
+                             ("LM/Qwen/Qwen3:4b", "Qwen/Qwen3:4b"), (" lm/gemma-4-e4b ", "gemma-4-e4b")):
+            self.assertEqual(self.demander_modele(nom)[0].status, 200)
+            self.assertEqual(RECU[-1][2]["model"], distant)
+        self.assertEqual(commandes, [])  # nothing of the machine's own is started or stopped for it
+        # The gateway's own protections stay.
+        passerelle.CLE = "abc"
+        self.erreur(self.demander_modele("lm/gemma-4-e4b"), 401, "invalid_api_key")
+        passerelle.CLE = ""
+        self.erreur(self.json("/v1/chat/completions", {"model": "lm/gemma-4-e4b", "messages": []},
+                              Origin="http://mal.test"), 403, "origin_refused")
+        self.addCleanup(setattr, passerelle, "MAX_JSON", passerelle.MAX_JSON)
+        passerelle.MAX_JSON = 60
+        self.erreur(self.demander_modele("lm/gemma-4-e4b"), 413, "body_too_large")
+        passerelle.MAX_JSON = 1_000_000
+        self.erreur(self.json("/v1/chat/completions", {"model": "lm/gemma-4-e4b"}), 400, "missing_input")
+        # A model the connection leaves out, or one of another kind, is not served here.
+        self.erreur(self.demander_modele("lm/text-embedding-nomic-embed-text-v1.5"), 400, "model_not_supported")
+        self.erreur(self.json("/v1/audio/speech", {"model": "lm/gemma-4-e4b", "input": "x"}), 400, "model_not_supported")
+        self.erreur(self.form("/v1/audio/transcriptions", file=b"x", model="lm/whisper-large-v3"),
+                    400, "model_not_supported")  # its « channels » do not say that it listens
+        self.erreur(self.demander_modele("autre/gemma-4-e4b"), 404, "model_not_found")
+
+    def test_chat_stream_through_a_connection_comes_word_by_word(self):
+        self.relier()
+        reponse = self.ouvrir("/v1/chat/completions", json.dumps(
+            {"model": "lm/gemma-4-e4b", "stream": True, "messages": [{"role": "user", "content": "x"}]}).encode())
+        self.assertEqual(reponse.getheader("Content-Type"), "text/event-stream")
+        # The program is still writing: its first word is already here.
+        self.assertEqual(self.suivant(reponse)["choices"][0]["delta"], {"content": "Bonjour "})
+        SUITE.set()
+        reste = reponse.read()
+        self.assertEqual([e["choices"][0]["delta"].get("content") for e in self.evenements(reste)],
+                         ["du ", "programme.", None])
+        self.assertTrue(reste.rstrip().endswith(b"data: [DONE]"))
+        self.assertEqual(RECU[0][2]["stream"], True)
+
+    def test_translation_prompts_for_a_connected_model(self):
+        PROGRAMME["modeles"].append({"id": "mmnga/PLaMo-3-translate-gguf"})
+        self.relier()
+        self.assertEqual(self.regler("translation", model="lm/google/translategemma-4b")[0], 200)
+        # A general model is told in plain words; the client's own instructions are left out, as for PLaMo.
+        reponse, _ = self.json("/v1/chat/completions", {"model": "translation:ja", "temperature": 1, "messages": [
+            {"role": "system", "content": "Traduis."}, {"role": "user", "content": "Bonjour"}]})
+        self.assertEqual((reponse.status, RECU), (200, [("programme", "/v1/chat/completions", {
+            "model": "google/translategemma-4b", "temperature": 0, "max_tokens": 2048, "messages": [
+                {"role": "user", "content": "Translate the following text into Japanese (ja). "
+                                            "Reply with the translation only.\n\nBonjour"}]})]))
+        # It has no closed list of languages: any code, by its name when it is a known one.
+        for modele, cible in (("traduction:sv", "Swedish (sv)"), ("translation:zh-hant", "Traditional Chinese (zh-hant)"),
+                              ("translation:br", "the language « br »")):
+            self.assertEqual(self.demander_modele(modele)[0].status, 200)
+            self.assertIn(f"into {cible}. Reply", RECU[-1][2]["messages"][0]["content"])
+        self.json("/v1/chat/completions", {"model": "translation", "stream": True, "max_tokens": 50,
+                                           "chat_template_kwargs": {"target_lang": "en"},
+                                           "messages": [{"role": "user", "content": "x"}]})
+        self.assertEqual({cle: RECU[-1][2].get(cle) for cle in ("stream", "max_tokens", "chat_template_kwargs")},
+                         {"stream": True, "max_tokens": 50, "chat_template_kwargs": None})
+        self.assertIn("into English (en).", RECU[-1][2]["messages"][0]["content"])
+        del RECU[:]
+        self.erreur(self.demander_modele("translation"), 400, "missing_language")
+        self.erreur(self.demander_modele("translation:not a code"), 400, "unsupported_language")
+        self.erreur(self.json("/v1/chat/completions", {"model": "translation:en", "messages": [
+            {"role": "user", "content": " "}]}), 400, "missing_input")
+        self.assertEqual(RECU, [])
+        # A connected PLaMo takes the prompt the gateway builds for the machine's own.
+        self.assertEqual(self.regler("translation", model="lm/mmnga/PLaMo-3-translate-gguf")[0], 200)
+        self.assertEqual(self.demander_modele("translation:en")[0].status, 200)
+        self.assertEqual(RECU, [("programme", "/v1/chat/completions", {
+            "model": "mmnga/PLaMo-3-translate-gguf", "messages": [
+                # Its template reads the language here too, for a program that drops chat_template_kwargs.
+                {"role": "system", "content": "[plamo-translate] target_lang=en"}, {"role": "user", "content": "x"}],
+            "chat_template_kwargs": {"target_lang": "en"}, "temperature": 0, "max_tokens": 2048,
+            "stop": ["<|plamo:tag|>", "<|plamo:bos|>"]})])
+        self.erreur(self.demander_modele("translation:sv"), 400, "unsupported_language")  # its list is closed
+        consigne = "<|plamo:tag|>dataset<|plamo:msg|>translation<|plamo:tag|>input<|plamo:msg|>Bonjour"
+        self.assertEqual(self.demander_modele("translation")[0].status, 400)
+        self.json("/v1/chat/completions", {"model": "translation", "messages": [{"role": "user", "content": consigne}]})
+        self.assertEqual((RECU[-1][2]["messages"][0]["content"], RECU[-1][2]["chat_template_kwargs"]), (consigne, {}))
+        # Named itself, a connected model is given the request as it is: the client wrote its own prompt.
+        self.json("/v1/chat/completions", {"model": "lm/google/translategemma-4b", "messages": [
+            {"role": "system", "content": "Traduis."}, {"role": "user", "content": "Bonjour"}]})
+        self.assertEqual(len(RECU[-1][2]["messages"]), 2)
+        # The machine's own translation model, named, is still the machine's.
+        self.assertEqual(self.demander_modele("plamo-3-translate")[0].status, 400)
+        self.json("/v1/chat/completions", {"model": "plamo-3-translate", "messages": [
+            {"role": "user", "content": consigne}]})
+        self.assertEqual(RECU[-1][0], "traduction")
+
+    def test_a_connected_model_becomes_the_active_model_of_a_channel(self):
+        self.lmstudio()
+        self.relier()
+        commandes, _ = self.machine("traduction")
+        statut, canal = self.regler("llm", model="lm/gemma-4-e4b")
+        self.assertEqual((statut, canal), (200, {
+            "name": "Chat", "model": "lm/gemma-4-e4b", "streaming": "tokens", "loaded": False, "locked": False,
+            "warm": False, "warnings": [], "models": ["lfm3-1.7b", "qwen3.5-2b", "ministral-3-3b", "gemma-4-e2b",
+                                                      "lm/gemma-4-e4b", "lm/whisper-large-v3", "lm/kokoro"]}))
+        rien = {"locked": False, "warm": False}
+        self.assertEqual(json.loads(self.etat.read_text(encoding="utf-8")), {"channels": {
+            "stt": rien, "tts": rien, "translation": rien, "llm": dict(rien, model="lm/gemma-4-e4b")}})
+        liste = self.liste()
+        self.assertEqual((liste["lm/gemma-4-e4b"]["active"], liste["lfm3-1.7b"]["active"]), (["llm"], []))
+        self.assertNotIn("locked", liste["lfm3-1.7b"])  # no longer the channel's model
+        # The channel's names now mean that model.
+        for modele in ("llm", "discussion", None):
+            del RECU[:]
+            reponse, corps = self.json("/v1/chat/completions", {
+                "messages": [{"role": "user", "content": "x"}], **({"model": modele} if modele else {})})
+            self.assertEqual((reponse.status, [(r[0], r[2]["model"]) for r in RECU]),
+                             (200, [("programme", "gemma-4-e4b")]), modele)
+        del RECU[:]
+        self.assertEqual(self.demander_modele("lfm3-1.7b")[0].status, 200)  # the machine's own, by its name
+        self.assertEqual(self.demander_modele("translation:en")[0].status, 200)  # and the other channels
+        self.assertEqual([r[0] for r in RECU], ["discussion", "traduction"])
+        # Kept across a restart.
+        passerelle.ETATS = None
+        self.redemarrer().ask("lm")
+        self.assertEqual(self.canaux()["llm"]["model"], "lm/gemma-4-e4b")
+        # Back to the machine's own.
+        statut, canal = self.regler("llm", model=None)
+        self.assertEqual((statut, canal["model"]), (200, "lfm3-1.7b"))
+        self.assertEqual(json.loads(self.etat.read_text(encoding="utf-8"))["channels"]["llm"], rien)
+        del RECU[:]
+        self.assertEqual((self.demander_modele("llm")[0].status, RECU[0][0]), (200, "discussion"))
+        # Removing a connection gives back the channels its models were the active models of.
+        self.assertEqual(self.regler("translation", model="lm/google/translategemma-4b")[1]["loaded"], True)
+        self.assertEqual(self.connexion("DELETE", "/lm")[0], 200)
+        self.assertEqual(json.loads(self.etat.read_text(encoding="utf-8"))["channels"]["translation"], rien)
+        self.assertEqual(self.canaux()["translation"]["model"], "plamo-3-translate")
+
+    def test_choosing_a_connected_model_refusals(self):
+        self.relier(models={"whisper-large-v3": {"hidden": True}})
+        for modele, statut, code in (
+                ("piper", 400, "invalid_body"), ("lfm3-1.7b", 400, "invalid_body"), (5, 400, "invalid_body"),
+                ("", 400, "invalid_body"), ("nowhere/gemma-4-e4b", 404, "model_not_found"),
+                ("lm/absent-1b", 404, "model_not_found"), ("lm/google/translategemma-4b", 400, "model_not_supported"),
+                ("lm/text-embedding-nomic-embed-text-v1.5", 400, "model_not_supported"),
+                ("lm/whisper-large-v3", 400, "model_not_supported")):
+            self.assertEqual(self.refus(self.regler("llm", model=modele))[:2], (statut, code), modele)
+        self.assertEqual(self.refus(self.regler("stt", model="lm/gemma-4-e4b"))[:2], (400, "model_not_supported"))
+        self.assertEqual(self.refus(self.regler("image", model="lm/gemma-4-e4b"))[:2], (404, "channel_not_found"))
+        self.assertEqual(self.canaux()["llm"]["model"], "lfm3-1.7b")
+        # A model its program has just got is found: the program is asked again.
+        PROGRAMME["modeles"].append({"id": "nouveau-1b"})
+        self.assertEqual(self.regler("llm", model="lm/nouveau-1b")[1]["model"], "lm/nouveau-1b")
+        # A program that does not answer has no model to choose.
+        self.connexion("PUT", "/lm", {"address": self.eteint()})
+        statut, code, message = self.refus(self.regler("llm", model="lm/gemma-4-e4b"))
+        self.assertEqual((statut, code), (502, "connection_unreachable"))
+        # The one that was chosen stays the channel's model, and a request says what is wrong.
+        canal = self.canaux()["llm"]
+        self.assertEqual((canal["model"], canal["models"][-1], canal["loaded"]), ("lm/nouveau-1b",) * 2 + (False,))
+        statut, code, message = self.refus(self.demander_modele("llm"))
+        self.assertEqual((statut, code), (502, "connection_unreachable"))
+        self.assertIn("LM Studio does not answer at http://127.0.0.1:", message)
+
+    def test_the_memory_rules_leave_a_connected_channel_alone(self):
+        self.relier()
+        commandes, _ = self.machine("traduction")
+        # A locked channel keeps its model: unlocked first, as for any change of model.
+        self.assertEqual(self.regler("translation", locked=True)[0], 200)
+        self.assertEqual(self.refus(self.regler("translation", model="lm/google/translategemma-4b")), (
+            409, "channel_locked", "Translation is locked: unlock it before changing its model."))
+        statut, canal = self.regler("translation", model="lm/google/translategemma-4b", locked=False)
+        self.assertEqual((statut, canal["model"], canal["locked"]), (200, "lm/google/translategemma-4b", False))
+        # MoaWee does not hold a connected model: neither locked nor kept warm.
+        self.etats(llm={"warm": True, "model": "lm/gemma-4-e4b"}, stt={"locked": True})
+        for etat in ({"locked": True}, {"warm": True}):
+            statut, code, message = self.refus(self.regler("llm", **etat))
+            self.assertEqual((statut, code), (409, "connected_model"))
+            self.assertIn("Chat is served by lm/gemma-4-e4b, a model of LM Studio", message)
+        canal = self.canaux()["llm"]
+        self.assertEqual((canal["model"], canal["locked"], canal["warm"]), ("lm/gemma-4-e4b", False, False))
+        self.assertEqual(self.regler("llm", warm=False)[0], 200)
+        # Nothing of the machine's own is started for it, by a request, by the watch or by a lock elsewhere.
+        self.etats(llm={"warm": True, "locked": True, "model": "lm/gemma-4-e4b"})
+        del commandes[:]
+        self.assertEqual(self.demander_modele("llm")[0].status, 200)
+        self.assertEqual(self.form("/v1/pipeline", text="Bonjour.", prompt="Corrige.")[0].status, 200)
+        passerelle.rechauffer()
+        statut, canal = self.regler("stt", locked=True)
+        self.assertEqual((statut, canal["warnings"], commandes, CHARGES),
+                         (200, [], [], {"traduction", "transcription", "voix"}))
+        # Its lock does not count: the translation is not kept out by a chat model that is elsewhere.
+        self.assertEqual(self.demander_modele("translation:en")[0].status, 200)
+        self.assertEqual(commandes, [])
+        # Back to the machine's own, the states it had apply again.
+        self.assertEqual(self.regler("llm", model=None)[1]["warm"], True)
+
+    def test_the_pipeline_steps_go_through_the_connected_models(self):
+        self.relier(channels=["stt", "tts", "translation", "llm"])
+        commandes, _ = self.machine("traduction")
+        for canal, modele in (("llm", "lm/gemma-4-e4b"), ("translation", "lm/google/translategemma-4b")):
+            self.assertEqual(self.regler(canal, model=modele)[0], 200)
+        reponse, corps = self.form("/v1/pipeline", text="Salut.", prompt="Corrige.", translate_to="sv")
+        corps = json.loads(corps)
+        self.assertEqual((reponse.status, corps["text"], corps["result"]), (200, "Salut.", "Bonjour du programme."))
+        self.assertEqual(RECU, [
+            ("programme", "/v1/chat/completions", {"model": "gemma-4-e4b", "max_tokens": 600, "stream": False, "messages": [
+                {"role": "system", "content": "Corrige."}, {"role": "user", "content": "Salut."}]}),
+            ("programme", "/v1/chat/completions", {
+                "model": "google/translategemma-4b", "temperature": 0, "max_tokens": 2048, "stream": False,
+                "messages": [{"role": "user", "content": "Translate the following text into Swedish (sv). "
+                                                         "Reply with the translation only.\n\nBonjour du programme."}]})])
+        # The chat model elsewhere, the translation and the voice here: each step goes its own way.
+        self.assertEqual(self.regler("translation", model=None)[0], 200)
+        del RECU[:]
+        reponse, corps = self.form("/v1/pipeline", text="Salut.", prompt="Corrige.", translate_to="en", speak="true")
+        self.assertEqual([r[0] for r in RECU], ["programme", "traduction", "voix"])
+        self.assertEqual(base64.b64decode(json.loads(corps)["audio"]["data"]), b"AUDIO:Hello. Nice weather.")
+        self.assertEqual(commandes, [])  # the translation was in memory, and nothing was moved for the chat step
+        # Listening and speaking elsewhere too: the audio goes on with its name, the voice is the program's.
+        for canal, modele in (("stt", "lm/whisper-large-v3"), ("tts", "lm/kokoro")):
+            self.assertEqual(self.regler(canal, model=modele)[0], 200)
+        CHARGES.clear()
+        del RECU[:]
+        reponse, corps = self.form("/v1/pipeline", file=b"RIFF\r\n\x00\xff", language="fr", clean="true",
+                                   prompt="Corrige.", speak="af_heart")
+        corps = json.loads(corps)
+        self.assertEqual((reponse.status, corps["text"], corps["result"]),
+                         (200, "Heard elsewhere.", "Bonjour du programme."))
+        self.assertEqual(base64.b64decode(corps["audio"]["data"]), b"WAV:Bonjour du programme.")
+        self.assertEqual([r[1] for r in RECU], ["/v1/audio/transcriptions", "/v1/chat/completions", "/v1/audio/speech"])
+        self.assertIn(b'name="file"; filename="a.wav"', RECU[0][2])
+        self.assertIn(b"\r\n\r\nRIFF\r\n\x00\xff\r\n--", RECU[0][2])
+        self.assertIn(b'name="model"\r\n\r\nwhisper-large-v3\r\n', RECU[0][2])
+        self.assertIn(b'name="language"\r\n\r\nfr\r\n', RECU[0][2])
+        self.assertEqual(RECU[2][2], {"model": "kokoro", "input": "Bonjour du programme.", "response_format": "opus",
+                                      "voice": "af_heart", "lang": "fr"})
+        # A language the machine's own voices do not have is the other program's business.
+        self.assertEqual(self.form("/v1/pipeline", text="Hej.", language="sv", speak="true")[0].status, 200)
+        self.assertEqual(RECU[-1][2], {"model": "kokoro", "input": "Hej.", "response_format": "opus", "lang": "sv"})
+        self.assertEqual((commandes, CHARGES), ([], set()))  # nothing of the machine's own was loaded
+
+    def test_pipeline_stream_through_a_connection_comes_word_by_word(self):
+        self.relier()
+        self.assertEqual(self.regler("llm", model="lm/gemma-4-e4b")[0], 200)
+        reponse = self.ouvrir("/v1/pipeline", *formulaire(text="Salut.", prompt="Corrige.", speak="true",
+                                                          language="fr", stream="true"))
+        # The program has only written its first word: it is already here.
+        premier = self.suivant(reponse)
+        self.assertEqual((premier["type"], premier["delta"]), ("result.delta", "Bonjour "))
+        SUITE.set()
+        suite = self.evenements(reponse.read())
+        self.assertEqual([e["type"] for e in suite],
+                         ["result.delta", "result.delta", "result.done", "speech.audio.delta", "pipeline.done"])
+        self.assertEqual((suite[2]["text"], base64.b64decode(suite[3]["audio"])),
+                         ("Bonjour du programme.", b"AUDIO:Bonjour du programme."))
+
+    def test_audio_passes_through_a_connection_that_says_it_serves_it(self):
+        self.relier("voice", name="Voice Server", channels=["stt", "tts"])
+        # Listening: the form goes on with the audio's own name, the program's name for the model, and no
+        # language left to the model; the answer comes back as the program gave it.
+        reponse, corps = self.form("/v1/audio/transcriptions", file=b"RI\r\n\x00\xff", model="voice/whisper-large-v3",
+                                   language="auto", response_format="verbose_json", prompt="MoaWee")
+        self.assertEqual((reponse.status, reponse.getheader("Content-Type"), json.loads(corps)),
+                         (200, "application/json", {"text": "Heard elsewhere."}))
+        self.assertEqual((RECU[0][:2]), ("programme", "/v1/audio/transcriptions"))
+        champs = passerelle.lire_formulaire(PROGRAMME["entetes"]["Content-Type"], RECU[0][2])
+        self.assertEqual(champs, {"file": b"RI\r\n\x00\xff", "file.name": "a.wav", "model": "whisper-large-v3",
+                                  "response_format": "verbose_json", "prompt": "MoaWee"})
+        self.assertEqual(self.form("/v1/audio/transcriptions", file=b"x", model="voice/whisper-large-v3",
+                                   language="fr")[0].status, 200)
+        self.assertEqual(passerelle.lire_formulaire(PROGRAMME["entetes"]["Content-Type"], RECU[1][2])["language"], "fr")
+        self.erreur(self.form("/v1/audio/transcriptions", model="voice/whisper-large-v3"), 400, "missing_input")
+        # Speaking: the request as it is, the audio and its type as the program gave them.
+        del RECU[:]
+        reponse, corps = self.json("/v1/audio/speech", {"model": "voice/kokoro", "input": "Bonjour.", "voice": "af_heart",
+                                                        "response_format": "flac", "speed": 1.2})
+        self.assertEqual((reponse.status, reponse.getheader("Content-Type"), corps), (200, "audio/wav", b"WAV:Bonjour."))
+        self.assertEqual(RECU, [("programme", "/v1/audio/speech", {
+            "model": "kokoro", "input": "Bonjour.", "voice": "af_heart", "response_format": "flac", "speed": 1.2})])
+        self.erreur(self.json("/v1/audio/speech", {"model": "voice/kokoro", "input": " "}), 400, "missing_input")
+        self.erreur(self.json("/v1/audio/speech", {"model": "voice/kokoro", "input": "x" * 20001}), 413, "text_too_long")
+        # Each on its own route only, and none on the chat route: the connection does not serve it.
+        self.erreur(self.json("/v1/audio/speech", {"model": "voice/whisper-large-v3", "input": "x"}),
+                    400, "model_not_supported")
+        self.erreur(self.form("/v1/audio/transcriptions", file=b"x", model="voice/kokoro"), 400, "model_not_supported")
+        self.erreur(self.demander_modele("voice/kokoro"), 400, "model_not_supported")
+        # As the channels' active models, the channels' names mean them.
+        self.assertEqual(self.regler("stt", model="voice/whisper-large-v3")[0], 200)
+        self.assertEqual(self.regler("tts", model="voice/kokoro")[0], 200)
+        del RECU[:]
+        self.assertEqual(json.loads(self.form("/v1/audio/transcriptions", file=b"x", model="whisper-1")[1]),
+                         {"text": "Heard elsewhere."})
+        self.assertEqual(self.json("/v1/audio/speech", {"model": "tts-1", "input": "Bonjour."})[1], b"WAV:Bonjour.")
+        self.assertEqual(self.json("/v1/audio/speech", {"model": "piper", "input": "Bonjour."})[1], b"AUDIO:Bonjour.")
+        self.assertEqual([r[0] for r in RECU], ["programme", "programme", "voix"])
+
+    def test_errors_of_a_connected_program_are_named(self):
+        self.relier()
+        # Its own error is passed on, with its HTTP status and its code.
+        reponse, corps = self.demander_modele("lm/absent")
+        self.assertEqual((reponse.status, json.loads(corps)), (404, {"error": {
+            "message": "LM Studio: No such model", "type": "upstream_error", "code": "model_not_found"}}))
+        self.assertEqual(self.demander("GET", "/health")[0].status, 200)
+        # An answer that stops on the way.
+        PANNES.add("coupure")
+        _, corps = self.json("/v1/chat/completions", {"model": "lm/gemma-4-e4b", "stream": True,
+                                                      "messages": [{"role": "user", "content": "x"}]})
+        self.assertFalse(corps.rstrip().endswith(b"[DONE]"))  # passed on as it came: cut
+        self.assertEqual(self.regler("llm", model="lm/gemma-4-e4b")[0], 200)
+        _, corps = self.form("/v1/pipeline", text="Salut.", prompt="x", stream="1")
+        fin = self.evenements(corps)[-1]
+        self.assertEqual((fin["type"], fin["error"]["type"], fin["error"]["message"]),
+                         ("error", "upstream_error", "LM Studio: its answer stopped before the end"))
+        PANNES.clear()
+        # A program that is not there: 502, with its name and its address. A step that fails keeps the rest.
+        adresse = self.eteint()
+        self.assertEqual(self.connexion("PUT", "/lm", {"address": adresse})[1]["ok"], False)
+        attendu = f"LM Studio does not answer at {adresse} ("
+        for resultat in (self.demander_modele("lm/gemma-4-e4b"), self.demander_modele("llm"),
+                         self.form("/v1/pipeline", text="Salut.", prompt="Corrige.")):
+            statut, code, message = self.refus(resultat)
+            self.assertEqual((statut, code, message[:len(attendu)]), (502, "connection_unreachable", attendu))
+            self.assertEqual(json.loads(resultat[1])["error"]["type"], "server_error")
+        self.assertEqual(json.loads(resultat[1])["text"], "Salut.")
+        statut, code, message = self.refus(self.connexion("POST", "/lm/test"))
+        self.assertEqual((statut, code, message[:len(attendu)]), (502, "connection_unreachable", attendu))
+        carte = self.connexion()[1]["connections"][0]
+        self.assertEqual((carte["ok"], carte["time_ms"], carte["error"]["code"], carte["found"]),
+                         (False, None, "connection_unreachable", []))
+        # Something that answers, but not as a program with OpenAI's routes.
+        self.connexion("PUT", "/lm", {"address": self.adresses["voix"] + "/v1"})
+        statut, code, message = self.refus(self.connexion("POST", "/lm/test"))
+        self.assertEqual((statut, code), (503, "upstream_error"))
+
+    def test_another_moawee_gives_its_own_models_only(self):
+        # The other end is a MoaWee which is itself connected, to this machine and to an LM Studio.
+        base = {"object": "model", "created": 0, "owned_by": "moawee"}
+        PROGRAMME.update(moawee=True, modeles=[
+            dict(base, id="transcription"), dict(base, id="voix"),
+            dict(base, id="plamo-3-translate", role="traduction", channels=["translation"], loaded=True),
+            dict(base, id="qwen3.5-2b", role="discussion", channels=["llm"], loaded=False),
+            dict(base, id="omni-2b", channels=["stt", "llm", "tts"], loaded=False),
+            dict(base, id="piper", role="voix", channels=["tts"], loaded=True),
+            dict(base, id="ici/gemma-4-e4b", connection="ici", channels=["llm"], memory_mb=None),
+            dict(base, id="lm/whisper-large-v3", connection="lm", channels=["stt"], memory_mb=None)])
+        statut, carte = self.relier("salon", name="Living room", channels=["stt", "translation", "llm"])
+        self.assertEqual((statut, carte["program"], carte["ok"]), (200, "moawee", True))
+        self.assertIn("/moawee/v1/capabilities", PROGRAMME["vus"])
+        # Its channels are those it says, among those the connection may serve; what it holds is said too.
+        self.assertEqual([(m["model"], m["channels"], m["loaded"]) for m in carte["found"]], [
+            ("plamo-3-translate", ["translation"], True), ("qwen3.5-2b", ["llm"], False),
+            ("omni-2b", ["stt", "llm"], False), ("piper", [], True)])
+        self.assertEqual([nom for nom in self.liste() if "/" in nom],
+                         ["salon/plamo-3-translate", "salon/qwen3.5-2b", "salon/omni-2b"])
+        # What it is was asked once, and is kept with the connection: the lists that follow do not ask again.
+        self.assertEqual(json.loads(self.etat.with_name("connections.json").read_text(encoding="utf-8"))
+                         ["connections"][0]["program"], "moawee")
+        del PROGRAMME["vus"][:]
+        self.redemarrer().ask("salon")
+        self.assertEqual((PROGRAMME["vus"], len(passerelle.CONNEXIONS.seen["salon"]["models"])), (["/v1/models"], 4))
+        # A connection added while its program was off: asked what it is when it first answers.
+        fichier = self.etat.with_name("connections.json")
+        fichier.write_text(fichier.read_text(encoding="utf-8").replace('"program": "moawee"', '"program": null'),
+                           encoding="utf-8")
+        relies = self.redemarrer()
+        self.liste()
+        self.attendre_les_programmes()
+        self.assertEqual((relies.all()["salon"]["program"], len(relies.seen["salon"]["models"])), ("moawee", 4))
+        self.assertIn('"program": "moawee"', fichier.read_text(encoding="utf-8"))
+
+    def test_a_machine_without_engines_serves_what_is_connected(self):
+        self.addCleanup(setattr, passerelle, "MOTEURS", True)
+        passerelle.MOTEURS = False  # Windows today: no model of the catalogue is there
+        self.assertEqual((self.liste(), self.canaux()), ({}, {}))
+        statut, code, message = self.refus(self.demander_modele("llm"))
+        self.assertEqual((statut, code), (503, "service_unavailable"))
+        self.assertIn("nothing serves Chat on this machine", message)
+        self.erreur(self.json("/v1/audio/speech", {"input": "Bonjour."}), 503, "service_unavailable")
+        self.erreur(self.form("/v1/audio/transcriptions", file=b"x"), 503, "service_unavailable")
+        self.assertEqual(self.refus(self.regler("llm", locked=True))[:2], (404, "channel_not_found"))
+        self.assertEqual(RECU, [])
+        # A connection brings its channels, and nothing else appears.
+        self.lmstudio()
+        self.relier()
+        self.assertEqual(list(self.liste()), ["lm/gemma-4-e4b", "lm/google/translategemma-4b",
+                                              "lm/whisper-large-v3", "lm/kokoro"])
+        canaux = self.canaux()
+        self.assertEqual(list(canaux), ["translation", "llm"])
+        # Until one is chosen, the channel's model is the first one its program holds in memory, or the first.
+        self.assertEqual(canaux["translation"], {
+            "name": "Translation", "model": "lm/google/translategemma-4b", "models": ["lm/google/translategemma-4b"],
+            "streaming": "tokens", "loaded": True, "locked": False, "warm": False})
+        self.assertEqual((canaux["llm"]["model"], canaux["llm"]["models"]),
+                         ("lm/gemma-4-e4b", ["lm/gemma-4-e4b", "lm/whisper-large-v3", "lm/kokoro"]))
+        PROGRAMME["lmstudio"][4]["state"] = "loaded"
+        self.connexion("POST", "/lm/test")
+        self.assertEqual((self.canaux()["llm"]["model"], self.liste()["lm/kokoro"]["active"]), ("lm/kokoro", ["llm"]))
+        self.assertEqual(self.demander_modele("llm")[0].status, 200)
+        self.assertEqual(self.form("/v1/pipeline", text="Bonjour.", translate_to="ja")[0].status, 200)
+        self.assertEqual([r[2]["model"] for r in RECU], ["kokoro", "google/translategemma-4b"])
+        self.assertEqual(self.regler("llm", model="lm/gemma-4-e4b")[1]["model"], "lm/gemma-4-e4b")  # chosen
+        self.erreur(self.json("/v1/audio/speech", {"input": "Bonjour."}), 503, "service_unavailable")
+        self.erreur(self.demander_modele("lfm3-1.7b"), 503, "service_unavailable")
+
+    @unittest.skipUnless(os.name == "nt", "the memory as Windows gives it")
+    def test_memory_of_a_windows_machine(self):
+        total, libre = passerelle.memoire_windows()
+        self.assertGreater(total, 1000)
+        self.assertTrue(0 < libre <= total)
+        ici = importlib.util.spec_from_file_location("passerelle_ici", RACINE / "pipeline" / "passerelle.py")
+        with unittest.mock.patch.dict(os.environ):
+            os.environ.pop("MOAWEE_PILOTE", None)
+            module = importlib.util.module_from_spec(ici)
+            ici.loader.exec_module(module)
+        self.assertEqual((module.MOTEURS, module.memoire_totale(), module.memoire_libre() > 0), (False, total, True))
+
 
 class Phrases(unittest.TestCase):
     def test_couper(self):
@@ -1171,7 +2082,9 @@ class Catalogue(unittest.TestCase):
     def lancer(self, *commande, catalogue):
         return subprocess.run([sys.executable, *commande], cwd=RACINE / "pipeline", capture_output=True, timeout=30,
                               env=dict(os.environ, MOAWEE_CATALOGUE=str(catalogue),
-                                       MOAWEE_STATE=str(self.dossier / "state.json")))  # not this machine's own
+                                       MOAWEE_STATE=str(self.dossier / "state.json"),  # not this machine's own
+                                       MOAWEE_CONNECTIONS=str(self.dossier / "connections.json"),
+                                       MOAWEE_PILOTE="0"))  # with its engines, as on Linux: Windows has none
 
     def test_the_repository_catalogue_gives_what_version_1_had_written(self):
         self.assertEqual(passerelle.CATALOGUE, {
