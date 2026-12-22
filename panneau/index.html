@@ -9,8 +9,8 @@
 <style>
   :root { --fond:#14181d; --carte:#1d232a; --creux:#161b21; --bord:#2c343d; --texte:#e6edf3; --doux:#8b98a5;
           --vert:#3fb68b; --rouge:#e5534b; --rose:#E55875; --sur-rose:#1b0b10; --gris:#5b6672; --ambre:#d29922; }
-  /* Colours: green and red say running and stopped, nothing else. Pink is the logo's: main actions and
-     the active model. Amber is for what went wrong. */
+  /* Colours: green and red say running and stopped, nothing else. Pink is the logo's: main actions,
+     the active model, and a channel that is locked or kept warm. Amber is for what went wrong. */
   * { box-sizing:border-box; margin:0; }
   [hidden] { display:none !important; }
   body { background:var(--fond); color:var(--texte); font:15px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; }
@@ -65,13 +65,14 @@
   .legende i { width:10px; height:10px; border-radius:3px; background:var(--rose); flex:none; }
   .legende li.vide i { background:none; border:1px solid var(--gris); }
   .legende li.sep { border-top:1px solid var(--bord); padding-top:8px; margin-top:1px; }
+  .legende .icone { width:13px; height:13px; margin-left:7px; vertical-align:-2px; color:var(--rose); }
   .legende i.reste { background:var(--gris); }
   .legende i.libre-i { background:var(--creux); border:1px solid var(--gris); }
   .tuiles { display:grid; grid-template-columns:1fr 1fr; gap:16px; }
   .tuile { display:flex; flex-direction:column; gap:10px; }
   .tuile .val { font-size:22px; font-weight:700; line-height:1.15; font-variant-numeric:tabular-nums; }
 
-  /* Block 2: the four channels */
+  /* Block 2: the channels, one card each */
   .note { border:1px solid var(--ambre); border-radius:12px; padding:12px 16px; margin-bottom:16px; font-size:14px; }
   .canaux { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:16px; }
   .canal { display:flex; flex-direction:column; gap:14px; }
@@ -96,9 +97,29 @@
           border:1px solid rgba(229,88,117,.55); background:rgba(229,88,117,.1); }
   .moteur { font-size:13px; padding:2px 10px; border-radius:999px; border:1px solid var(--bord); color:var(--texte); }
   .ligne { display:flex; gap:8px; }
-  .boutons { display:grid; grid-template-columns:repeat(6,minmax(0,1fr)); gap:8px; }
-  .boutons button { grid-column:span 2; padding:0 6px; }
-  .boutons button:nth-child(n+4) { grid-column:span 3; }
+  .absent .etat { color:var(--doux); border-color:var(--bord); }
+  .absent .point { background:none; border:1px solid var(--gris); }
+
+  /* Icons: drawn in the page, one line style. A part of class "plein" fills when its control is on;
+     "trou" is the detail cut out of a filled shape: the keyhole, the heart of the flame. */
+  .icone { width:20px; height:20px; flex:none; fill:none; stroke:currentColor; stroke-width:1.7;
+           stroke-linecap:round; stroke-linejoin:round; }
+  .on .plein, .badge .plein, .legende .plein { fill:currentColor; }
+  .on .trou, .badge .trou, .legende .trou { stroke:var(--carte); }
+  .badge { display:flex; color:var(--rose); }
+  .badge .icone { width:17px; height:17px; }
+  /* The controls of a channel: power, restart, lock, keep warm */
+  .commandes { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:8px; }
+  .cmd { display:flex; flex-direction:column; align-items:center; justify-content:center; gap:5px;
+         min-height:60px; padding:8px 4px; font-size:12.5px; line-height:1.2; }
+  .cmd.marche .icone { color:var(--vert); }
+  .cmd.arret .icone { color:var(--rouge); }
+  .cmd.on { color:var(--rose); border-color:rgba(229,88,117,.6); background:rgba(229,88,117,.1); font-weight:600; }
+  .cmd.on:hover:not(:disabled) { border-color:var(--rose); }
+  /* Cannot be used now: still focusable, and a click says why. */
+  .cmd.bloque { opacity:.4; cursor:not-allowed; }
+  .cmd.bloque.on { opacity:.6; }
+  .cmd.bloque:hover:not(:disabled) { border-color:var(--bord); }
 
   /* Block 3: where the models are used */
   .usage { font-size:14.5px; }
@@ -190,21 +211,21 @@
 <div id="toasts" role="status" aria-live="polite"></div>
 
 <script>
-// The four channels, in the order of the page. Their state comes from /api/etat, under "canaux".
-const CANAUX = [
-  {id:"stt", titre:"Speech to text"},
-  {id:"tts", titre:"Text to speech"},
-  {id:"translation", titre:"Translation"},
-  {id:"llm", titre:"Chat"}];
-const ACTIONS = [
-  ["on", "Start", "Start now"],
-  ["off", "Stop", "Stop until the next boot"],
-  ["redemarrer", "Restart", "Stop, then start again"],
-  ["activer", "Enable at boot", "Start now and at every boot"],
-  ["desactiver", "Disable at boot", "Stop now and no longer start at boot"]];
+// The channels are the ones /api/etat lists under "canaux", in its order: the catalogue's.
+// Line icons on a 24 px grid, drawn with the current colour.
+const TRAITS = {
+  marche: '<path d="M12 3v9"/><path d="M6.7 7a8 8 0 1 0 10.6 0"/>',
+  relance: '<path d="M20 12a8 8 0 1 1-2.34-5.66L20 8.7"/><path d="M20 4v4.7h-4.7"/>',
+  ouvert: '<rect class="plein" x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7.5a4 4 0 0 1 7.6-1.7"/>' +
+    '<path class="trou" d="M12 15v2"/>',
+  ferme: '<rect class="plein" x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7.5a4 4 0 0 1 8 0V11"/>' +
+    '<path class="trou" d="M12 15v2"/>',
+  flamme: '<path class="plein" d="M12 3c1 3.5 5.5 6 5.5 11a5.5 5.5 0 0 1-11 0c0-2 1-3.5 2-4.5.3 1.5 1 2.3 1.8 2.5C10 9 10.5 5.5 12 3z"/>' +
+    '<path class="trou" d="M12 19.3a2.2 2.2 0 0 0 2.2-2.2c0-1.2-1-2.2-2.2-3.6-1.2 1.4-2.2 2.4-2.2 3.6a2.2 2.2 0 0 0 2.2 2.2z"/>'};
 const historique = [];  // memory used, in percent, one point per reading
 const cartes = {};      // channel id -> the nodes of its card
-const lignes = {};      // legend rows of the memory card
+const lignes = {};      // channel id -> its row in the legend of the memory card
+const fixes = {};       // the two rows that close the legend
 let dernier = null;     // last state received
 let occupe = false;     // an action is running: buttons stay disabled
 
@@ -223,56 +244,119 @@ function el(balise, attributs = {}, ...enfants) {
   return noeud;
 }
 
+// An icon says nothing by itself, unless it is given a name: then it stands for that word.
+function icone(trait, nom) {
+  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  const attributs = nom ? {role:"img", "aria-label":nom} : {"aria-hidden":"true"};
+  for (const [cle, valeur] of Object.entries({class:"icone", viewBox:"0 0 24 24", ...attributs})) svg.setAttribute(cle, valeur);
+  svg.innerHTML = TRAITS[trait];
+  return svg;
+}
+
 function toast(texte, erreur) {
   const t = el("div", {class:"toast" + (erreur ? " erreur" : ""), text:texte});
   $("toasts").append(t);
   setTimeout(() => t.remove(), erreur ? 10000 : 6000);
 }
 
-// Built once; afterwards only texts and states change, so a click or an open list is never lost.
-function construire() {
-  for (const {id, titre} of CANAUX) {
-    const c = cartes[id] = {id, titre, options:[], signature:null, actif:null, boutons:{}};
-    c.etat = el("span", {class:"etat", text:"…"});
-    c.memoire = el("dd", {text:"…"});
-    c.demarrage = el("dd", {text:"…"});
-    c.puce = el("span", {class:"puce"});
-    c.moteur = el("span", {class:"moteur", hidden:""});
-    c.select = el("select", {"aria-label":`${id === "tts" ? "Voice" : "Model"} for ${titre}`});
-    c.choisir = el("button", {class:"primaire", text:"Choose", disabled:""});
-    c.ligne = el("div", {class:"ligne"}, c.select, c.choisir);
+// A control of a card: an icon above its short label. What it says and shows is set by regler().
+function commande(action) {
+  const b = el("button", {class:"cmd", type:"button", disabled:""});
+  b.texte = el("span");
+  b.append(b.dessin = icone("marche"), b.texte);
+  // A control that cannot be used keeps its place and tells why, also where there is no pointer to hover.
+  b.onclick = () => b.raison ? toast(b.raison, true) : action();
+  return b;
+}
+
+// o: {icone, texte, nom (accessible name), bulle, presse (for a switch), classe, raison (why it cannot be used)}
+function regler(b, o) {
+  if (b.trait !== o.icone) b.dessin.innerHTML = TRAITS[b.trait = o.icone];
+  b.texte.textContent = o.texte;
+  b.setAttribute("aria-label", o.nom);
+  b.title = o.raison || o.bulle;
+  b.raison = o.raison || "";
+  b.className = "cmd" + (o.presse ? " on" : "") + (o.classe ? " " + o.classe : "") + (b.raison ? " bloque" : "");
+  if ("presse" in o) b.setAttribute("aria-pressed", String(!!o.presse));
+  if (b.raison) b.setAttribute("aria-disabled", "true");
+  else b.removeAttribute("aria-disabled");
+  if (!occupe) b.disabled = false;
+}
+
+const badge = (trait, nom) => el("span", {class:"badge", role:"img", "aria-label":nom, title:nom, hidden:""}, icone(trait));
+
+// A card is built once; afterwards only texts and states change, so a click or an open list is never lost.
+function carte(id, s) {
+  const c = {id, enPlace:s.en_place, titre:"", options:[], signature:null, actif:null};
+  c.h3 = el("h3");
+  c.etat = el("span", {class:"etat", text:"…"});
+  const tete = el("header", {}, el("span", {class:"point"}), c.h3);
+  c.puces = el("div", {class:"actif"});
+  if (!s.en_place) {  // declared by the catalogue, served by nothing here: its models, and no control
+    c.note = el("p", {class:"doux", text:"Not set up on this machine: no service serves this channel."});
     c.aide = el("div", {class:"doux"});
-    c.modele = el("div", {class:"modele"},
-      el("div", {class:"actif"}, el("span", {text:id === "tts" ? "Voice" : "Model"}), c.puce, c.moteur),
-      c.ligne, c.aide);
-    const boutons = el("div", {class:"boutons"});
-    for (const [action, texte, bulle] of ACTIONS) {
-      const b = c.boutons[action] = el("button", {text:texte, title:bulle, disabled:""});
-      b.onclick = () => agir(c, action);
-      boutons.append(b);
-    }
-    c.boutons.on.className = "primaire";
-    c.select.onchange = () => majChoix(c);
-    c.choisir.onclick = () => choisir(c);
-    c.racine = el("article", {class:"carte canal"},
-      el("header", {}, el("span", {class:"point"}), el("h3", {text:titre}), c.etat),
-      el("dl", {class:"faits"},
-        el("div", {}, el("dt", {text:"Memory"}), c.memoire),
-        el("div", {}, el("dt", {text:"Starts at boot"}), c.demarrage)),
-      c.modele, boutons);
-    $("canaux").append(c.racine);
+    tete.append(c.etat);
+    c.racine = el("article", {class:"carte canal absent"}, tete, c.note, el("div", {class:"modele"}, c.puces, c.aide));
+    return c;
   }
-  const ligne = (cle, texte, classe) => {
-    const valeur = el("b", {text:"…"});
-    lignes[cle] = {valeur, racine:el("li", {class:classe}, el("i", {class:cle === "reste" ? "reste" : cle === "libre" ? "libre-i" : ""}),
-      el("span", {text:texte}), valeur)};
-    $("legende").append(lignes[cle].racine);
-  };
-  for (const {id, titre} of CANAUX) ligne(id, titre, "");
-  ligne("reste", "Rest of the system", "sep");
-  ligne("libre", "Free", "");
+  c.verrouille = badge("ferme", "Locked");
+  c.garde = badge("flamme", "Kept warm");
+  tete.append(c.verrouille, c.garde, c.etat);
+  c.memoire = el("dd", {text:"…"});
+  c.demarrage = el("dd", {text:"…"});
+  c.genre = el("span");
+  c.puce = el("span", {class:"puce"});
+  c.moteur = el("span", {class:"moteur", hidden:""});
+  c.puces.append(c.genre, c.puce, c.moteur);
+  c.select = el("select");
+  c.choisir = el("button", {class:"primaire", text:"Choose", disabled:""});
+  c.ligne = el("div", {class:"ligne"}, c.select, c.choisir);
+  c.aide = el("div", {class:"doux"});
+  c.modele = el("div", {class:"modele"}, c.puces, c.ligne, c.aide);
+  c.marche = commande(() => agir(c, dernier.canaux[id].actif ? "off" : "on"));
+  c.relance = commande(() => agir(c, "redemarrer"));
+  c.verrou = commande(() => basculer(c, "verrou"));
+  c.arme = commande(() => basculer(c, "arme"));
+  c.select.onchange = () => majChoix(c);
+  c.choisir.onclick = () => choisir(c);
+  c.racine = el("article", {class:"carte canal"}, tete,
+    el("dl", {class:"faits"},
+      el("div", {}, el("dt", {text:"Memory"}), c.memoire),
+      el("div", {}, el("dt", {text:"Loaded"}), c.demarrage)),
+    c.modele, el("div", {class:"commandes", role:"group", "aria-label":"Controls"}, c.marche, c.relance, c.verrou, c.arme));
+  return c;
+}
+
+function ligne(texte, classe, pastille) {
+  const l = {nom:el("span", {text:texte}), valeur:el("b", {text:"…"})};
+  l.racine = el("li", {class:classe}, el("i", {class:pastille}), l.nom, l.valeur);
+  return l;
+}
+
+function construire() {
+  $("legende").append((fixes.reste = ligne("Rest of the system", "sep", "reste")).racine,
+    (fixes.libre = ligne("Free", "", "libre-i")).racine);
   $("charger").onclick = () => envoyer({service:"tout", action:"on"}, null);
   $("decharger").onclick = () => envoyer({service:"tout", action:"off"}, null);
+}
+
+// One card per channel and one legend row per channel served here, made, moved and removed to
+// follow the list. A card is made again only when its channel starts or stops being set up.
+function accorder(e) {
+  const ids = Object.keys(e.canaux), servis = ids.filter(id => e.canaux[id].en_place);
+  const ranger = (noeuds, voulus, parent, creer) => {
+    for (const id of Object.keys(noeuds))
+      if (!voulus.includes(id) || noeuds[id].enPlace === !e.canaux[id].en_place) {
+        noeuds[id].racine.remove();
+        delete noeuds[id];
+      }
+    voulus.forEach((id, i) => {
+      const noeud = noeuds[id] || (noeuds[id] = creer(id));
+      if (parent.children[i] !== noeud.racine) parent.insertBefore(noeud.racine, parent.children[i] || null);
+    });
+  };
+  ranger(cartes, ids, $("canaux"), id => carte(id, e.canaux[id]));
+  ranger(lignes, servis, $("legende"), () => ligne("", "", ""));
 }
 
 function courbe(points) {
@@ -297,20 +381,26 @@ function afficherMachine(e) {
 
   // One piece of the bar per loaded channel, then the rest of what is used. Memory a model maps
   // from its file counts as free for the system: the pieces are then scaled to what is used.
-  const charges = CANAUX.map(({id, titre}) => ({id, titre, rss:e.canaux[id].rss || 0}));
+  const charges = Object.entries(e.canaux).filter(([, s]) => s.en_place)
+    .map(([id, s]) => ({id, titre:s.nom, rss:s.rss || 0, verrou:s.verrou}));
   const somme = charges.reduce((s, c) => s + c.rss, 0);
   const echelle = somme > util && somme > 0 ? util / somme : 1;
-  const morceaux = charges.filter(c => c.rss).map(c =>
-    `<i style="width:${(100 * c.rss * echelle / m.total).toFixed(2)}%" title="${c.titre}: ${mb(c.rss)}"></i>`);
+  const morceau = (classe, part, bulle) => el("i", {class:classe, style:`width:${(100 * part / m.total).toFixed(2)}%`, title:bulle});
   const reste = Math.max(0, util - somme);
-  if (reste) morceaux.push(`<i class="reste" style="width:${(100 * reste / m.total).toFixed(2)}%" title="Rest of the system: ${mb(reste)}"></i>`);
-  $("membarre").innerHTML = morceaux.join("");
+  $("membarre").replaceChildren(
+    ...charges.filter(c => c.rss).map(c => morceau("", c.rss * echelle, `${c.titre}: ${mb(c.rss)}`)),
+    ...(reste ? [morceau("reste", reste, `Rest of the system: ${mb(reste)}`)] : []));
   for (const c of charges) {
-    lignes[c.id].racine.classList.toggle("vide", !c.rss);
-    lignes[c.id].valeur.textContent = c.rss ? mb(c.rss) : "not loaded";
+    const l = lignes[c.id];
+    l.racine.classList.toggle("vide", !c.rss);
+    l.valeur.textContent = c.rss ? mb(c.rss) : "not loaded";
+    if (l.titre !== c.titre || l.verrou !== c.verrou) {  // a locked channel carries a small padlock
+      l.nom.replaceChildren(l.titre = c.titre, ...((l.verrou = c.verrou) ? [icone("ferme", "locked")] : []));
+      l.nom.title = c.verrou ? "Locked: never unloaded to make room" : "";
+    }
   }
-  lignes.reste.valeur.textContent = mb(reste);
-  lignes.libre.valeur.textContent = mb(m.dispo);
+  fixes.reste.valeur.textContent = mb(reste);
+  fixes.libre.valeur.textContent = mb(m.dispo);
   $("courbe").innerHTML = courbe(historique);
 
   $("swap").textContent = mb(m.swap_util);
@@ -322,13 +412,12 @@ function afficherMachine(e) {
   $("duree").textContent = duree(s.uptime);
   $("depuis").textContent = "since " + new Date(Date.now() - s.uptime * 1000)
     .toLocaleString("en-GB", {day:"numeric", month:"short", hour:"2-digit", minute:"2-digit"});
-  const enMarche = CANAUX.filter(({id}) => e.canaux[id].actif).length;
-  $("charges").textContent = `${enMarche} of ${CANAUX.length} running`;
+  $("charges").textContent = `${charges.filter(c => e.canaux[c.id].actif).length} of ${charges.length} running`;
 }
 
 // The choices of a channel: its models, or for speech the voices of its engines.
-function optionsDe(id, s) {
-  if (id !== "tts")
+function optionsDe(s) {
+  if (!("voix" in s))
     return s.modeles.map(m => ({cle:m.id, modele:m.id, absent:!m.installed, nom:m.name,
       texte:m.name + (m.memory_mb ? ` · ${mb(m.memory_mb)}` : "")}));
   return s.modeles.flatMap(m => (m.voices || []).map(v => ({cle:`${m.id}|${v.id}`, modele:m.id, voix:v.id,
@@ -336,40 +425,73 @@ function optionsDe(id, s) {
     texte:majuscule(v.id) + (v.language ? ` (${v.language})` : "")})));
 }
 
+// A channel the machine has no service for: what the catalogue says of it, nothing to press.
+function afficherAbsent(c, s, e) {
+  c.etat.textContent = "not set up";
+  const signature = JSON.stringify(s.modeles);
+  if (signature !== c.signature) {
+    c.signature = signature;
+    c.puces.replaceChildren(el("span", {text:s.modeles.length > 1 ? "Models" : "Model"}),
+      ...s.modeles.map(m => el("span", {class:"moteur", text:m.name + (m.memory_mb ? ` · ${mb(m.memory_mb)}` : "")})));
+  }
+  c.puces.hidden = !s.modeles.length;
+  c.aide.textContent = !e.catalogue ? "" : !s.modeles.length ? "No model in the catalogue for this channel."
+    : "What the catalogue lists for this channel.";
+}
+
 function afficherCanal(c, s, e) {
+  c.titre = s.nom;
+  c.h3.textContent = s.nom;
+  if (!s.en_place) return afficherAbsent(c, s, e);
+  const voix = "voix" in s, quoi = voix ? "voice" : "model";
   c.racine.classList.add("connu");
   c.racine.classList.toggle("marche", s.actif);
-  c.etat.textContent = c.racine.classList.contains("attente") ? "working…"
-    : s.actif ? "running" : s.auto ? "stopped" : "disabled";
+  c.etat.textContent = c.racine.classList.contains("attente") ? "working…" : s.actif ? "running" : "stopped";
+  c.verrouille.hidden = !s.verrou;
+  c.garde.hidden = !s.arme;
   c.memoire.textContent = s.rss ? mb(s.rss) : "—";
-  c.demarrage.textContent = s.auto ? "yes" : "no";
-  if (!occupe) {
-    c.boutons.on.disabled = s.actif;
-    c.boutons.off.disabled = !s.actif;
-    c.boutons.redemarrer.disabled = false;
-    c.boutons.activer.disabled = s.auto;
-    c.boutons.desactiver.disabled = !s.auto;
-  }
+  c.demarrage.textContent = s.auto ? "at boot" : "on demand";
+  c.demarrage.title = s.auto ? "Its service starts with the machine."
+    : s.demande ? "Its service has no start at boot: it is loaded when a request needs it, or with Start."
+    : "Not started with the machine: it is loaded when a request needs it, or with Start.";
+
+  // Lock and keep warm are states of the gateway: without one that knows them, they cannot be set.
+  const sans = e.etats ? "" : e.passerelle === "absente" ? "The gateway is not answering" : "Needs a newer gateway";
+  regler(c.marche, {icone:"marche", texte:s.actif ? "Stop" : "Start", nom:`${s.actif ? "Stop" : "Start"} ${s.nom}`,
+    classe:s.actif ? "marche" : "arret", bulle:s.actif ? "Running. Stop it until the next boot." : "Stopped. Start it now.",
+    raison:s.actif && s.verrou ? `${s.nom} is locked: unlock it before stopping it.` : ""});
+  regler(c.relance, {icone:"relance", texte:"Restart", nom:`Restart ${s.nom}`, bulle:"Reload the model: stop, then start again."});
+  regler(c.verrou, {icone:s.verrou ? "ferme" : "ouvert", texte:"Lock", nom:`Lock ${s.nom}`, presse:s.verrou, raison:sans,
+    bulle:s.verrou ? "Locked: never unloaded to make room, and left by Unload all. Click to unlock."
+      : "Lock: never unload this model to make room for another."});
+  regler(c.arme, {icone:"flamme", texte:"Keep warm", nom:`Keep ${s.nom} warm`, presse:s.arme,
+    raison:sans,
+    bulle:s.arme ? "Kept warm: loaded when the server starts, and again whenever it fits. Click to switch off."
+      : "Keep warm: load it when the server starts, and again whenever it fits, so it answers at once."});
 
   c.modele.hidden = !e.catalogue;
   if (!e.catalogue) return;
-  const options = optionsDe(c.id, s);
-  const actif = c.id === "tts" ? `${s.modele}|${s.voix}` : s.modele;
+  const options = optionsDe(s);
+  const actif = voix ? `${s.modele}|${s.voix}` : s.modele;
   const choisie = options.find(o => o.cle === actif);
   const fiche = s.modeles.find(m => m.id === s.modele);
   // Outside the catalogue: show what the machine says, as it is.
-  const brut = c.id === "tts" ? s.voix : c.id === "llm" ? e.modele : "";
+  const brut = voix ? s.voix : c.id === "llm" ? e.modele : "";
+  c.genre.textContent = majuscule(quoi);
+  c.select.setAttribute("aria-label", `${majuscule(quoi)} for ${s.nom}`);
   c.puce.textContent = choisie ? choisie.nom : brut || "none";
-  c.moteur.hidden = !(c.id === "tts" && fiche);
+  c.moteur.hidden = !(voix && fiche);
   if (fiche) c.moteur.textContent = `${fiche.name} engine`;
   c.ligne.hidden = options.length < 2;
   c.choisir.hidden = !s.choix;
-  c.select.disabled = !s.choix;
+  c.select.disabled = !s.choix || s.verrou;
+  c.select.title = c.choisir.title = s.choix && s.verrou ? `Unlock ${s.nom} to change its ${quoi}` : "";
   c.aide.textContent = !options.length ? "No model in the catalogue for this channel."
     : options.length < 2 ? (options[0].absent ? "Its files are not on this machine."
       : "The only model of this channel" + (fiche && fiche.memory_mb ? `, about ${mb(fiche.memory_mb)} when loading.` : "."))
     : !s.choix ? "The model of this channel cannot be changed here yet."
-    : c.id === "tts" ? "Default voice; other languages use their own. Choosing restarts a running channel."
+    : s.verrou ? `Locked: unlock ${s.nom} to change its ${quoi}.`
+    : voix ? "Default voice; other languages use their own. Choosing restarts a running channel."
     : "Choosing restarts a running channel.";
 
   // The list is redrawn only when the catalogue or the active model changes: a choice being made stays.
@@ -403,6 +525,7 @@ function majChoix(c) {
 function afficher(e) {
   dernier = e;
   $("sanscatalogue").hidden = e.catalogue;
+  accorder(e);
   afficherMachine(e);
   for (const c of Object.values(cartes)) afficherCanal(c, e.canaux[c.id], e);
 }
@@ -431,7 +554,9 @@ function geler(oui) {
   if (!oui && dernier) afficher(dernier);
 }
 
-// Every action goes through here: {service, action}, {service:"tout", action} or {canal, modele[, voix]}.
+// Every action goes through here: {service, action}, {service:"tout", action}, {canal, modele[, voix]},
+// {canal, verrou} or {canal, arme}. The answer's sentence is shown as it is: a refusal of the gateway
+// comes with its memory figures.
 async function envoyer(corps, c) {
   if (occupe) return;
   geler(true);
@@ -453,8 +578,14 @@ async function envoyer(corps, c) {
 }
 
 function agir(c, action) {
-  if (action === "desactiver" && !confirm(`${c.titre} will stop and stay off after a reboot. Continue?`)) return;
   envoyer({service:dernier.canaux[c.id].service, action}, c);
+}
+
+// Lock or keep warm, switched to the other state. Keep warm also sets the service's start at boot,
+// without starting or stopping it.
+function basculer(c, cle) {
+  const s = dernier.canaux[c.id];
+  envoyer({canal:c.id, [cle]:!s[cle]}, c);
 }
 
 function choisir(c) {

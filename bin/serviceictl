@@ -5,6 +5,7 @@
 #   redemarrer   éteint puis rallume
 #   activer      allume maintenant ET à chaque démarrage de la machine
 #   desactiver   éteint, et ne démarre plus avec la machine jusqu'à "activer"
+#   demarrage oui|non   règle seulement le démarrage avec la machine, sans allumer ni éteindre
 #   status       état actuel, mémoire, démarrage automatique
 #   choisir jessica|pierre|siwis|tom|kokoro|audio8   (voixctl) change de voix
 #   modele q4|q8                              (transcriptionctl) change de modèle
@@ -55,7 +56,10 @@ attendre() {
     return 1
 }
 
-active_au_demarrage() { systemctl --user -q is-enabled "$UNIT"; }
+# A unit with no [Install] section is "static" for systemd: "is-enabled -q" succeeds for it, yet
+# nothing starts it at boot and it cannot be enabled. It is loaded on demand (chat.service).
+a_la_demande() { [ "$(systemctl --user is-enabled "$UNIT" 2>/dev/null)" = static ]; }
+active_au_demarrage() { ! a_la_demande && systemctl --user -q is-enabled "$UNIT"; }
 en_marche() { systemctl --user -q is-active "$UNIT"; }
 
 case "${1:-}" in
@@ -66,9 +70,27 @@ case "${1:-}" in
     redemarrer)
         systemctl --user restart "$UNIT" && attendre ;;
     activer)
+        if a_la_demande; then
+            echo "$NOM se charge à la demande : ce service n'a pas de démarrage automatique à activer (pour l'allumer : $CMD on)"
+            exit 1
+        fi
         systemctl --user enable --now "$UNIT" && attendre ;;
     desactiver)
+        if a_la_demande; then
+            systemctl --user stop "$UNIT" && echo "$NOM : éteint (il se charge à la demande, jamais au démarrage)"
+            exit
+        fi
         systemctl --user disable --now "$UNIT" && echo "$NOM : éteint, il ne démarrera plus avec la machine tant que tu ne l'actives pas" ;;
+    demarrage)
+        if a_la_demande; then
+            echo "$NOM se charge à la demande : ce service n'a pas de démarrage automatique"
+            exit 1
+        fi
+        case "${2:-}" in
+            oui) systemctl --user enable "$UNIT" >/dev/null 2>&1 && echo "$NOM : démarrera avec la machine" ;;
+            non) systemctl --user disable "$UNIT" >/dev/null 2>&1 && echo "$NOM : ne démarrera plus avec la machine" ;;
+            *) echo "Usage: $CMD demarrage {oui|non}"; exit 2 ;;
+        esac ;;
     status)
         etat="éteint"; mem=""
         if en_marche; then
@@ -76,7 +98,7 @@ case "${1:-}" in
             pid=$(systemctl --user show -p MainPID --value "$UNIT")
             [ "$pid" != 0 ] && mem=", $(awk '/VmRSS/{printf "%d Mo", $2/1024}' "/proc/$pid/status")"
         fi
-        if active_au_demarrage; then auto="oui"; else auto="NON (désactivé)"; fi
+        if a_la_demande; then auto="non, à la demande"; elif active_au_demarrage; then auto="oui"; else auto="NON (désactivé)"; fi
         echo "$NOM ($(detail)) : $etat$mem · au démarrage : $auto" ;;
     choisir)
         if [ "$CMD" = chatctl ]; then
