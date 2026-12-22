@@ -17,6 +17,7 @@ import tempfile
 import threading
 import time
 import unittest
+from unittest import mock
 import unittest.mock
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -888,6 +889,25 @@ class Passerelle(unittest.TestCase):
         commandes.clear()
         passerelle.rechauffer()
         self.assertEqual(commandes, ["start transcription.service"])
+
+    def test_the_plain_port_answers_the_home_only(self):
+        with mock.patch.object(connections, "is_local", return_value=False):
+            for chemin in ("/health", "/v1/models", "/moawee/v1/capabilities"):
+                self.assertEqual(self.refus(self.demander("GET", chemin))[:2], (403, "not_local"))
+        self.assertEqual(self.demander("GET", "/health")[0].status, 200)
+        for adresse, maison in (("127.0.0.1", True), ("192.168.1.58", True), ("::ffff:10.0.0.2", True), ("8.8.8.8", False),
+                                ("::ffff:8.8.8.8", False), ("100.64.0.1", False)):
+            self.assertEqual((adresse, connections.is_local(adresse)), (adresse, maison))
+
+    def test_a_host_drives_the_engines_of_its_node_not_its_connections(self):
+        commandes, _ = self.machine("traduction")
+        self.relier()
+        with mock.patch.object(passerelle.network, "from_host", return_value=True):
+            self.assertEqual(self.regler("stt", loaded=False)[0], 200)
+            self.assertEqual(self.regler("translation", locked=True)[0], 200)
+            self.assertEqual(self.refus(self.regler("llm", model="lm/gemma-4-e4b"))[:2], (403, "local_only"))
+            self.assertEqual(self.refus(self.regler("llm", model=None))[:2], (403, "local_only"))
+        self.assertEqual(self.regler("llm", model="lm/gemma-4-e4b")[0], 200)
 
     def test_a_missing_or_broken_state_file_means_nothing_locked_or_warm(self):
         for contenu in (None, "{", "[]", '{"channels": []}', '{"channels": {"stt": "locked"}}'):

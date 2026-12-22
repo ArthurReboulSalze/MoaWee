@@ -331,7 +331,8 @@ Read from the environment when the gateway starts.
 | `MOAWEE_ORIGINES` | web pages allowed to call the gateway |
 | `MOAWEE_CATALOGUE` | the catalogue file |
 | `MOAWEE_STATE`, `MOAWEE_CONNECTIONS` | the files holding the channel states and the connections (`~/.config/moawee/`) |
-| `MOAWEE_LOCAL_NETWORKS` | networks that count as local, beyond the private ones |
+| `MOAWEE_LOCAL_NETWORKS` | networks that count as local, beyond the private ones. The plain port answers these only (`not_local`, 403) |
+| `MOAWEE_TLS_PORT` | the encrypted port of a host (8885), opened at its first pairing code ([network.md](network.md)) |
 | `MOAWEE_HOME` | the folder that holds `chat/`, `plamo/`, `transcription/`, `piper/`… with their models (the home folder) |
 | `MOAWEE_LAUNCHER` | `systemd` or `own`: who holds the engines, when the presence of `systemctl` is not the answer |
 | `MOAWEE_MACHINE` | the machine file (`~/.config/moawee/machine.json`) |

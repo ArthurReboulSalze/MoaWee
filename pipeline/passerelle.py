@@ -20,7 +20,6 @@ demande à la fois. Bibliothèque standard seulement, Python 3.9.
 """
 import atexit
 import base64
-import hmac
 import ipaddress
 import json
 import os
@@ -46,6 +45,7 @@ from urllib.parse import urlencode, urlsplit
 
 import connections  # next to this file: the folder is deployed as it is
 import launcher
+import network
 
 VERSION = "0.2.0"  # of this server: /health and /v1/capabilities give it
 SPEC = 2           # of the interface it speaks, docs/spec-v2.md
@@ -261,6 +261,7 @@ ETATS = None
 # gateway's own children elsewhere (MOAWEE_LAUNCHER=own).
 SYSTEMD = (os.environ.get("MOAWEE_LAUNCHER") or ("systemd" if shutil.which("systemctl") else "own")) == "systemd"
 LANCEUR = None  # the launcher of those children, made at its first use
+RESEAU = None      # this machine's keys and its place among others (network.py), made at its first use
 CONNEXIONS = None  # other programs' APIs that serve channels, read once like the states
 VERROU_TEXTE = threading.RLock()  # les changements de modèle, et les demandes de texte, une à une
 # Demandes en cours sur la transcription et la voix : un gros modèle attend qu'elles finissent.
@@ -329,12 +330,25 @@ def connexions():
     return CONNEXIONS
 
 
+def reseau():
+    """The network of this machine (network.py): alone, a host or a node, and its keys."""
+    global RESEAU
+    if RESEAU is None:
+        RESEAU = network.Network(FICHIER_ETAT.parent, Handler, lambda: (capacites(), liste_modeles()), shared_key=lambda: CLE)
+    return RESEAU
+
+
+def ailleurs():
+    """The models served elsewhere: by the connections, and by the nodes of a host."""
+    return reseau().elsewhere(connexions())
+
+
 def connecte(canal, nom=None):
     """(connection, its model's name) when another program serves the channel; None: the machine's own.
     It is the connected model made the channel's active model (`nom`, or the one the state file keeps),
     or, on a machine that has no model of its own for the channel, the first one a connection gives.
     Nothing of the machine's own is started, stopped, locked or kept warm for such a channel."""
-    relies = connexions()
+    relies = ailleurs()
     if not relies.all():
         return None
     choisi = relies.find(etats()[canal].get("model", "") if nom is None else nom)
@@ -348,7 +362,7 @@ def connecte(canal, nom=None):
 
 def nom_relie(lie):
     """A connected model as clients name it: « lmstudio/gemma-4-e4b »."""
-    return f"{lie[0]['id']}/{lie[1]}"
+    return lie[1] if lie[0].get("node") else f"{lie[0]['id']}/{lie[1]}"
 
 
 def verrouille(role):
@@ -383,7 +397,7 @@ def appeler(role, chemin, corps, mime="application/json"):
     if not isinstance(corps, bytes):
         corps = json.dumps(corps, ensure_ascii=False).encode()
     if isinstance(role, dict):
-        return connexions().open(role, chemin[len("/v1"):], corps, mime, DELAI)
+        return ailleurs().open(role, chemin[len("/v1"):], corps, mime, DELAI)
     demande = urllib.request.Request(SERVICES[role] + chemin, data=corps, headers={"Content-Type": mime})
     try:
         return OUVREUR.open(demande, timeout=DELAI)
@@ -836,14 +850,15 @@ def fiche_canal(canal):
     connection serves it."""
     modeles = [nom for nom, m in MODELES.items() if canal in m["channels"] and installe(nom)]
     lie = connecte(canal)
-    if connexions().all():
-        modeles += [nom_relie((connexion, modele["id"])) for connexion, modele, _ in connexions().listed(canal)]
+    if ailleurs().all():
+        modeles += [nom for nom in (nom_relie((connexion, modele["id"])) for connexion, modele, _
+                                    in ailleurs().listed(canal)) if nom not in modeles]
         if lie and nom_relie(lie) not in modeles:  # its program does not answer now: the channel's model all the same
             modeles.append(nom_relie(lie))
     if modeles:
         return {"name": CANAUX[canal]["name"], "model": nom_relie(lie) if lie else modele_actif(canal),
                 "models": modeles, "streaming": CANAUX[canal]["streaming"],
-                "loaded": connexions().loaded(*lie) if lie else charge(canal),
+                "loaded": ailleurs().loaded(*lie) if lie else charge(canal),
                 # Neither applies while another program holds the model.
                 **{cle: etats()[canal][cle] and not lie for cle in ("locked", "warm")},
                 **(tenue(canal) if PILOTE and ROLE[canal] in UNITES and installe(modele_du_service(canal) or modele_actif(canal)) else {})}
@@ -1157,11 +1172,12 @@ def modele_de(modele, attendu):
 def relie(modele, attendu):
     """What another program serves of a request, as (connection, its model's name, role, language):
     « model » names a connected model, or a channel whose active model is one. None: the machine's own."""
-    relies = connexions()
+    relies = ailleurs()
     if not relies.all() and MOTEURS:
         return None
     nom = str(modele or "").strip()
-    trouve = None if nom.lower() in MODELES else relies.find(nom)
+    ici = nom.lower() in MODELES and installe(nom.lower())  # a catalogue model may be on a node only
+    trouve = None if ici else relies.find(nom)
     if trouve:
         permis = ("llm", "translation") if attendu == "discussion" else (CANAL[attendu],)
         if not set(permis) & set(relies.channels_of(*trouve)):
@@ -1184,7 +1200,7 @@ def relie(modele, attendu):
 def modele_a_relier(canal, nom):
     """The connected model an administrator makes a channel's active model, as the state file keeps it.
     Its program is asked when its last list does not have the model."""
-    relies = connexions()
+    relies = ailleurs()
     trouve = relies.find(nom) if isinstance(nom, str) else None
     if not trouve:
         if isinstance(nom, str) and "/" in nom:
@@ -1380,6 +1396,54 @@ def enchainer(demande, emettre, flux):
 
 # ---------------------------------------------------------------- serveur
 
+def liste_modeles():
+    # Les modèles réels. Les rôles (« discussion », « traduction:en »…) restent acceptés.
+    # « lourd » : chargé seul, il arrête la transcription et la voix le temps de servir.
+    noms = ["transcription", "voix", MODELE_TRADUCTION] if MOTEURS else []  # the machine's own, or none
+    noms += [nom for nom in MODELES_DISCUSSION if installe(nom)]
+    # Version 2: the models of the other channels, after the entries of version 1.
+    noms += [nom for nom in MODELES if nom not in CATALOGUE and installe(nom)]
+    ici = {nom for nom in noms if nom not in MODELES or installe(nom)}  # a node may have the others
+    lies = {canal: connecte(canal) for canal in CANAUX}
+    actifs = {canal: nom_relie(lie) if lie else modele_actif(canal) for canal, lie in lies.items()}
+    charges = {modele_du_service(canal) for canal in CANAUX if PILOTE and pret(ROLE[canal])}
+
+    def fiche(nom):
+        if nom not in MODELES:  # « transcription » and « voix » stay as version 1 gave them
+            return {}
+        modele, seul = MODELES[nom], est_lourd(nom)
+        actif = [c for c in modele["channels"] if actifs[c] == nom]
+        # The names of version 1, with their values, then those of version 2.
+        return {"role": role_de(nom), "memoire_mo": modele["memory_mb"], **({"lourd": True} if seul else {}),
+                "channels": modele["channels"], "memory_mb": modele["memory_mb"],
+                "installed": installe(nom), "active": actif,
+                "loaded": nom in charges, "exclusive": seul,
+                # The states of the channels it is the active model of.
+                **({cle: any(etats()[c][cle] for c in actif) for cle in ("locked", "warm")} if actif else {}),
+                **({"languages": modele["languages"]} if "languages" in modele else {}),
+                **({"voices": {voix: {"language": v["language"]} for voix, v in modele["voices"].items()}}
+                   if "voices" in modele else {})}
+    # Then the models of the connections, as their programs last listed them. Their memory is the
+    # other program's: MoaWee neither counts nor unloads it.
+    relies = [dict({"id": nom_relie((connexion, modele["id"])), "object": "model", "created": 0,
+                    "owned_by": connexion["id"], "connection": connexion["id"], "channels": canaux,
+                    "memory_mb": None, "installed": True} if "card" not in modele else dict(modele["card"]),
+                   active=[c for c in canaux if actifs[c] == nom_relie((connexion, modele["id"]))],
+                   **({"loaded": modele["loaded"]} if modele["loaded"] is not None else {}))
+              for connexion, modele, canaux in (ailleurs().listed() if ailleurs().all() else ())
+              if nom_relie((connexion, modele["id"])) not in ici]
+    return [
+        dict({"id": nom, "object": "model", "created": 0, "owned_by": "moawee"}, **fiche(nom))
+        for nom in noms if nom in ici or all(relie["id"] != nom for relie in relies)] + relies
+
+
+def capacites():
+    canaux = {canal: fiche_canal(canal) for canal in CANAUX}
+    return {"server": "moawee", "version": VERSION, "spec": SPEC, "machine": machine(), **reseau().about(),
+            # a machine may serve only some channels
+            "channels": {canal: fiche for canal, fiche in canaux.items() if fiche}}
+
+
 class Handler(BaseHTTPRequestHandler):
     server_version = "MoaWee"
     protocol_version = "HTTP/1.1"  # la connexion reste ouverte entre deux demandes
@@ -1423,10 +1487,13 @@ class Handler(BaseHTTPRequestHandler):
     def garde(self):
         if self.headers.get("Origin") and self.headers["Origin"] not in ORIGINES:
             raise Erreur(403, "origin_refused", "origine refusée")
-        if CLE:
-            donnee = self.headers.get("Authorization", "").encode("utf-8", "replace")
-            if not hmac.compare_digest(donnee, b"Bearer " + CLE.encode()):
-                raise Erreur(401, "invalid_api_key", "clé absente ou fausse")
+        if not (network.from_host(self) or connections.is_local(self.client_address[0])):
+            raise Erreur(403, "not_local", "this port answers the home network only: it is not encrypted")
+        chemin = urlsplit(self.path).path.rstrip("/")
+        chemin = chemin[len("/moawee"):] if chemin.startswith("/moawee/") else chemin
+        reseau().check(self, admin=local(self.client_address[0]) and chemin.startswith(
+            ("/v1/capabilities", "/v1/models", "/v1/channels/", "/v1/connections", "/v1/keys", "/v1/nodes",
+             "/v1/network")))
 
     def corps(self, maximum):
         try:
@@ -1488,7 +1555,8 @@ class Handler(BaseHTTPRequestHandler):
                 # MoaWee's own routes live under /moawee/v1/, and still answer under /v1/.
                 routes.update({"/moawee" + chemin: route for chemin, route in routes.items()
                                if chemin.startswith(PROPRES)})
-                route = routes.get(urlsplit(self.path).path.rstrip("/"))
+                chemin = urlsplit(self.path).path.rstrip("/")
+                route = routes.get(chemin) or reseau().route(self.command, chemin)
                 if not route:
                     raise Erreur(404, "not_found", "chemin inconnu")
                 route(self)
@@ -1521,51 +1589,13 @@ class Handler(BaseHTTPRequestHandler):
         self.envoyer(200, {"status": "ok", "version": VERSION})
 
     def modeles(self):
-        # Les modèles réels. Les rôles (« discussion », « traduction:en »…) restent acceptés.
-        # « lourd » : chargé seul, il arrête la transcription et la voix le temps de servir.
-        noms = ["transcription", "voix", MODELE_TRADUCTION] if MOTEURS else []  # the machine's own, or none
-        noms += [nom for nom in MODELES_DISCUSSION if installe(nom)]
-        # Version 2: the models of the other channels, after the entries of version 1.
-        noms += [nom for nom in MODELES if nom not in CATALOGUE and installe(nom)]
-        lies = {canal: connecte(canal) for canal in CANAUX}
-        actifs = {canal: nom_relie(lie) if lie else modele_actif(canal) for canal, lie in lies.items()}
-        charges = {modele_du_service(canal) for canal in CANAUX if PILOTE and pret(ROLE[canal])}
-
-        def fiche(nom):
-            if nom not in MODELES:  # « transcription » and « voix » stay as version 1 gave them
-                return {}
-            modele, seul = MODELES[nom], est_lourd(nom)
-            actif = [c for c in modele["channels"] if actifs[c] == nom]
-            # The names of version 1, with their values, then those of version 2.
-            return {"role": role_de(nom), "memoire_mo": modele["memory_mb"], **({"lourd": True} if seul else {}),
-                    "channels": modele["channels"], "memory_mb": modele["memory_mb"],
-                    "installed": installe(nom), "active": actif,
-                    "loaded": nom in charges, "exclusive": seul,
-                    # The states of the channels it is the active model of.
-                    **({cle: any(etats()[c][cle] for c in actif) for cle in ("locked", "warm")} if actif else {}),
-                    **({"languages": modele["languages"]} if "languages" in modele else {}),
-                    **({"voices": {voix: {"language": v["language"]} for voix, v in modele["voices"].items()}}
-                       if "voices" in modele else {})}
-        # Then the models of the connections, as their programs last listed them. Their memory is the
-        # other program's: MoaWee neither counts nor unloads it.
-        relies = [dict({"id": nom_relie((connexion, modele["id"])), "object": "model", "created": 0,
-                        "owned_by": connexion["id"], "connection": connexion["id"], "channels": canaux,
-                        "memory_mb": None, "installed": True},
-                       active=[c for c in canaux if actifs[c] == nom_relie((connexion, modele["id"]))],
-                       **({"loaded": modele["loaded"]} if modele["loaded"] is not None else {}))
-                  for connexion, modele, canaux in (connexions().listed() if connexions().all() else ())]
-        self.envoyer(200, {"object": "list", "data": [
-            dict({"id": nom, "object": "model", "created": 0, "owned_by": "moawee"}, **fiche(nom))
-            for nom in noms] + relies})
+        self.envoyer(200, {"object": "list", "data": liste_modeles()})
 
     def capacites(self):
-        canaux = {canal: fiche_canal(canal) for canal in CANAUX}
-        self.envoyer(200, {"server": "moawee", "version": VERSION, "spec": SPEC, "machine": machine(),
-                           # a machine may serve only some channels
-                           "channels": {canal: fiche for canal, fiche in canaux.items() if fiche}})
+        self.envoyer(200, capacites())
 
     def etat_du_canal(self, canal):
-        if not local(self.client_address[0]):
+        if not (local(self.client_address[0]) or network.from_host(self)):
             raise Erreur(403, "local_only", "a channel is locked or kept warm from the machine itself only: "
                                             "use its administration page")
         if canal not in CANAUX or not fiche_canal(canal):
@@ -1584,6 +1614,8 @@ class Handler(BaseHTTPRequestHandler):
             moteur.update({cle: donnees[cle] for cle in ("model", "voice") if cle in donnees})
             if connecte(canal):
                 voulu["model"] = None
+        elif "model" in donnees and network.from_host(self):
+            raise Erreur(403, "local_only", "what a node is connected to is chosen on the node itself")
         elif "model" in donnees:  # asked of its program before the lock of the requests is taken
             voulu["model"] = None if donnees["model"] is None else modele_a_relier(canal, donnees["model"])
         with VERROU_TEXTE:  # no request loads or unloads a model meanwhile
@@ -1770,6 +1802,9 @@ class Handler(BaseHTTPRequestHandler):
         self.traiter({f"/v1/channels/{nom}": lambda moi: moi.etat_du_canal(nom),
                       f"/moawee/v1/connections/{nom}": lambda moi: moi.changer_connexion(nom)})
 
+    def do_PATCH(self):
+        self.traiter({})
+
     def do_DELETE(self):
         nom = urlsplit(self.path).path.rstrip("/").rpartition("/")[2]
         self.traiter({f"/moawee/v1/connections/{nom}": lambda moi: moi.oter_connexion(nom)})
@@ -1796,4 +1831,6 @@ if __name__ == "__main__":
             for signe in {signal.SIGTERM, getattr(signal, "SIGHUP", signal.SIGTERM)}:
                 signal.signal(signe, lambda *_: sys.exit(0))
         threading.Thread(target=veiller, daemon=True).start()
-    ThreadingHTTPServer((HOTE, PORT), Handler).serve_forever()
+    reseau().start()
+    # A node answers its host, by its lines, and its own machine: nobody else has to reach it.
+    ThreadingHTTPServer(("127.0.0.1" if reseau().role == "node" else HOTE, PORT), Handler).serve_forever()
