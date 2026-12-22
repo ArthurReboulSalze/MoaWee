@@ -1,0 +1,756 @@
+"""Tests of the network of machines (keys.py, tls.py, network.py): python -m unittest discover tests
+
+A host and its nodes run in this process, on 127.0.0.1 and their own ports, each with a small gateway
+of its own instead of passerelle.py. Everything they write goes in a temporary folder. The host's
+certificate is made by the openssl command, as on a real machine."""
+import contextlib
+import http.client
+import io
+import json
+import os
+import shutil
+import socket
+import ssl
+import sys
+import tempfile
+import threading
+import time
+import unittest
+import unittest.mock
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+RACINE = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(RACINE / "pipeline"))
+import connections  # noqa: E402
+import keys  # noqa: E402
+import network  # noqa: E402
+import tls  # noqa: E402
+
+network.BEAT = 0.3  # seconds between two signs of life: the tests do not wait for the real ones
+OPENSSL = shutil.which("openssl") or next((str(path) for path in (
+    Path(r"C:\Program Files\Git\mingw64\bin\openssl.exe"), Path(r"C:\Program Files\Git\usr\bin\openssl.exe"))
+    if path.is_file()), None)
+
+
+def model(name, *channels, **more):
+    return dict({"id": name, "object": "model", "channels": list(channels), "installed": True, "memory_mb": 100,
+                 "active": list(channels), "locked": True, "loaded": False}, **more)
+
+
+class Machine:
+    """A small gateway with the module under test: what passerelle.py will do with it, and no more."""
+
+    def __init__(self, test, folder, models=(), spec=2, shared_key=""):
+        self.models, self.spec, self.seen = list(models), spec, []
+        self.gate = threading.Event()  # closed, a stream stops after its first piece
+        self.gate.set()
+        self.left = threading.Event()  # the client of a stream left before its end
+        machine = self
+
+        class Gateway(BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+            timeout = 60
+
+            def log_message(self, *args):
+                pass
+
+            def json(self):
+                return json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+
+            def envoyer(self, code, corps, mime="application/json"):
+                corps = corps if isinstance(corps, bytes) else json.dumps(corps).encode()
+                self.send_response(code)
+                self.send_header("Content-Type", mime)
+                self.send_header("Content-Length", str(len(corps)))
+                self.end_headers()
+                self.wfile.write(corps)
+
+            def handle_any(self):
+                try:
+                    machine.network.check(self, admin=self.path.startswith("/moawee/v1/"))
+                    route = machine.network.route(self.command, self.path)
+                    if route:
+                        return route(self)
+                    machine.serve(self)
+                except connections.Error as error:
+                    self.close_connection = True
+                    self.envoyer(error.http, {"error": error.body()})
+
+            do_GET = do_POST = do_PUT = do_PATCH = do_DELETE = handle_any
+
+        self.network = network.Network(folder, Gateway, self.describe, shared_key, address="127.0.0.1",
+                                       port=free_port())
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Gateway)
+        self.server.daemon_threads = True
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        self.network.start()
+        test.addCleanup(self.stop)
+
+    def stop(self):
+        self.network.stop()
+        self.server.shutdown()
+        self.server.server_close()
+
+    def describe(self):
+        return {"server": "moawee", "spec": self.spec, "machine": {"tier": "tiny"}}, self.models
+
+    def serve(self, handler):
+        """The node's own work: what it was asked, a stream, a refusal, a line cut in the middle."""
+        data = handler.json() if handler.command == "POST" else None
+        self.seen.append((handler.path, data, network.from_host(handler), dict(handler.headers)))
+        asked = (data or {}).get("model")
+        if asked == "refused":
+            raise connections.Error(503, "insufficient_memory", "refused needs 900 MB: 100 MB are free")
+        if asked not in ("stream", "cut", "long"):
+            return handler.envoyer(200, {"echo": data})
+        handler.send_response(200)
+        handler.send_header("Content-Type", "text/event-stream")
+        handler.end_headers()
+        handler.close_connection = True
+        try:
+            for piece in (b"data: one\n\n", b"data: two\n\n", *[b"data: more\n\n"] * (200 if asked == "long" else 0)):
+                handler.wfile.write(piece)
+                if asked == "cut":
+                    return tls.cut(handler.connection)
+                self.gate.wait(0.02 if asked == "long" else 5)
+        except OSError:
+            self.left.set()
+
+    def ask(self, method, path, data=None, **headers):
+        client = http.client.HTTPConnection("127.0.0.1", self.server.server_address[1], timeout=20)
+        try:
+            client.request(method, path, None if data is None else json.dumps(data).encode(), headers)
+            answer = client.getresponse()
+            return answer.status, json.loads(answer.read())
+        finally:
+            client.close()
+
+
+def free_port():
+    """A port free for TCP and for UDP: a host opens both."""
+    while True:
+        with socket.socket() as one, socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as two:
+            one.bind(("127.0.0.1", 0))
+            with contextlib.suppress(OSError):
+                two.bind(one.getsockname())
+                return one.getsockname()[1]
+
+
+def until(true, seconds=8):
+    end = time.monotonic() + seconds
+    while not true():
+        if time.monotonic() > end:
+            raise AssertionError("it did not happen in time")
+        time.sleep(0.02)
+
+
+class Temporary(unittest.TestCase):
+    def setUp(self):
+        self.folder = Path(tempfile.mkdtemp(prefix="moawee-network-"))
+        self.addCleanup(shutil.rmtree, self.folder, ignore_errors=True)
+        said = io.StringIO()  # what the modules print is not the tests' output
+        quiet = contextlib.redirect_stdout(said)
+        quiet.__enter__()
+        self.addCleanup(quiet.__exit__, None, None, None)
+        self.said = said
+
+    def refused(self, code, call, *arguments, **named):
+        with self.assertRaises(connections.Error) as caught:
+            call(*arguments, **named)
+        self.assertEqual(caught.exception.code, code)
+        return caught.exception
+
+
+class Keys(Temporary):
+    def keys(self, shared=""):
+        return keys.Keys(self.folder / "keys.json", shared)
+
+    @staticmethod
+    def sent(key):
+        return {"Authorization": "Bearer " + key}
+
+    def test_without_a_key_access_is_free_and_with_one_it_is_asked(self):
+        known = self.keys()
+        known.check({})
+        made = known.add({"name": " Handy "})
+        self.assertRegex(made["key"], r"^mwc_[\w-]{43}$")
+        self.assertEqual((made["id"], made["name"]), ("k_1", "Handy"))
+        self.assertIn("first key", made["warning"])
+        known.check(self.sent(made["key"]))
+        for wrong in ({}, self.sent("mwc_wrong"), self.sent(""), {"Authorization": made["key"]}, self.sent("é")):
+            self.assertEqual(self.refused("invalid_api_key", known.check, wrong).http, 401)
+        self.assertNotIn("warning", known.add({"name": "phone"}))
+
+    def test_a_key_is_never_kept_nor_given_again(self):
+        known = self.keys()
+        key = known.add({"name": "Handy"})["key"]
+        text = (self.folder / "keys.json").read_text(encoding="utf-8")
+        self.assertNotIn(key, text)
+        self.assertNotIn(key[4:], text)
+        self.assertEqual(set(known.cards()["keys"][0]), {"id", "name", "created", "last_used"})
+        if os.name != "nt":
+            self.assertEqual((self.folder / "keys.json").stat().st_mode & 0o777, 0o600)
+
+    def test_keys_live_across_restarts_and_die_when_removed(self):
+        one, two = (self.keys().add({"name": name})["key"] for name in ("a", "b"))
+        known = self.keys()
+        known.check(self.sent(one))
+        self.assertEqual(known.cards()["keys"][0]["last_used"], time.strftime("%Y-%m-%d"))
+        self.assertNotIn("warning", known.remove("k_1"))
+        self.refused("invalid_api_key", self.keys().check, self.sent(one))
+        self.keys().check(self.sent(two))
+        self.refused("key_not_found", known.remove, "k_1")
+        self.assertEqual(known.add({"name": "c"})["id"], "k_3")
+
+    def test_the_shared_key_goes_on_working_as_one_more(self):
+        known = self.keys("secret")
+        known.check(self.sent("secret"))
+        self.refused("invalid_api_key", known.check, {}, admin=True)  # asked everywhere, as before
+        known.check(self.sent(known.add({"name": "Handy"})["key"]))
+        self.refused("invalid_api_key", known.check, self.sent("secre"))
+
+    def test_client_keys_do_not_lock_the_administration_out(self):
+        known = self.keys()
+        known.add({"name": "Handy"})
+        known.check({}, admin=True)
+
+    def test_a_damaged_file_never_opens_the_machine(self):
+        (self.folder / "keys.json").write_text("{", encoding="utf-8")
+        known = self.keys()
+        self.refused("keys_unreadable", known.check, {})
+        self.refused("keys_unreadable", known.add, {"name": "Handy"})
+        self.assertEqual((self.folder / "keys.json").read_text(encoding="utf-8"), "{")
+
+    def test_a_name_is_asked(self):
+        for wrong in ({}, {"name": ""}, {"name": 3}, {"name": "a\nb"}, {"name": "a" * 61}):
+            self.refused("invalid_body", self.keys().add, wrong)
+
+
+@unittest.skipUnless(OPENSSL, "the openssl command is needed")
+class Encrypted(Temporary):
+    """Tests that open an encrypted port: one certificate for all, made once."""
+    @classmethod
+    def setUpClass(cls):
+        cls.made = Path(tempfile.mkdtemp(prefix="moawee-certificate-"))
+        with unittest.mock.patch.dict(os.environ, MOAWEE_OPENSSL=OPENSSL):
+            tls.certificate(cls.made)
+
+    @classmethod
+    def tearDownClass(cls):
+        shutil.rmtree(cls.made, ignore_errors=True)
+
+    def machine(self, name, *models, **more):
+        folder = self.folder / name
+        if not (folder / "network").exists():
+            shutil.copytree(self.made, folder / "network")
+        made = Machine(self, folder, models, **more)
+        made.folder = folder
+        return made
+
+    def pair(self, host, node, name="pc", **more):
+        code = host.network.become_host().code({})["code"]
+        node.network.join(dict({"code": code, "address": f"127.0.0.1:{host.network.port}", "name": name}, **more))
+        self.connected(host, node)
+
+    @staticmethod
+    def connected(host, node):
+        until(lambda: node.network.link.status == "online"
+              and any(one.online and len(one.idle) == network.LINES for one in host.network.host.nodes.values()))
+
+    def open(self, host, name, **data):
+        elsewhere = host.network.elsewhere(Nothing())
+        return elsewhere.open(elsewhere.find(name)[0], "/chat/completions", json.dumps(dict(data, model=name)).encode())
+
+
+class Nothing:
+    """A machine without a connection, as connections.Connections shows it."""
+    def all(self):
+        return {}
+
+    def find(self, name):
+        return None
+
+    def listed(self, channel=None):
+        return []
+
+
+class Tls(Encrypted):
+    def test_the_certificate_is_made_once_and_its_key_kept_private(self):
+        before = (self.made / "host.key").read_bytes()
+        self.assertEqual(tls.certificate(self.made), (self.made / "host.crt", self.made / "host.key"))
+        self.assertEqual((self.made / "host.key").read_bytes(), before)
+        self.assertEqual(sorted(path.name for path in self.made.iterdir()), ["host.crt", "host.key"])
+        if os.name != "nt":
+            self.assertEqual((self.made / "host.key").stat().st_mode & 0o777, 0o600)
+
+    def test_without_openssl_the_reason_is_said(self):
+        with unittest.mock.patch.dict(os.environ, MOAWEE_OPENSSL=""), \
+                unittest.mock.patch.object(tls.shutil, "which", lambda name: None):
+            self.assertIn("install openssl", self.refused("no_certificate", tls.certificate, self.folder).message)
+        with unittest.mock.patch.dict(os.environ, MOAWEE_OPENSSL=str(self.folder / "absent")):
+            self.refused("no_certificate", tls.certificate, self.folder)
+        self.assertEqual(list(self.folder.iterdir()), [])
+
+    def test_the_fingerprint_is_the_one_openssl_gives(self):
+        import subprocess
+        der = ssl.PEM_cert_to_DER_cert((self.made / "host.crt").read_text())
+        public = subprocess.run([OPENSSL, "x509", "-in", str(self.made / "host.crt"), "-pubkey", "-noout"],
+                                capture_output=True, check=True).stdout
+        key = subprocess.run([OPENSSL, "pkey", "-pubin", "-outform", "DER"], input=public, capture_output=True,
+                             check=True).stdout
+        import hashlib
+        self.assertEqual(tls.fingerprint(der), hashlib.sha256(key).hexdigest())
+
+    def test_another_key_is_refused_before_anything_is_said(self):
+        host = self.machine("host")
+        host.network.become_host()
+        tls.connect("127.0.0.1", host.network.port, host.network.host.fingerprint).close()
+        with self.assertRaises(tls.WrongKey):
+            tls.connect("127.0.0.1", host.network.port, "0" * 64)
+
+    def test_who_speaks_in_clear_or_not_at_all_holds_nobody(self):
+        host = self.machine("host")
+        host.network.become_host()
+        silent = socket.create_connection(("127.0.0.1", host.network.port))
+        self.addCleanup(silent.close)
+        with socket.create_connection(("127.0.0.1", host.network.port), 5) as clear:
+            clear.sendall(b"GET / HTTP/1.1\r\n\r\n")
+            with contextlib.suppress(OSError):
+                self.assertNotIn(b"HTTP/", clear.recv(100))
+        tls.connect("127.0.0.1", host.network.port, timeout=3).close()
+
+    def test_connections_are_limited(self):
+        with unittest.mock.patch.object(tls, "CONNECTIONS", 1):
+            host = self.machine("host")
+            host.network.become_host()
+        first = tls.connect("127.0.0.1", host.network.port)
+        with self.assertRaises(OSError):
+            tls.connect("127.0.0.1", host.network.port, timeout=3)
+        tls.cut(first)
+        until(lambda: self.opens(host))
+
+    @staticmethod
+    def opens(host):
+        try:
+            tls.connect("127.0.0.1", host.network.port, timeout=3).close()
+            return True
+        except OSError:
+            return False
+
+
+class Pairing(Encrypted):
+    def test_a_machine_alone_is_left_as_it_was(self):
+        alone = self.machine("alone")
+        nothing = Nothing()
+        self.assertEqual((alone.network.role, alone.network.about()), ("standalone", {}))
+        self.assertIs(alone.network.elsewhere(nothing), nothing)
+        self.assertFalse((alone.folder / "network" / "network.json").exists())
+        with self.assertRaises(OSError):  # its encrypted port is closed
+            socket.create_connection(("127.0.0.1", alone.network.port), 1)
+        self.assertEqual(alone.ask("GET", "/moawee/v1/nodes")[1]["error"]["code"], "not_a_host")
+
+    def test_a_code_pairs_one_machine_once(self):
+        host, node, other = self.machine("host"), self.machine("node", model("piper", "tts")), self.machine("other")
+        status, code = host.ask("POST", "/moawee/v1/nodes/codes", {"name": "Phone"})
+        self.assertEqual((status, code["expires_in_s"]), (200, 600))
+        self.assertRegex(code["code"], r"^[2-9A-Z]{4}-[2-9A-Z]{4}-[2-9A-Z]{4}$")
+        address = f"127.0.0.1:{host.network.port}"
+        status, paired = node.ask("POST", "/moawee/v1/network/join",
+                                  {"code": code["code"].lower().replace("-", " "), "address": address})
+        self.assertEqual((status, paired["role"], paired["host"]["node"]), (200, "node", "phone"))
+        self.connected(host, node)
+        nodes = host.ask("GET", "/moawee/v1/nodes")[1]["nodes"]
+        self.assertEqual([(one["id"], one["name"], one["status"]) for one in nodes], [("phone", "Phone", "online")])
+        self.assertEqual(host.network.about(), {"role": "host", "nodes": 1})
+        status, refused = other.ask("POST", "/moawee/v1/network/join", {"code": code["code"], "address": address})
+        self.assertEqual((status, refused["error"]["code"], other.network.role), (403, "pairing_refused", "standalone"))
+
+    def test_neither_the_code_nor_the_keys_are_written_or_sent(self):
+        host, node = self.machine("host"), self.machine("node")
+        said, post = [], network.post
+        with unittest.mock.patch.object(network, "post", lambda sock, path, data, key=None: (
+                said.append(json.dumps(data)), post(sock, path, data, key))[1]):
+            code = host.network.become_host().code({})["code"]
+            node.network.join({"code": code, "address": f"127.0.0.1:{host.network.port}", "name": "pc"})
+        key = node.network.settings["host"]["key"]
+        written = "".join(path.read_text(encoding="utf-8") for path in (host.folder / "network").glob("*.json"))
+        for hidden in (code, code.replace("-", ""), key):
+            self.assertNotIn(hidden, "".join(said) + written + json.dumps(host.network.host.cards())
+                             + json.dumps(node.network.card()) + self.said.getvalue())
+        self.assertIn(keys.digest(key), written)
+
+    def test_a_code_dies_after_ten_minutes(self):
+        host, node = self.machine("host"), self.machine("node")
+        code = host.network.become_host().code({})["code"]
+        host.network.host.codes = [(of, time.monotonic() - 1, name) for of, _, name in host.network.host.codes]
+        self.refused("pairing_refused", node.network.join,
+                     {"code": code, "address": f"127.0.0.1:{host.network.port}"})
+
+    def test_a_machine_that_poses_as_the_host_gets_nothing(self):
+        """It sits between the two and passes everything on: the proofs name another key than the host's."""
+        host, node = self.machine("host"), self.machine("node")
+        code = host.network.become_host().code({})["code"]
+        thief = self.folder / "thief"
+        thief.mkdir()
+        with unittest.mock.patch.dict(os.environ, MOAWEE_OPENSSL=OPENSSL):
+            tls.certificate(thief)
+
+        class Between(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_POST(self):
+                data = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                sock = tls.connect("127.0.0.1", host.network.port)
+                status, answer = network.post(sock, self.path, data)
+                sock.close()
+                self.send_response(status)
+                self.end_headers()
+                self.wfile.write(json.dumps(answer).encode())
+        between = tls.Server(("127.0.0.1", 0), Between, thief)
+        threading.Thread(target=between.serve_forever, daemon=True).start()
+        self.addCleanup(between.server_close)
+        self.addCleanup(between.shutdown)
+        self.refused("pairing_refused", node.network.join,
+                     {"code": code, "address": f"127.0.0.1:{between.server_address[1]}"})
+        self.assertEqual((host.network.host.nodes, node.network.role), ({}, "standalone"))
+        self.assertEqual(len(host.network.host.codes), 1)  # the code still works for the real pairing
+
+    def test_a_false_host_that_accepts_anything_is_not_believed(self):
+        node = self.machine("node")
+
+        class Yes(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_POST(self):
+                self.rfile.read(int(self.headers["Content-Length"]))
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(json.dumps({"node": "pc", "name": "pc", "key": "mwn_x", "proof": "0" * 64}).encode())
+        false = tls.Server(("127.0.0.1", 0), Yes, self.made)
+        threading.Thread(target=false.serve_forever, daemon=True).start()
+        self.addCleanup(false.server_close)
+        self.addCleanup(false.shutdown)
+        self.refused("wrong_host", node.network.join,
+                     {"code": "J7KQ-2M9X-TR4C", "address": f"127.0.0.1:{false.server_address[1]}"})
+        self.assertEqual(node.network.role, "standalone")
+
+    def test_a_network_password_is_asked_with_the_code(self):
+        host, node = self.machine("host"), self.machine("node")
+        self.assertEqual(host.ask("PUT", "/moawee/v1/network", {"password": "short"})[1]["error"]["code"],
+                         "password_too_short")
+        password = "a long enough one"
+        self.assertTrue(host.ask("PUT", "/moawee/v1/network", {"password": password})[1]["has_password"])
+        self.assertNotIn(password, (host.folder / "network" / "network.json").read_text(encoding="utf-8"))
+        code = {"code": host.network.host.code({})["code"], "address": f"127.0.0.1:{host.network.port}"}
+        self.refused("pairing_refused", node.network.join, code)
+        self.refused("pairing_refused", node.network.join, dict(code, password="another long one"))
+        self.assertEqual(node.network.join(dict(code, password=password))["role"], "node")
+
+    def test_the_password_alone_waits_for_a_click(self):
+        host, node = self.machine("host"), self.machine("node")
+        host.network.become_host()
+        asked = {"password": "a long enough one", "address": f"127.0.0.1:{host.network.port}", "name": "Phone"}
+        self.refused("pairing_refused", node.network.join, asked)  # off until the host has a password
+        host.network.change({"password": asked["password"]})
+        self.refused("pairing_refused", node.network.join, dict(asked, password="not the right one"))
+        with unittest.mock.patch.object(network, "ASK_AGAIN", 0.05):
+            self.assertEqual(node.network.join(asked)["status"], "asking")
+            self.assertEqual((host.network.host.nodes, node.network.role), ({}, "standalone"))
+            waiting = host.ask("GET", "/moawee/v1/nodes")[1]["asking"]
+            self.assertEqual([one["name"] for one in waiting], ["Phone"])
+            time.sleep(0.3)  # it goes on asking, and nothing happens without the click
+            self.assertEqual(host.network.host.nodes, {})
+            self.assertEqual(host.ask("POST", f"/moawee/v1/nodes/{waiting[0]['id']}/accept")[0], 200)
+            until(lambda: node.network.link)
+        self.connected(host, node)
+        self.assertEqual(host.ask("GET", "/moawee/v1/nodes")[1]["asking"], [])
+
+    def test_versions_that_differ_are_refused(self):
+        host, node = self.machine("host"), self.machine("node", spec=3)
+        code = host.network.become_host().code({})["code"]
+        error = self.refused("spec_mismatch", node.network.join,
+                             {"code": code, "address": f"127.0.0.1:{host.network.port}"})
+        self.assertIn("update", error.message)
+
+    def test_one_level_only(self):
+        host, node, third = self.machine("host"), self.machine("node"), self.machine("third")
+        self.pair(host, node)
+        self.assertEqual(node.ask("POST", "/moawee/v1/nodes/codes", {})[1]["error"]["code"], "already_a_node")
+        self.pair(host, third, "third")
+        self.refused("already_paired", host.network.join, {"code": "x", "address": "127.0.0.1"})
+        self.refused("already_paired", node.network.join, {"code": "x", "address": "127.0.0.1"})
+
+    def test_wrong_joins_are_said_in_plain_words(self):
+        node = self.machine("node")
+        self.refused("invalid_body", node.network.join, {})
+        for wrong in ("http://", "a/b", 3, "host:99999", "user@host"):
+            self.refused("invalid_body", node.network.join, {"code": "x", "address": wrong})
+        self.refused("host_unreachable", node.network.join, {"code": "x", "address": f"127.0.0.1:{free_port()}"})
+        self.assertEqual(network.split_address("192.168.1.40"), ("192.168.1.40", network.PORT))
+        self.assertEqual(network.split_address("https://pi.lan:9000/"), ("pi.lan", 9000))
+
+    def test_administration_is_for_the_machine_itself(self):
+        host = self.machine("host")
+
+        class Far:
+            client_address, server, headers = ("192.168.1.9", 5), None, {}
+        for method, path in (("GET", "keys"), ("GET", "nodes"), ("POST", "nodes/codes"), ("GET", "network"),
+                             ("PUT", "network"), ("POST", "network/join"), ("DELETE", "nodes/pc")):
+            self.refused("local_only", host.network.route(method, "/moawee/v1/" + path), Far)
+        self.assertIsNone(host.network.route("GET", "/v1/models"))
+        self.assertIsNone(host.network.route("GET", "/moawee/v1/connections"))
+        self.assertIsNone(host.network.route("DELETE", "/moawee/v1/nodes"))
+
+    def test_the_encrypted_port_gives_nothing_without_a_key(self):
+        host, node = self.machine("host"), self.machine("node")
+        self.pair(host, node)
+        for method, path, key in (("GET", "/v1/models", None), ("POST", "/v1/chat/completions", None),
+                                  ("POST", "/moawee/v1/link/line", "mwn_wrong"), ("GET", "/health", None),
+                                  ("POST", "/moawee/v1/link/heartbeat", None), ("PUT", "/moawee/v1/network", None)):
+            client = http.client.HTTPConnection("host", timeout=5)
+            client.sock = tls.connect("127.0.0.1", host.network.port)
+            client.request(method, path, b"{}", {"Authorization": "Bearer " + key} if key else {})
+            answer = client.getresponse()
+            self.assertEqual((path, answer.status), (path, 401))
+            self.assertEqual(answer.getheader("Server"), "MoaWee")
+            client.close()
+
+    def test_a_damaged_network_file_does_not_start_an_open_machine(self):
+        (self.folder / "node" / "network").mkdir(parents=True)
+        (self.folder / "node" / "network" / "network.json").write_text('{"role": "node"}', encoding="utf-8")
+        with self.assertRaises(SystemExit):
+            network.Network(self.folder / "node", None, None)
+
+
+class Lines(Encrypted):
+    def setUp(self):
+        super().setUp()
+        self.host = self.machine("host")
+        self.node = self.machine("node", model("piper", "tts"), model("stream", "llm"), model("refused", "llm"),
+                                 model("cut", "llm"), model("long", "llm"), model("lmstudio/gemma", "llm", connection="lmstudio"),
+                                 {"id": "transcription", "object": "model"}, model("missing", "tts", installed=False))
+        self.pair(self.host, self.node)
+        self.elsewhere = self.host.network.elsewhere(Nothing())
+
+    def test_the_models_of_a_node_are_served_under_their_own_names(self):
+        listed = {entry["id"]: (channels, node["name"]) for node, entry, channels in self.elsewhere.listed()}
+        self.assertEqual(set(listed), {"piper", "stream", "refused", "cut", "long", "lmstudio/gemma"})
+        self.assertEqual(listed["piper"], (["tts"], "pc"))
+        self.assertEqual([entry["id"] for _, entry, _ in self.elsewhere.listed("tts")], ["piper"])
+        node, name = self.elsewhere.find("LMStudio/Gemma")
+        self.assertEqual((node["node"], name), (True, "lmstudio/gemma"))
+        self.assertIsNone(self.elsewhere.find("unknown"))
+        self.assertTrue(self.elsewhere.lists(node, name))
+        card = next(entry["card"] for _, entry, _ in self.elsewhere.listed("tts"))
+        self.assertEqual((card["memory_mb"], "active" in card, "locked" in card), (100, False, False))
+
+    def test_a_request_and_its_answer_cross_unchanged(self):
+        for turn in range(5):  # one after the other: the lines serve again
+            with self.open(self.host, "piper", input="Bonjour é", turn=turn) as answer:
+                self.assertEqual(json.loads(answer.read()), {"echo": {"input": "Bonjour é", "turn": turn, "model": "piper"}})
+        path, _, from_host, headers = self.node.seen[-1]
+        self.assertEqual((path, from_host), ("/v1/chat/completions", True))
+        self.assertNotIn("Authorization", headers)
+
+    def test_a_stream_comes_piece_by_piece(self):
+        self.node.gate.clear()
+        with self.open(self.host, "stream") as answer:
+            self.assertEqual(answer.headers["Content-Type"], "text/event-stream")
+            self.assertEqual(answer.read1(100), b"data: one\n\n")  # the second is not written yet
+            self.node.gate.set()
+            self.assertEqual(answer.read1(100), b"data: two\n\n")
+            self.assertEqual(answer.read1(100), b"")
+
+    def test_a_stream_cut_in_the_middle_is_not_a_whole_one(self):
+        with self.open(self.host, "cut") as answer:
+            self.assertEqual(answer.read1(100), b"data: one\n\n")
+            self.assertEqual(self.refused("node_lost", answer.read1, 100).http, 502)
+
+    def test_a_client_that_leaves_stops_the_node(self):
+        self.node.gate.clear()
+        with self.open(self.host, "long") as answer:
+            answer.read1(100)
+        self.assertTrue(self.node.left.wait(5))
+
+    def test_the_refusals_of_a_node_are_passed_on(self):
+        error = self.refused("insufficient_memory", self.open, self.host, "refused")
+        self.assertEqual((error.http, error.message), (503, "refused needs 900 MB: 100 MB are free"))
+        self.open(self.host, "piper").read()
+
+    def test_many_requests_at_once(self):
+        self.node.gate.clear()
+        answers, failed = [], []
+
+        def one():
+            try:
+                with self.open(self.host, "stream") as answer:
+                    answers.append(b"".join(iter(lambda: answer.read1(100), b"")))
+            except connections.Error as error:
+                failed.append(error)
+        together = [threading.Thread(target=one) for _ in range(8)]
+        for thread in together:
+            thread.start()
+        until(lambda: len(self.node.seen) == 8)  # all of them are being served at the same time
+        self.node.gate.set()
+        for thread in together:
+            thread.join(10)
+        self.assertEqual((failed, answers), ([], [b"data: one\n\ndata: two\n\n"] * 8))
+
+    def test_no_line_in_time_is_said(self):
+        with unittest.mock.patch.object(network, "WAIT_LINE", 0.2), \
+                unittest.mock.patch.object(self.node.network.link, "supply", lambda: None):
+            node = self.host.network.host.nodes["pc"]
+            self.host.network.host.cut(node)
+            self.assertIn("opened no line", self.refused("node_offline", self.open, self.host, "piper").message)
+
+    def test_lines_that_died_in_silence_are_replaced(self):
+        node = self.host.network.host.nodes["pc"]
+        self.host.network.host.cut(node)  # the node sees them end, and its next sign of life opens others
+        self.open(self.host, "piper").read()
+
+    def test_a_line_that_reaches_its_age_is_renewed_at_once(self):
+        node = self.host.network.host.nodes["pc"]
+        with unittest.mock.patch.object(self.node.network.link.handler, "timeout", 1.2):
+            self.host.network.host.cut(node)
+            until(lambda: len(node.idle) == network.LINES)
+            first = set(node.idle)
+            until(lambda: len(set(node.idle) - first) == network.LINES)
+            self.open(self.host, "piper").read()
+
+    def test_a_node_that_falls_silent_is_away_and_its_requests_fail_at_once(self):
+        self.node.gate.clear()
+        node = self.host.network.host.nodes["pc"]
+        with self.open(self.host, "stream") as answer:
+            answer.read1(100)
+            self.node.network.link.stopped.set()
+            time.sleep(0.8)
+            started = time.monotonic()
+            node.seen = time.monotonic() - network.AWAY - 1
+            self.refused("node_lost", answer.read1, 100)
+            self.assertLess(time.monotonic() - started, 5)
+        self.assertEqual(self.elsewhere.listed(), [])
+        found = self.elsewhere.find("piper")  # still known by its name, so that the refusal can say why
+        self.assertIn("pc is not connected, last heard", self.refused("node_offline", self.elsewhere.lists, *found).message)
+        self.refused("node_offline", self.open, self.host, "piper")
+        self.node.gate.set()
+
+    def test_the_host_hears_what_changes_on_a_node(self):
+        self.node.models[0]["loaded"] = True
+        self.node.models.append(model("kokoro", "tts"))
+        until(lambda: self.elsewhere.find("kokoro"))
+        self.assertTrue(self.elsewhere.loaded(*self.elsewhere.find("piper")))
+        until(lambda: "kokoro" in (self.host.folder / "network" / "nodes.json").read_text(encoding="utf-8"))
+
+    def test_a_host_that_restarts_finds_its_nodes_again(self):
+        port = self.host.network.port
+        self.host.network.stop()
+        again = network.Network(self.host.folder, self.host.network.handler, self.host.describe, address="127.0.0.1",
+                                port=port)
+        self.addCleanup(again.stop)
+        again.start()
+        self.assertEqual((again.role, again.host.nodes["pc"].online), ("host", False))
+        self.assertTrue(again.host.find("piper"))
+        self.assertEqual(again.host.listed(), [])
+        until(lambda: again.host.nodes["pc"].online and again.host.nodes["pc"].idle, 30)
+        self.host.network = again
+        self.open(self.host, "piper").read()
+
+    def test_a_node_answers_its_host_and_itself_only(self):
+        class Far:
+            client_address, server, headers = ("192.168.1.9", 5), None, {}
+        self.assertEqual(self.refused("node_only", self.node.network.check, Far).http, 403)
+        self.assertEqual(self.node.ask("POST", "/v1/chat/completions", {"model": "piper"})[0], 200)
+        self.assertEqual(self.node.network.about(), {"role": "node"})
+
+    def test_nothing_a_client_sends_makes_it_the_host(self):
+        self.node.ask("POST", "/v1/chat/completions", {"model": "piper"}, Host="host", **{"X-Forwarded-For": "host"})
+        self.assertFalse(self.node.seen[-1][2])
+
+    def test_a_host_does_not_administer_a_node_by_its_line(self):
+        host = self.host.network.host
+        for path in ("/moawee/v1/keys", "/moawee/v1/network", "/moawee/v1/nodes"):
+            self.refused("local_only", host.ask, host.nodes["pc"], "GET", path)
+
+    def test_a_revoked_node_is_out_at_once_and_stays_closed(self):
+        self.assertEqual(self.host.ask("DELETE", "/moawee/v1/nodes/pc")[1], {"revoked": "pc"})
+        self.assertIsNone(self.host.network.host.find("piper"))
+        until(lambda: self.node.network.link.status == "revoked")
+        self.assertEqual(self.node.network.role, "node")
+        self.assertEqual(self.node.ask("GET", "/moawee/v1/network")[1]["host"]["status"], "revoked")
+        self.assertEqual(self.node.ask("POST", "/moawee/v1/network/leave")[1]["role"], "standalone")
+
+    def test_a_node_that_leaves_tells_its_host(self):
+        self.assertEqual(self.node.ask("POST", "/moawee/v1/network/leave")[1]["role"], "standalone")
+        self.assertEqual(self.host.network.host.nodes, {})
+        self.pair(self.host, self.node, "again")
+
+    def test_names_are_changed_and_never_shared(self):
+        third = self.machine("third", model("piper", "tts", loaded=True))
+        self.pair(self.host, third)
+        until(lambda: self.host.network.host.nodes["pc-2"].online)
+        self.assertEqual(len([1 for _, entry, _ in self.elsewhere.listed("tts") if entry["id"] == "piper"]), 1)
+        self.assertEqual(self.elsewhere.find("piper")[0]["id"], "pc-2")  # where it is already in memory
+        self.assertEqual(self.host.ask("PATCH", "/moawee/v1/nodes/pc-2", {"name": "Phone"})[1]["name"], "Phone")
+        self.assertEqual(self.host.ask("PATCH", "/moawee/v1/nodes/no", {"name": "x"})[1]["error"]["code"],
+                         "node_not_found")
+
+    def test_a_connection_of_the_host_comes_before_a_node(self):
+        class One(Nothing):
+            def all(self):
+                return {"lmstudio": {}}
+
+            def find(self, name):
+                return ({"id": "lmstudio"}, "gemma") if name == "lmstudio/gemma" else None
+
+            def listed(self, channel=None):
+                return [({"id": "lmstudio"}, {"id": "gemma", "loaded": None}, ["llm"])]
+        both = self.host.network.elsewhere(One())
+        self.assertNotIn("node", both.find("lmstudio/gemma")[0])
+        self.assertEqual([entry["id"] for _, entry, _ in both.listed("llm")],
+                         ["gemma", "stream", "refused", "cut", "long"])
+
+
+class Discovery(Encrypted):
+    def test_a_host_is_found_without_its_address(self):
+        host, node = self.machine("host"), self.machine("node")
+        host.network.become_host()
+        node.network.port = host.network.port  # the same on every real machine
+
+        def here(name, port, seconds=0.5):
+            real = socket.socket.sendto
+            with unittest.mock.patch.object(network.socket, "getaddrinfo", lambda *a: []):
+                class Local(socket.socket):
+                    def sendto(self, data, address):  # a broadcast does not reach 127.0.0.1
+                        return real(self, data, ("127.0.0.1", address[1]))
+                with unittest.mock.patch.object(network.socket, "socket", Local):
+                    return LOOK(name, port, seconds)
+        LOOK = network.look
+        until(lambda: here("probe", host.network.port))
+        with unittest.mock.patch.object(network, "look", here):
+            found = node.ask("GET", "/moawee/v1/network/hosts")[1]["hosts"]
+            self.assertEqual([(one["port"], one["fingerprint"]) for one in found],
+                             [(host.network.port, host.network.host.fingerprint)])
+            self.assertEqual(host.ask("GET", "/moawee/v1/nodes")[1]["detected"][0]["status"], "detected")
+            self.assertEqual(host.network.host.nodes, {})  # heard is not accepted
+            node.network.join({"code": host.network.host.code({})["code"]})
+            self.connected(host, node)
+            # The host's address changed: whoever answers with its key is it.
+            link = node.network.link
+            link.host["address"] = "127.0.0.9"
+            link.search()
+            self.assertEqual(link.host["address"], "127.0.0.1")
+            link.host["fingerprint"] = "0" * 64
+            link.host["address"] = "127.0.0.9"
+            link.search()  # another machine is not believed
+            self.assertEqual(link.host["address"], "127.0.0.9")
+
+    def test_nobody_answers(self):
+        with unittest.mock.patch.object(network, "look", lambda *a: []):
+            self.refused("host_not_found", self.machine("node").network.join, {"code": "x"})
+
+
+if __name__ == "__main__":
+    unittest.main()

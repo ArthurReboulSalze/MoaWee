@@ -1,0 +1,1219 @@
+#!/usr/bin/env python3
+"""Several MoaWee machines behind one address (docs/network.md): a host, and the nodes that serve it.
+
+A node calls its host, never the reverse. It opens encrypted connections to the host's port 8885,
+its lines, and turns them round: the host then writes ordinary HTTP requests on them, which the
+node's own gateway answers as if they came in by its port. The host needs nothing else: it opens no
+connection to a node, and a node opens no port.
+
+This module keeps the role of the machine, its pairing, its nodes or its host. The gateway
+(passerelle.py) asks it four things: whether a request may pass (`check`), who answers MoaWee's
+routes about keys, nodes and the network (`route`), which models are served elsewhere (`elsewhere`)
+and what to say of the machine (`about`). A machine that is alone is not changed by any of them.
+
+Standard library only, Python 3.9. As a command, on the machine itself, its gateway running:
+
+    network.py code [name]            on the host: a pairing code, valid 10 minutes, used once
+    network.py join <code> [host[:port]] [--name name] [--password]
+                                      on the node; without an address, the host is looked for at home
+    network.py status                 this machine's role, its host or its nodes
+    network.py revoke <node>          on the host: this node's key stops working
+    network.py leave                  the machine is alone again
+"""
+import collections
+import hashlib
+import hmac
+import http.client
+import ipaddress
+import json
+import os
+import re
+import secrets
+import select
+import socket
+import sys
+import threading
+import time
+import urllib.error
+import urllib.request
+from http.server import BaseHTTPRequestHandler
+from pathlib import Path
+from urllib.parse import unquote, urlsplit
+
+import connections
+import keys
+import tls
+from connections import Error
+
+PORT = int(os.environ.get("MOAWEE_TLS_PORT", "8885"))  # TCP, encrypted; UDP, to be found at home
+BEAT = 10          # seconds between two signs of life of a node
+AWAY = 30          # seconds without one before it is offline
+LINES = 2          # idle lines a node keeps open to its host
+MOST_LINES = 16    # lines of a node, busy ones included
+IDLE = 300         # seconds an idle line is kept before it is renewed
+WAIT_LINE = 5      # seconds a request waits for a line when all are busy
+CODE_LIFE = 600    # seconds a pairing code works
+ASK_AGAIN = 5      # seconds between two questions of a node that waits to be accepted
+MAX_BODY = 2_000_000
+MAX_MODELS = 500
+ALPHABET = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ"  # 32 signs, without those mistaken for another
+ROLES = ("standalone", "host", "node")
+
+
+# ---------------------------------------------------------------- small things
+
+def this_machine(handler):
+    """The request comes from the machine itself, by its plain port."""
+    if from_host(handler):
+        return False
+    try:
+        address = ipaddress.ip_address(handler.client_address[0])
+    except ValueError:
+        return False
+    return (getattr(address, "ipv4_mapped", None) or address).is_loopback
+
+
+def from_host(handler):
+    """The request came by a line, from the host this node is paired with. Told by the object that
+    runs the handler, which only this module makes: nothing a client sends can imitate it."""
+    return isinstance(handler.server, Link)
+
+
+def stretch(password, fingerprint):
+    """What a machine keeps of the network password: slow to guess, and worth nothing with another host."""
+    return hashlib.scrypt(password.encode(), salt=b"moawee " + fingerprint.encode(), n=2 ** 14, r=8, p=1,
+                          dklen=32).hex()
+
+
+def secret(stretched, code):
+    """The secret of one pairing: the network password if there is one, and the code if there is one.
+    The fingerprint of the host is in it, so a machine that poses as the host cannot use the proof."""
+    return hmac.new(bytes.fromhex(stretched), re.sub(r"[^0-9A-Z]", "", code.upper()).encode(), "sha256").digest()
+
+
+def proof(of, side, *said):
+    """Proves the secret without saying it, for one side and for what goes with it."""
+    return hmac.new(of, json.dumps([side, *said]).encode(), "sha256").hexdigest()
+
+
+def same(one, other):
+    return isinstance(one, str) and hmac.compare_digest(one.encode("utf-8", "replace"), other.encode())
+
+
+def new_code():
+    signs = "".join(secrets.choice(ALPHABET) for _ in range(12))  # 60 bits
+    return "-".join(signs[i:i + 4] for i in range(0, 12, 4))
+
+
+def short_name(name, taken):
+    """An id made from a display name, unique: « My phone » -> my-phone, then my-phone-2."""
+    base = re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")[:28] or "node"
+    return next(ident for ident in (base, *(f"{base}-{n}" for n in range(2, 10_000))) if ident not in taken)
+
+
+def split_address(given):
+    """(host, port) of an address typed by hand, with or without its port."""
+    try:
+        parts = urlsplit("//" + given.strip().rpartition("://")[2])
+        if parts.hostname and parts.port != 0 and not (parts.path.strip("/") or parts.username):
+            return parts.hostname, parts.port or PORT
+    except (AttributeError, ValueError):
+        pass
+    raise Error(400, "invalid_body", "« address » is where the host answers, such as 192.168.1.40 or "
+                f"192.168.1.40:{PORT}")
+
+
+def cards_of(models):
+    """A node's models by name, as its own /v1/models gives them, without what is only true on it."""
+    kept = {}
+    for model in models if isinstance(models, list) else ():
+        channels = model.get("channels") if isinstance(model, dict) else None
+        # The role entries of version 1 have no channels: they stand for models that are listed too.
+        if (isinstance(channels, list) and all(isinstance(c, str) for c in channels) and model.get("installed")
+                and isinstance(model.get("id"), str) and 0 < len(model["id"]) <= 200 and len(kept) < MAX_MODELS):
+            kept[model["id"]] = {field: value for field, value in model.items()
+                                 if field not in ("active", "locked", "warm")}
+    return kept
+
+
+# ---------------------------------------------------------------- the host
+
+class Node:
+    """A paired node: what is kept of it, and its state now."""
+
+    def __init__(self, ident, name, sha256, joined, models=None):
+        self.id, self.name, self.sha256, self.joined = ident, name, sha256, joined
+        self.models = models or {}   # kept, so that its models are known by name while it is away
+        self.capabilities = {}
+        self.seen = None             # when it last gave a sign of life
+        self.rtt_ms = None
+        self.idle = collections.deque()
+        self.busy = set()
+
+    @property
+    def online(self):
+        return self.seen is not None and time.monotonic() - self.seen < AWAY
+
+    @property
+    def entry(self):
+        """The node as the gateway handles whatever serves a model elsewhere."""
+        return {"id": self.id, "name": self.name, "node": True}
+
+    def stored(self):
+        return {"id": self.id, "name": self.name, "sha256": self.sha256, "joined": self.joined,
+                "models": list(self.models.values())}
+
+    def card(self):
+        return {"id": self.id, "name": self.name, "status": "online" if self.online else "offline",
+                "joined": self.joined, "rtt_ms": self.rtt_ms if self.online else None,
+                "last_seen_s": None if self.seen is None else round(time.monotonic() - self.seen),
+                "requests": len(self.busy), "capabilities": self.capabilities,
+                "models": list(self.models.values())}
+
+
+class Answer(connections.Answer):
+    """A node's open answer. Its line is given back once everything is read, and closed otherwise:
+    that is what stops the node's model when the client leaves."""
+
+    def __init__(self, host, node, line, response):
+        super().__init__(node.entry, response)
+        self.host, self.node, self.line = host, node, line
+
+    def __exit__(self, *error):
+        whole = self.response.isclosed() and not self.response.will_close
+        self.response.close()
+        self.host.release(self.node, self.line, whole)
+
+    def guarded(self, read, *arguments):
+        try:
+            return read(*arguments)
+        except (OSError, ValueError, http.client.HTTPException) as error:
+            raise lost(self.node, error) from None
+
+
+def lost(node, error):
+    return Error(502, "node_lost", f"{node.name} stopped answering ({str(error) or type(error).__name__})")
+
+
+class Host:
+    """The nodes of a host, kept in a JSON file, and their lines. It offers the gateway what
+    connections.Connections does: a node's models are served elsewhere, like a connection's."""
+
+    def __init__(self, network):
+        self.network, self.path = network, network.folder / "nodes.json"
+        self.changed = threading.Condition(threading.RLock())
+        self.nodes = {}
+        self.codes = []      # (secret, when it ends, name) of each code not used yet: never on the disk
+        self.asking = {}     # nonce -> a node that proved the network password and waits for a click
+        self.heard = {}      # address -> a node looking for a host at home
+        self.stopped = threading.Event()
+        self.read()
+        self.server = tls.Server((network.address, network.port), self.handler(), network.folder)
+        self.fingerprint = self.server.fingerprint
+        for work in (self.server.serve_forever, self.watch, self.be_found):
+            threading.Thread(target=work, daemon=True).start()
+
+    def close(self):
+        self.stopped.set()
+        self.server.shutdown()
+        self.server.server_close()
+        for node in list(self.nodes.values()):
+            self.cut(node)
+
+    # --- the file
+
+    def read(self):
+        try:
+            for kept in json.loads(self.path.read_text(encoding="utf-8"))["nodes"]:
+                self.nodes[kept["id"]] = Node(kept["id"], kept["name"], kept["sha256"], kept["joined"],
+                                              cards_of(kept["models"]))
+        except FileNotFoundError:
+            pass
+        except (OSError, ValueError, LookupError, TypeError, AttributeError) as error:
+            print(f"nodes file {self.path} not read ({type(error).__name__}: {error}): its nodes are refused",
+                  flush=True)
+
+    def save(self, nodes):
+        try:
+            keys.write_private(self.path, {"nodes": [node.stored() for node in nodes.values()]})
+        except OSError as error:
+            raise Error(500, "nodes_not_saved", f"the nodes file {self.path} cannot be written ({error})") from None
+        self.nodes = nodes
+
+    # --- pairing
+
+    def code(self, data):
+        """A new pairing code. Only the secret made from it is kept, for ten minutes."""
+        name = keys.label(data["name"], "which machine the code is for") if data.get("name") else None
+        code = new_code()
+        with self.changed:
+            self.codes = [kept for kept in self.codes if kept[1] > time.monotonic()][-9:]
+            self.codes.append((secret(self.network.password(self.fingerprint), code),
+                               time.monotonic() + CODE_LIFE, name))
+        return {"code": code, "expires_in_s": CODE_LIFE, "port": self.network.port, "fingerprint": self.fingerprint,
+                "password": self.network.has_password}
+
+    def join(self, data):
+        """(status, answer) for a machine that wants in. It proves a code, which works once, or, when the
+        host has a network password, that password alone: then it waits for the administrator's click."""
+        nonce, given, name = data.get("nonce"), data.get("proof"), keys.label(data.get("name"), "which machine this is")
+        if not isinstance(nonce, str) or not 16 <= len(nonce) <= 128:
+            raise Error(400, "invalid_body", "« nonce » is a random text of 16 signs at least")
+        spec = self.network.spec()
+        with self.changed:
+            now = time.monotonic()
+            self.codes = [kept for kept in self.codes if kept[1] > now]
+            self.asking = {n: a for n, a in self.asking.items() if now - a["at"] < AWAY}
+            used = next((kept for kept in self.codes if same(given, proof(kept[0], "node", nonce, name))), None)
+            of = used[0] if used else None
+            if not used and self.network.has_password:
+                alone = secret(self.network.password(self.fingerprint), "")
+                of = alone if same(given, proof(alone, "node", nonce, name)) else None
+            if not of:
+                raise Error(403, "pairing_refused", "this code is wrong, already used or older than ten minutes, "
+                            "or the network password is missing or wrong")
+            said = data.get("capabilities") if isinstance(data.get("capabilities"), dict) else {}
+            if said.get("spec") != spec:
+                raise Error(409, "spec_mismatch", f"this host speaks version {spec} of the "
+                            f"interface and {name} version {said.get('spec')}: update the older one")
+            if not used:
+                waiting = self.asking.setdefault(nonce, {"name": name, "accepted": False, "capabilities": said})
+                waiting["at"] = now
+                if not waiting["accepted"]:
+                    return 202, {"status": "asking"}
+            name = used and used[2] or name
+            key = keys.make(keys.NODE)
+            node = Node(short_name(name, self.nodes), name, keys.digest(key), time.strftime("%Y-%m-%d"),
+                        cards_of(data.get("models")))
+            node.capabilities, node.seen = said, now
+            self.save(dict(self.nodes, **{node.id: node}))
+            if used:
+                self.codes.remove(used)
+            self.asking.pop(nonce, None)
+        print(f"network: {node.name} is paired", flush=True)
+        return 200, {"node": node.id, "name": node.name, "key": key, "status": "online", "heartbeat_s": BEAT,
+                     "proof": proof(of, "host", nonce, node.id, key)}
+
+    def accept(self, ident):
+        """One click for a machine that proved the network password."""
+        with self.changed:
+            for nonce, waiting in self.asking.items():
+                if nonce[:12] == ident:
+                    waiting["accepted"] = True  # it asks again within seconds, and gets its key then
+                    return {"accepted": waiting["name"]}
+        raise Error(404, "node_not_found", "no machine is waiting under this name")
+
+    def known(self, headers):
+        """The node a request's key belongs to."""
+        sha = keys.digest(keys.bearer(headers))
+        for node in list(self.nodes.values()):
+            if hmac.compare_digest(node.sha256, sha):
+                return node
+        raise Error(401, "invalid_api_key", "missing or wrong key")
+
+    def beat(self, node, data):
+        """A sign of life: what the node says of itself now."""
+        rtt = data.get("rtt_ms")
+        with self.changed:
+            if self.nodes.get(node.id) is not node:  # revoked meanwhile
+                raise Error(401, "invalid_api_key", "missing or wrong key")
+            node.seen, node.rtt_ms = time.monotonic(), rtt if isinstance(rtt, (int, float)) else None
+            if isinstance(data.get("capabilities"), dict):
+                node.capabilities = data["capabilities"]
+            if isinstance(data.get("models"), list):
+                before, node.models = node.models, cards_of(data["models"])
+                if {n: m["channels"] for n, m in before.items()} != {n: m["channels"] for n, m in node.models.items()}:
+                    try:  # only a change of models is worth a write
+                        self.save(self.nodes)
+                    except Error as error:
+                        print(f"echec : {error.message}", flush=True)
+            self.changed.notify_all()
+        return {"status": "online", "heartbeat_s": BEAT}
+
+    # --- lines
+
+    def keep(self, node, line):
+        """A new line of a node, ready for a request."""
+        with self.changed:
+            if self.nodes.get(node.id) is node and len(node.idle) + len(node.busy) < MOST_LINES + LINES:
+                node.idle.append(line)
+                return self.changed.notify_all()
+        tls.cut(line)
+
+    def take(self, node):
+        """An idle line that still holds, waiting a little for one when all are busy."""
+        end = time.monotonic() + WAIT_LINE
+        with self.changed:
+            while node.online and self.nodes.get(node.id) is node:
+                while node.idle:
+                    line = node.idle.popleft()
+                    try:  # a node says nothing on an idle line: something to read is its end
+                        holds = not select.select([line], [], [], 0)[0]
+                    except (OSError, ValueError):
+                        holds = False
+                    if holds:
+                        node.busy.add(line)
+                        return line
+                    tls.cut(line)
+                left = end - time.monotonic()
+                if left <= 0:
+                    raise Error(503, "node_offline", f"{node.name} is paired but opened no line in {WAIT_LINE} s: it is "
+                                "busy, or the network between them is failing")
+                self.changed.wait(left)
+        raise self.away(node)
+
+    def release(self, node, line, whole):
+        with self.changed:
+            held = line in node.busy
+            node.busy.discard(line)
+            if whole and held:
+                node.idle.append(line)
+                return self.changed.notify_all()
+        tls.cut(line)
+
+    @staticmethod
+    def cut(node):
+        """Closes the lines of a node. A request that waits on one fails at once instead of waiting."""
+        for line in [*node.idle, *node.busy]:
+            tls.cut(line)
+        node.idle.clear()
+
+    @staticmethod
+    def away(node):
+        since = "" if node.seen is None else f", last heard {round(time.monotonic() - node.seen)} s ago"
+        return Error(503, "node_offline", f"{node.name} is not connected{since}")
+
+    def watch(self):
+        """A machine that falls asleep or loses its network says nothing: its silence is what tells."""
+        while not self.stopped.wait(2):
+            with self.changed:
+                for node in self.nodes.values():
+                    if not node.online and (node.idle or node.busy):
+                        self.cut(node)
+
+    def ask(self, node, method, path, body=None, mime="application/json", timeout=connections.SHORT):
+        """Sends a node a request on one of its lines, and returns its open answer."""
+        started = time.monotonic()
+        while True:
+            line = self.take(node)
+            try:
+                client = http.client.HTTPConnection("node")
+                client.auto_open, client.sock = 0, line  # this line or nothing
+                line.settimeout(timeout)
+                client.request(method, path, body, {"Content-Type": mime} if body is not None else {})
+                response = client.getresponse()
+                break
+            except (OSError, ValueError, http.client.HTTPException) as error:
+                self.release(node, line, False)
+                # A line that closed as it was taken: nothing was done with the request, another serves it.
+                if isinstance(error, socket.timeout) or time.monotonic() - started > 1:
+                    raise (lost(node, error) if node.online else self.away(node)) from None
+        answer = Answer(self, node, line, response)
+        if response.status < 400:
+            return answer
+        with answer:  # a node is a MoaWee: its refusals are already said as they should be
+            try:
+                said = json.loads(answer.read())["error"]
+                error = Error(response.status, str(said["code"]), str(said["message"]), said.get("type"))
+            except (ValueError, LookupError, TypeError, AttributeError):
+                error = Error(502, "node_lost", f"{node.name} answered HTTP {response.status}")
+        raise error
+
+    # --- what connections.Connections offers, for the gateway
+
+    def all(self):
+        return self.nodes
+
+    def find(self, name):
+        """(node, its model's name) for a name as clients give it, on a node that is there if one is."""
+        name = str(name).strip().lower()
+        found = [(node, model) for node in list(self.nodes.values()) for model in node.models if model.lower() == name]
+        found.sort(key=lambda one: (not one[0].online, one[0].models[one[1]].get("loaded") is not True))
+        return (found[0][0].entry, found[0][1]) if found else None
+
+    def listed(self, channel=None):
+        """(node, model entry, its channels) for each model of the nodes that are there, once each."""
+        found, given = [], set()
+        for node in sorted(list(self.nodes.values()), key=lambda node: node.id):
+            for name, card in node.models.items() if node.online else ():
+                if name not in given and card["channels"] and (channel is None or channel in card["channels"]):
+                    given.add(name)
+                    loaded = card.get("loaded")
+                    found.append((node.entry, {"id": name, "loaded": loaded if type(loaded) is bool else None,
+                                               "card": card}, card["channels"]))
+        return found
+
+    def channels_of(self, entry, model):
+        node = self.nodes.get(entry["id"])
+        return node.models.get(model, {}).get("channels", []) if node else []
+
+    def loaded(self, entry, model):
+        node = self.nodes.get(entry["id"])
+        return bool(node and node.online and node.models.get(model, {}).get("loaded") is True)
+
+    def lists(self, entry, model):
+        node = self.get(entry["id"])
+        if not node.online:
+            raise self.away(node)
+        return model in node.models
+
+    def open(self, entry, path, body=None, mime="application/json", timeout=connections.SHORT, root=None):
+        return self.ask(self.get(entry["id"]), "GET" if body is None else "POST", "/v1" + path, body, mime, timeout)
+
+    # --- administration
+
+    def get(self, ident):
+        node = self.nodes.get(ident)
+        if not node:
+            raise Error(404, "node_not_found", f"this host has no node « {ident} »")
+        return node
+
+    def cards(self):
+        """Every node, then the machines that ask to join and those only heard at home."""
+        now = time.monotonic()
+        with self.changed:
+            asking = [{"id": nonce[:12], "name": waiting["name"], "status": "asking",
+                       "capabilities": waiting["capabilities"]}
+                      for nonce, waiting in self.asking.items() if now - waiting["at"] < AWAY]
+            heard = [{"name": one["name"], "address": address, "status": "detected",
+                      "last_seen_s": round(now - one["at"])}
+                     for address, one in self.heard.items() if now - one["at"] < CODE_LIFE]
+            return {"nodes": [node.card() for node in self.nodes.values()], "asking": asking, "detected": heard}
+
+    def rename(self, ident, data):
+        with self.changed:
+            node, before = self.get(ident), self.get(ident).name
+            node.name = keys.label(data.get("name"), "how to show the node")
+            try:
+                self.save(self.nodes)
+            except Error:
+                node.name = before
+                raise
+            return node.card()
+
+    def revoke(self, ident):
+        """Its key stops working and its lines are cut: at once, and nobody else is concerned."""
+        with self.changed:
+            node = self.get(ident)
+            self.save({other: kept for other, kept in self.nodes.items() if other != ident})
+            self.cut(node)
+            self.changed.notify_all()
+        return {"revoked": ident}
+
+    # --- the encrypted port
+
+    def handler(self):
+        """What answers on the encrypted port: the nodes' routes, and nothing else."""
+        host = self
+
+        class Door(BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+            timeout = 60
+            disable_nagle_algorithm = True
+
+            def log_message(self, *args):
+                pass
+
+            def version_string(self):
+                return "MoaWee"
+
+            def body(self):
+                try:
+                    size = int(self.headers.get("Content-Length", ""))
+                except ValueError:
+                    size = 0
+                if not 0 < size <= MAX_BODY:
+                    raise Error(413, "body_too_large", "a JSON body is expected, not too long")
+                try:
+                    data = json.loads(self.rfile.read(size))
+                except ValueError:
+                    data = None
+                if not isinstance(data, dict):
+                    raise Error(400, "invalid_body", "a JSON object is expected")
+                return data
+
+            def give(self, status, answer):
+                answer = json.dumps(answer).encode()
+                self.send_response(status)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(answer)))
+                if self.close_connection:
+                    self.send_header("Connection", "close")
+                self.end_headers()
+                self.wfile.write(answer)
+
+            def do_POST(self):
+                if host.stopped.is_set():  # no longer a host: a node that is still connected finds out
+                    return tls.cut(self.connection)
+                try:
+                    if self.path == "/moawee/v1/link/join":  # the only one that needs no key
+                        return self.give(*host.join(self.body()))
+                    node = host.known(self.headers)
+                    if self.path == "/moawee/v1/link/heartbeat":
+                        return self.give(200, host.beat(node, self.body()))
+                    if self.path == "/moawee/v1/link/leave":
+                        return self.give(200, host.revoke(node.id))
+                    if self.path != "/moawee/v1/link/line":
+                        raise Error(404, "not_found", "unknown path")
+                    self.send_response(101)
+                    self.send_header("Connection", "Upgrade")
+                    self.send_header("Upgrade", "moawee-line")
+                    self.end_headers()
+                    self.close_connection = True
+                    self.connection.kept = lambda line: host.keep(node, line)
+                except Error as error:
+                    self.refuse(error)
+                except Exception as error:  # an unexpected request must not go without an answer
+                    print(f"echec : {type(error).__name__}: {error}", flush=True)
+                    self.refuse(Error(500, "internal_error", "internal error"))
+
+            def refuse(self, error):
+                self.close_connection = True  # the body may not have been read
+                try:
+                    self.give(error.http, {"error": error.body()})
+                except OSError:
+                    pass
+
+            def do_GET(self):
+                self.refuse(Error(401, "invalid_api_key", "missing or wrong key"))
+
+            do_PUT = do_PATCH = do_DELETE = do_HEAD = do_OPTIONS = do_GET
+        return Door
+
+    # --- being found at home
+
+    def be_found(self):
+        """Answers the machines that look for a host at home. Nothing secret is said, and being heard
+        gives no right: only pairing does."""
+        try:
+            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as door:
+                door.bind((self.network.address, self.network.port))
+                door.settimeout(1)
+                while not self.stopped.is_set():
+                    try:
+                        question, address = door.recvfrom(2000)
+                        said = json.loads(question)
+                        if said.get("moawee") != "looking for a host" or not connections.is_local(address[0]):
+                            continue
+                        with self.changed:
+                            if len(self.heard) >= 50:
+                                self.heard.pop(min(self.heard, key=lambda one: self.heard[one]["at"]))
+                            self.heard[address[0]] = {"name": str(said.get("name"))[:60], "at": time.monotonic()}
+                        door.sendto(json.dumps({"moawee": "host", "name": self.network.name, "port": self.network.port,
+                                                "fingerprint": self.fingerprint}).encode(), address)
+                    except (OSError, ValueError, AttributeError):  # silence, or nothing for us
+                        pass
+        except OSError as error:
+            print(f"network: this host cannot be found by itself ({error}): nodes need its address", flush=True)
+
+
+class Elsewhere:
+    """The connections of a machine and its nodes, as one. A name both have is the connection's."""
+
+    def __init__(self, relies, host):
+        self.relies, self.host = relies, host
+
+    def side(self, entry):
+        return self.host if entry.get("node") else self.relies
+
+    def all(self):
+        return {**self.host.all(), **self.relies.all()}
+
+    def find(self, name):
+        return self.relies.find(name) or self.host.find(name)
+
+    def listed(self, channel=None):
+        own = self.relies.listed(channel)
+        given = {f"{connection['id']}/{model['id']}" for connection, model, _ in own}
+        return own + [one for one in self.host.listed(channel) if one[1]["id"] not in given]
+
+    def channels_of(self, entry, model):
+        return self.side(entry).channels_of(entry, model)
+
+    def loaded(self, entry, model):
+        return self.side(entry).loaded(entry, model)
+
+    def lists(self, entry, model):
+        return self.side(entry).lists(entry, model)
+
+    def open(self, entry, *arguments, **named):
+        return self.side(entry).open(entry, *arguments, **named)
+
+
+# ---------------------------------------------------------------- the node
+
+def post(sock, path, data, key=None):
+    """(status, JSON answer) of one request to a host, on an open connection that stays open."""
+    client = http.client.HTTPConnection("host")
+    client.auto_open, client.sock = 0, sock
+    client.request("POST", path, json.dumps(data).encode(),
+                   {"Content-Type": "application/json", **({"Authorization": "Bearer " + key} if key else {})})
+    response = client.getresponse()
+    answer = json.loads(response.read(MAX_BODY))
+    if not isinstance(answer, dict):
+        raise ValueError("not a MoaWee host")
+    return response.status, answer
+
+
+def look(name, port=PORT, seconds=1.5):
+    """The hosts that answer at home, one per key. The question goes to every network of the machine."""
+    question = json.dumps({"moawee": "looking for a host", "name": name}).encode()
+    try:
+        own = {found[4][0] for found in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET)}
+    except OSError:
+        own = set()
+    # Where the system does not say its addresses (a phone), the broadcast goes out by the default network.
+    targets = {"255.255.255.255", *(address.rpartition(".")[0] + ".255" for address in own
+                                    if connections.is_local(address) and not address.startswith("127."))}
+    found = {}
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
+        for target in targets:
+            try:
+                sock.sendto(question, (target, port))
+            except OSError:
+                pass
+        end = time.monotonic() + seconds
+        while time.monotonic() < end:
+            sock.settimeout(max(0.01, end - time.monotonic()))
+            try:
+                answer, address = sock.recvfrom(2000)
+                said = json.loads(answer)
+                if said.get("moawee") == "host" and re.fullmatch(r"[0-9a-f]{64}", str(said.get("fingerprint"))):
+                    found.setdefault(said["fingerprint"], {
+                        "name": str(said.get("name"))[:60], "address": address[0], "port": int(said["port"]),
+                        "fingerprint": said["fingerprint"]})
+            except (OSError, ValueError, LookupError, TypeError, AttributeError):
+                pass
+    return list(found.values())
+
+
+class Link:
+    """A node's side: its sign of life, and the lines on which its host's requests come in."""
+
+    def __init__(self, network):
+        self.network, self.host = network, dict(network.settings["host"])
+        self.status, self.why = "connecting", None
+        self.stopped = threading.Event()
+        self.lock = threading.Lock()
+        self.open, self.free = set(), 0  # every line, and how many wait for a request or are being opened
+        self.said = None                 # what the machine says of itself, read apart: an engine may be slow
+        self.handler = self.answering(network.handler)
+        for work in (self.describe, self.live):
+            threading.Thread(target=work, daemon=True).start()
+
+    def answering(self, handler):
+        """The gateway's own handler, on a line: it tells when the line is taken, for another to be opened."""
+        link = self
+
+        class Line(handler):
+            timeout = IDLE
+            disable_nagle_algorithm = True
+
+            def parse_request(self):
+                self.taken = True
+                link.count(-1)
+                return super().parse_request()
+
+            def handle_one_request(self):
+                self.taken = False
+                try:
+                    super().handle_one_request()
+                finally:
+                    if self.taken:
+                        link.count(+1)
+        return Line
+
+    def count(self, change):
+        with self.lock:
+            self.free += change
+        if change < 0:
+            self.supply()
+
+    def supply(self):
+        """Opens lines until enough of them wait."""
+        while True:
+            with self.lock:
+                if self.stopped.is_set() or self.free >= LINES or len(self.open) >= MOST_LINES:
+                    return
+                self.free += 1
+                place = object()
+                self.open.add(place)
+            threading.Thread(target=self.line, args=(place,), daemon=True).start()
+
+    def connect(self):
+        return tls.connect(self.host["address"], self.host["port"], self.host["fingerprint"])
+
+    def line(self, place):
+        """One line, from its opening to its end."""
+        sock, started = None, time.monotonic()
+        try:
+            sock = self.connect()
+            sock.sendall(("POST /moawee/v1/link/line HTTP/1.1\r\nHost: host\r\nConnection: Upgrade\r\n"
+                          f"Upgrade: moawee-line\r\nAuthorization: Bearer {self.host['key']}\r\n"
+                          "Content-Length: 0\r\n\r\n").encode())
+            head = b""  # sign by sign: what follows is already the host's first request
+            while not head.endswith(b"\r\n\r\n") and len(head) < 4000:
+                sign = sock.recv(1)
+                if not sign:
+                    raise ConnectionError("the host closed the line")
+                head += sign
+            if head.split(b" ")[1:2] != [b"101"]:
+                raise ConnectionError("the host refused the line")
+            with self.lock:
+                if self.stopped.is_set():
+                    raise ConnectionError("the node left its host")
+                self.open.add(sock)
+                self.open.discard(place)
+            self.handler(sock, ("host", 0), self)
+            tls.finish(sock)
+        except Exception as error:  # whatever a line runs into, the next sign of life opens another
+            if sock:
+                tls.cut(sock)
+            if not isinstance(error, (OSError, ValueError)):
+                print(f"echec : line: {type(error).__name__}: {error}", flush=True)
+        finally:
+            with self.lock:
+                self.open -= {place, sock}
+                self.free -= 1
+            if time.monotonic() - started > 1:  # its end was not a refusal: another takes its place now
+                self.supply()
+
+    def cut(self):
+        with self.lock:
+            lines = [line for line in self.open if isinstance(line, socket.socket)]
+        for line in lines:
+            tls.cut(line)
+
+    def describe(self):
+        while not self.stopped.is_set():
+            try:
+                self.said = self.network.describe()
+            except Exception as error:
+                print(f"echec : profile: {type(error).__name__}: {error}", flush=True)
+            self.stopped.wait(BEAT)
+
+    def live(self):
+        """A sign of life every BEAT seconds, for ever. Without an answer the lines are given up, since a
+        host that restarted knows none of them, and the host is looked for: its address may have changed."""
+        sock, failed, rtt = None, 0, None
+        while not self.stopped.is_set():
+            if self.said is None:  # the first profile
+                self.stopped.wait(0.1)
+                continue
+            try:
+                if not sock:
+                    sock = self.connect()
+                started = time.monotonic()
+                capabilities, models = self.said
+                status, answer = post(sock, "/moawee/v1/link/heartbeat",
+                                      {"capabilities": capabilities, "models": models, "rtt_ms": rtt}, self.host["key"])
+                if status == 401:  # nothing opens by itself: the machine stays closed until it leaves
+                    self.status, self.why = "revoked", "the host no longer accepts this machine"
+                    print("network: the host revoked this machine", flush=True)
+                    self.cut()
+                    return tls.finish(sock)
+                if status != 200:
+                    raise ConnectionError(f"the host answered {status}")
+                rtt = round((time.monotonic() - started) * 1000, 1)
+                if self.status != "online":
+                    print(f"network: connected to {self.host['name']}", flush=True)
+                self.status, self.why, failed = "online", None, 0
+                self.supply()
+                self.stopped.wait(BEAT)
+            except (OSError, ValueError, http.client.HTTPException) as error:
+                if sock:
+                    tls.cut(sock)
+                sock, failed = None, failed + 1
+                self.status, self.why = "unreachable", str(error) or type(error).__name__
+                if failed > 1:  # once is the end of an idle connection
+                    self.cut()
+                    self.search()
+                self.stopped.wait(min(2 ** failed, BEAT))
+        if sock:
+            tls.finish(sock)
+
+    def search(self):
+        """The host may have another address: whoever answers with its key is it."""
+        try:
+            for found in look(self.network.name, self.network.port):
+                if found["fingerprint"] == self.host["fingerprint"] and (
+                        (found["address"], found["port"]) != (self.host["address"], self.host["port"])):
+                    self.host.update(address=found["address"], port=found["port"])
+                    self.network.keep(host=dict(self.host))
+        except (OSError, Error) as error:
+            print(f"echec : {error}", flush=True)
+
+    def leave(self):
+        """Tells the host, if it answers, and stops."""
+        self.stopped.set()
+        self.cut()
+        if self.status == "revoked":
+            return
+        try:
+            sock = self.connect()
+            try:
+                post(sock, "/moawee/v1/link/leave", {"leave": True}, self.host["key"])
+            finally:
+                tls.finish(sock)
+        except (OSError, ValueError, http.client.HTTPException):
+            pass  # it will show the node as offline until it is revoked there
+
+    def card(self):
+        return {"name": self.host["name"], "address": self.host["address"], "port": self.host["port"],
+                "node": self.host["node"], "status": self.status, "error": self.why}
+
+
+# ---------------------------------------------------------------- the machine
+
+class Network:
+    """The place of this machine in the network: alone, a host, or a node."""
+
+    def __init__(self, folder, handler, describe, shared_key="", address="0.0.0.0", port=None):
+        """`handler`: the gateway's request handler. `describe`: gives what the machine says of itself,
+        (its capabilities, the list of its models)."""
+        self.folder, self.handler, self.describe = Path(folder) / "network", handler, describe
+        self.address, self.port = address, PORT if port is None else port
+        self.path = self.folder / "network.json"
+        self.keys = keys.Keys(self.folder / "keys.json", shared_key)
+        self.lock = threading.RLock()
+        self.host = self.link = None
+        self.trying = None  # a pairing that waits for a click on the host
+        self.settings = {}
+        try:
+            self.settings = dict(json.loads(self.path.read_text(encoding="utf-8")))
+            self.role = self.settings.get("role", "standalone")
+            if self.role not in ROLES or self.role == "node" and not all(
+                    self.settings["host"].get(field) for field in ("address", "port", "fingerprint", "key")):
+                raise ValueError("wrong role")
+        except FileNotFoundError:
+            self.role = "standalone"
+        except (OSError, ValueError, LookupError, TypeError, AttributeError) as error:
+            # It may have been a node, closed to everyone: it does not open because its file is damaged.
+            sys.exit(f"the network file {self.path} cannot be read ({type(error).__name__}: {error}): repair it, "
+                     "or delete it for a machine on its own")
+
+    @property
+    def name(self):
+        return self.settings.get("name") or re.sub(r"\.(local|lan|home)$", "", socket.gethostname()) or "moawee"
+
+    @property
+    def has_password(self):
+        return bool(self.settings.get("password"))
+
+    def password(self, fingerprint):
+        """The stretched network password; without one, the same work on nothing."""
+        return self.settings.get("password") or stretch("", fingerprint)
+
+    def spec(self):
+        return self.describe()[0].get("spec")
+
+    def keep(self, **changes):
+        """Writes the settings; None removes one."""
+        with self.lock:
+            settings = {field: value for field, value in dict(self.settings, **changes).items() if value is not None}
+            try:
+                keys.write_private(self.path, settings)
+            except OSError as error:
+                raise Error(500, "network_not_saved", f"{self.path} cannot be written ({error})") from None
+            self.settings, self.role = settings, settings.get("role", "standalone")
+
+    def start(self):
+        """Takes the place kept in the settings, when the gateway starts. A host whose port cannot be
+        opened serves alone rather than not at all, and says so."""
+        try:
+            if self.role == "host":
+                self.host = self.be_host()
+            elif self.role == "node":
+                self.link = Link(self)
+        except Error as error:
+            print(f"network: {error.message}", flush=True)
+
+    def be_host(self):
+        try:
+            return Host(self)
+        except OSError as error:
+            raise Error(503, "port_unavailable",
+                        f"the encrypted port {self.port} cannot be opened ({error})") from None
+
+    def stop(self):
+        with self.lock:
+            if self.host:
+                self.host.close()
+            if self.link:
+                self.link.stopped.set()
+                self.link.cut()
+            self.host = self.link = None
+
+    # --- what the gateway asks
+
+    def check(self, handler, admin=False):
+        """Lets a request through, or raises its refusal. A node answers its host and itself only."""
+        if from_host(handler):
+            return
+        if self.role == "node" and not this_machine(handler):
+            raise Error(403, "node_only", "this machine is a node: it serves its host only, ask the host")
+        self.keys.check(handler.headers, admin)
+
+    def elsewhere(self, relies):
+        """The models served elsewhere: the connections alone, or with the nodes when there are some."""
+        return Elsewhere(relies, self.host) if self.host and self.host.nodes else relies
+
+    def about(self):
+        if self.role == "host":
+            return {"role": "host", "nodes": len(self.host.nodes) if self.host else 0}
+        return {"role": "node"} if self.role == "node" else {}
+
+    def route(self, method, path):
+        """What answers one of MoaWee's routes about keys, nodes and the network, or None."""
+        parts = [unquote(part) for part in path.strip("/").split("/")]
+        if parts[:2] != ["moawee", "v1"]:
+            return None
+        parts = parts[2:]
+        one = parts[1] if len(parts) > 1 else None
+        found = {
+            ("GET", "keys"): lambda data: self.keys.cards(),
+            ("POST", "keys"): self.keys.add,
+            ("DELETE", "keys", one): lambda data: self.keys.remove(one),
+            ("GET", "network"): lambda data: self.card(),
+            ("PUT", "network"): self.change,
+            ("GET", "network", "hosts"): lambda data: {"hosts": look(self.name, self.port)},
+            ("POST", "network", "join"): self.join,
+            ("POST", "network", "leave"): lambda data: self.leave(),
+            ("GET", "nodes"): lambda data: self.hosting().cards(),
+            ("POST", "nodes", "codes"): lambda data: self.become_host().code(data),
+            ("PATCH", "nodes", one): lambda data: self.hosting().rename(one, data),
+            ("DELETE", "nodes", one): lambda data: self.hosting().revoke(one),
+            ("POST", "nodes", one, "accept"): lambda data: self.hosting().accept(one),
+        }.get((method, *parts))
+        if not found:
+            return None
+
+        def answer(handler):
+            if not this_machine(handler):
+                raise Error(403, "local_only", "keys and nodes are managed from the machine itself only: "
+                                               "use its administration page")
+            if handler.headers.get("Content-Length", "0").strip() == "0":
+                data = {}
+            else:
+                data = handler.json()
+            handler.corps_lu = True
+            handler.envoyer(200, found(data))
+        return answer
+
+    # --- administration
+
+    def card(self):
+        return {"role": self.role, "name": self.name, "port": self.port, "has_password": self.has_password,
+                "fingerprint": self.host.fingerprint if self.host else None,
+                "host": self.link.card() if self.link else None, "joining": self.trying}
+
+    def hosting(self):
+        if not self.host:
+            raise Error(409, "not_a_host", "this machine is not a host" if self.role != "host" else
+                        "this host could not open its encrypted port: see its log")
+        return self.host
+
+    def become_host(self):
+        """The first pairing code makes a machine a host: its encrypted port opens then, not before."""
+        with self.lock:
+            if self.role == "node":
+                raise Error(409, "already_a_node", "this machine is a node, and a node has no nodes: "
+                                                   "let it leave its host first")
+            if not self.host:
+                host = self.be_host()
+                try:
+                    self.keep(role="host")
+                except Error:
+                    host.close()
+                    raise
+                self.host = host
+            return self.host
+
+    def change(self, data):
+        """The machine's name, whether it is a host, and its network password (null removes it)."""
+        unknown = sorted(set(data) - {"name", "role", "password"})
+        if unknown or not data:
+            raise Error(400, "invalid_body", "expected: « name », « role » (host or standalone) and/or « password »")
+        name = keys.label(data["name"], "how the other machines see this one") if "name" in data else None
+        role, password = data.get("role"), data.get("password")
+        if role not in (None, "host", "standalone"):
+            raise Error(400, "invalid_body", "« role » is host or standalone: a machine becomes a node by joining")
+        if password is not None and (not isinstance(password, str) or len(password) < 12):
+            raise Error(400, "password_too_short", "the network password has 12 signs at least: a machine that "
+                        "poses as this host could try to guess it at leisure")
+        with self.lock:
+            if self.role == "node" and (role or "password" in data):
+                raise Error(409, "already_a_node", "this machine is a node: let it leave its host first")
+            if role == "standalone" and self.host and self.host.nodes:
+                raise Error(409, "has_nodes", "this host still has nodes: revoke them first")
+            if name:
+                self.keep(name=name)
+            if role == "host" or password:
+                self.become_host()
+            if "password" in data:
+                self.keep(password=stretch(password, self.hosting().fingerprint) if password else None)
+            if role == "standalone":
+                if self.host:
+                    self.host.close()
+                self.host = None
+                self.keep(role=None, password=None)
+            return self.card()
+
+    def join(self, data):
+        """Pairs this machine with a host, by a code and, if the host has one, its network password. The
+        password alone asks the host's administrator, and the answer comes later."""
+        code, password = data.get("code") or "", data.get("password") or ""
+        name = keys.label(data.get("name") or self.name, "how the host shows this machine")
+        if not (isinstance(code, str) and isinstance(password, str) and (code.strip() or password)):
+            raise Error(400, "invalid_body", "« code » is the pairing code the host gave, such as J7KQ-2M9X-TR4C")
+        with self.lock:
+            if self.role != "standalone":
+                raise Error(409, "already_paired", "this machine is a host" if self.role == "host" else
+                            "this machine is already a node: let it leave its host first")
+            if self.trying and self.trying["status"] == "asking":
+                raise Error(409, "already_asking", "this machine is already waiting for a host's answer")
+            if data.get("address"):
+                address, port = split_address(data["address"])
+            else:
+                found = look(name, self.port)
+                if len(found) != 1:
+                    raise Error(404, "host_not_found", "no host answered on this network: give its address" if not found
+                                else "several hosts answered, give the address of one: "
+                                + ", ".join(f"{one['name']} ({one['address']}:{one['port']})" for one in found))
+                address, port = found[0]["address"], found[0]["port"]
+            nonce = secrets.token_hex(16)
+            answer = self.knock(address, port, name, code, password, nonce)
+            if not answer:
+                self.trying = {"status": "asking", "address": address, "port": port}
+                threading.Thread(target=self.wait_for_the_click, args=(address, port, name, password, nonce),
+                                 daemon=True).start()
+                return self.trying
+            return self.card()
+
+    def knock(self, address, port, name, code, password, nonce):
+        """One try at a host's door: true once paired, false while its administrator has not answered."""
+        try:
+            sock = tls.connect(address, port)
+        except OSError as error:
+            raise Error(502, "host_unreachable", f"no host answers at {address}:{port} "
+                        f"({str(error) or type(error).__name__})") from None
+        try:
+            of = secret(stretch(password, sock.fingerprint), code)
+            capabilities, models = self.describe()
+            status, answer = post(sock, "/moawee/v1/link/join",
+                                  {"nonce": nonce, "name": name, "proof": proof(of, "node", nonce, name),
+                                   "capabilities": capabilities, "models": models})
+            if status == 202:
+                return False
+            if status != 200:
+                said = answer.get("error") if isinstance(answer.get("error"), dict) else {}
+                raise Error(status if 400 <= status < 600 else 502, str(said.get("code", "pairing_refused")),
+                            str(said.get("message", f"the host answered HTTP {status}")))
+            if not same(answer.get("proof"), proof(of, "host", nonce, answer.get("node"), answer.get("key"))):
+                raise Error(403, "wrong_host", f"what answers at {address}:{port} does not know the code: it is not "
+                            "your host. Nothing was paired.")
+            with self.lock:
+                self.keep(role="node", name=answer["name"], host={
+                    "name": f"{address}:{port}", "address": address, "port": port, "fingerprint": sock.fingerprint,
+                    "node": answer["node"], "key": answer["key"]})
+                self.link = Link(self)
+            return True
+        except (OSError, ValueError, LookupError, http.client.HTTPException) as error:
+            raise Error(502, "host_unreachable", f"what answers at {address}:{port} is not a MoaWee host "
+                        f"({str(error) or type(error).__name__})") from None
+        finally:
+            tls.finish(sock)
+
+    def wait_for_the_click(self, address, port, name, password, nonce):
+        end = time.monotonic() + CODE_LIFE
+        while time.monotonic() < end and self.role == "standalone":
+            time.sleep(ASK_AGAIN)
+            try:
+                if self.knock(address, port, name, "", password, nonce):
+                    self.trying = None
+                    return
+            except Error as error:
+                if error.code != "host_unreachable":
+                    self.trying = {"status": "refused", "address": address, "port": port, "error": error.message}
+                    return
+        self.trying = {"status": "refused", "address": address, "port": port, "error": "nobody accepted in time"}
+
+    def leave(self):
+        """A node is a machine of its own again. It opens to the home network when its gateway restarts."""
+        with self.lock:
+            if self.role != "node":
+                raise Error(409, "not_a_node", "this machine has no host to leave")
+            link = self.link
+            self.keep(role=None, host=None)
+            self.link = None
+        if link:
+            link.leave()
+        return self.card()
+
+
+# ---------------------------------------------------------------- the command
+
+def command(arguments):
+    """Asks the gateway of this machine, as the administration page does."""
+    import argparse
+    import getpass
+    parser = argparse.ArgumentParser(prog="network.py", description="The network of MoaWee machines.")
+    actions = parser.add_subparsers(dest="action", required=True)
+    actions.add_parser("status", help="this machine's role, its host or its nodes")
+    code = actions.add_parser("code", help="on the host: a pairing code")
+    code.add_argument("name", nargs="?", help="a name for the machine that will use it")
+    join = actions.add_parser("join", help="on the machine that becomes a node")
+    join.add_argument("code")
+    join.add_argument("address", nargs="?", help="the host's address, looked for at home when it is not given")
+    join.add_argument("--name", help="how the host shows this machine")
+    join.add_argument("--password", action="store_true", help="the host has a network password: it is asked for")
+    actions.add_parser("revoke", help="on the host: a node's key stops working").add_argument("node")
+    actions.add_parser("leave", help="this machine has no host any more")
+    asked = parser.parse_args(arguments)
+
+    def ask(method, path, data=None):
+        request = urllib.request.Request(
+            f"http://127.0.0.1:{os.environ.get('MOAWEE_PORT', '8884')}/moawee/v1/{path}", method=method,
+            data=None if data is None else json.dumps(data).encode(), headers={"Content-Type": "application/json"})
+        if os.environ.get("MOAWEE_CLE"):
+            request.add_header("Authorization", "Bearer " + os.environ["MOAWEE_CLE"])
+        try:
+            with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(request, timeout=60) as answer:
+                return json.loads(answer.read())
+        except urllib.error.HTTPError as error:
+            try:
+                sys.exit(json.loads(error.read())["error"]["message"])
+            except (ValueError, LookupError, TypeError):
+                sys.exit(f"the gateway answered HTTP {error.code}")
+        except OSError as error:
+            sys.exit(f"the gateway of this machine does not answer ({error}): start it first")
+
+    if asked.action == "code":
+        said = ask("POST", "nodes/codes", {"name": asked.name} if asked.name else {})
+        print(f"{said['code']}\nValid {said['expires_in_s'] // 60} minutes, once. On the other machine:\n"
+              f"    python3 network.py join {said['code']}{' --password' if said['password'] else ''}")
+    elif asked.action == "join":
+        password = getpass.getpass("Network password: ") if asked.password else None
+        said = ask("POST", "network/join", {field: value for field, value in {
+            "code": asked.code, "address": asked.address, "name": asked.name, "password": password}.items() if value})
+        print(f"Paired with {said['host']['address']} as « {said['host']['node']} ».")
+    elif asked.action == "revoke":
+        ask("DELETE", f"nodes/{asked.node}")
+        print(f"{asked.node} is no longer a node of this host.")
+    elif asked.action == "leave":
+        ask("POST", "network/leave")
+        print("This machine is on its own. Restart its gateway to open it to the home network.")
+    else:
+        said = ask("GET", "network")
+        print(f"{said['name']}: {said['role']}")
+        if said["host"]:
+            print(f"  host {said['host']['address']}:{said['host']['port']}, {said['host']['status']}"
+                  + (f" ({said['host']['error']})" if said["host"]["error"] else ""))
+        if said["role"] == "host":
+            for node in ask("GET", "nodes")["nodes"]:
+                print(f"  {node['id']}: {node['status']}, {len(node['models'])} models")
+
+
+if __name__ == "__main__":
+    command(sys.argv[1:])
