@@ -556,6 +556,47 @@ class Lines(Encrypted):
         self.assertEqual((path, from_host), ("/v1/chat/completions", True))
         self.assertNotIn("Authorization", headers)
 
+    def place(self, *assigned):
+        return self.host.ask("PUT", "/moawee/v1/placement", {"assigned": list(assigned)})
+
+    def test_a_model_is_put_on_a_node(self):
+        there = {"model": "piper", "node": "pc", "fallback": True}
+        self.assertEqual(self.host.ask("GET", "/moawee/v1/placement"), (200, {"assigned": []}))
+        self.assertIsNone(self.host.network.placed("piper"))
+        self.assertEqual(self.place(there), (200, {"assigned": [there]}))
+        self.assertEqual([seen[:2] for seen in self.node.seen],  # the node makes it its channel's, and keeps it
+                         [("/moawee/v1/channels/tts", {"model": "piper"}), ("/moawee/v1/channels/tts", {"warm": True})])
+        node, name = self.host.network.placed("Piper")
+        self.assertEqual((node["id"], name), ("pc", "piper"))
+        self.assertEqual(self.place(there)[0], 200)
+        self.assertEqual(len(self.node.seen), 2)  # nothing to do again
+        self.assertEqual(json.loads(self.host.network.host.path.read_text(encoding="utf-8"))["assigned"], [there])
+        self.assertEqual(self.place(), (200, {"assigned": []}))
+        self.assertEqual(self.node.seen[-1][:2], ("/moawee/v1/channels/tts", {"warm": False}))
+        self.assertIsNone(self.host.network.placed("piper"))
+
+    def test_a_node_that_is_away_is_replaced_only_if_the_user_said_so(self):
+        gemma = {"model": "lmstudio/gemma", "node": "pc", "fallback": False}
+        self.assertEqual(self.place({"model": "piper", "node": "pc", "fallback": True}, gemma)[0], 200)
+        self.assertEqual(len(self.node.seen), 2)  # what a node is connected to is not kept in memory
+        self.node.stop()
+        until(lambda: not self.host.network.placed("piper"))
+        self.assertEqual(self.host.network.placed("lmstudio/gemma")[1], "lmstudio/gemma")
+        self.assertEqual(self.host.ask("DELETE", "/moawee/v1/nodes/pc")[0], 200)
+        self.assertEqual(self.host.ask("GET", "/moawee/v1/placement"), (200, {"assigned": []}))
+
+    def test_a_placement_that_cannot_be_is_refused_and_changes_nothing(self):
+        for code, wrong in (("node_not_found", [{"model": "piper", "node": "no"}]),
+                            ("model_not_found", [{"model": "missing", "node": "pc"}]),
+                            ("insufficient_memory", [{"model": "refused", "node": "pc"}]),
+                            ("invalid_body", [{"model": "stream", "node": "pc"}, {"model": "cut", "node": "pc"}]),
+                            ("invalid_body", [{"model": "piper", "node": "pc"}] * 2),
+                            ("invalid_body", [{"model": "piper", "node": "pc", "fallback": 1}]),
+                            ("invalid_body", ["piper"])):
+            self.assertEqual(self.place(*wrong)[1]["error"]["code"], code)
+        self.assertEqual(self.host.ask("PUT", "/moawee/v1/placement", {})[1]["error"]["code"], "invalid_body")
+        self.assertEqual(self.host.ask("GET", "/moawee/v1/placement"), (200, {"assigned": []}))
+
     def test_a_stream_comes_piece_by_piece(self):
         self.node.gate.clear()
         with self.open(self.host, "stream") as answer:
@@ -765,8 +806,8 @@ class Discovery(Encrypted):
 
 
 class Gateways(Encrypted):
-    """The real gateway, twice, as two machines run it: a host that has no engine, and a node that has
-    fake ones. They are paired by the command, and everything goes through the host."""
+    """The real gateway, twice, as two machines run it: a host and a node with fake engines. They are
+    paired by the command, and everything goes through the host."""
 
     def gateway(self, name, **more):
         port = self.ports.setdefault(name, free_port())
@@ -803,15 +844,62 @@ class Gateways(Encrypted):
                               capture_output=True, timeout=60)
         return done.returncode, (done.stdout + done.stderr).decode("utf-8")
 
-    def test_a_host_and_its_node(self):
-        self.ports, self.tls_port = {}, free_port()
-        engines = {}
+    def engines(self, make=faux_service):
+        engines = {"MOAWEE_PILOTE": "0"}
         for role in ("transcription", "traduction", "discussion", "voix"):
-            server = demarrer(faux_service(role))
+            server = demarrer(make(role))
             self.addCleanup(server.server_close)
             self.addCleanup(server.shutdown)
             engines[f"MOAWEE_{role.upper()}"] = f"http://127.0.0.1:{server.server_address[1]}"
-        engines["MOAWEE_PILOTE"] = "0"
+        return engines
+
+    def test_a_model_both_machines_have(self):
+        """The host serves it, until the user puts it on the node, and again while the node is away."""
+        class Own(BaseHTTPRequestHandler):  # the host's own engines
+            def log_message(self, *args):
+                pass
+
+            def do_POST(self):
+                self.rfile.read(int(self.headers["Content-Length"]))
+                said = b"HOST" if self.path.endswith("speech") or "voi" in self.path else b'{"text": "HOST"}'
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(said)))
+                self.end_headers()
+                self.wfile.write(said)
+
+        def heard():
+            body, mime = formulaire(file=b"sound", model="stt", language="fr")
+            return json.loads(self.ask("host", "POST", "/v1/audio/transcriptions", body, mime)[1])["text"]
+
+        def spoken(model):
+            return self.ask("host", "POST", "/v1/audio/speech", {"model": model, "input": "x"})[1]
+
+        self.ports, self.tls_port = {}, free_port()
+        self.gateway("host", **self.engines(lambda role: Own))
+        node = self.gateway("node", **self.engines())
+        code = self.command("host", "code", "Phone")[1].splitlines()[0]
+        self.assertEqual(self.command("node", "join", code, f"127.0.0.1:{self.tls_port}")[0], 0)
+        until(lambda: "phone: online" in self.command("host", "status")[1])
+        self.assertEqual((heard(), spoken("tts"), spoken("piper")), ("HOST", b"HOST", b"HOST"))
+
+        put = {"assigned": [{"model": name, "node": "phone", "fallback": True}
+                            for name in ("cohere-transcribe-2.0-nano", "piper")]}
+        status, said = self.ask("host", "PUT", "/moawee/v1/placement", put)
+        self.assertEqual((status, json.loads(said)), (200, put), said)
+        self.assertEqual((heard(), spoken("tts"), spoken("piper")), ("Bonjour. Il fait beau.", b"AUDIO:x", b"AUDIO:x"))
+        body, mime = formulaire(file=b"sound", speak="1")
+        self.assertIn("Bonjour", json.loads(self.ask("host", "POST", "/v1/pipeline", body, mime)[1])["text"])
+        models = [one["id"] for one in json.loads(self.ask("host", "GET", "/v1/models")[1])["data"]]
+        self.assertEqual(sorted(set(models)), sorted(models))
+
+        node.kill()
+        node.wait()
+        until(lambda: heard() == "HOST")
+        self.assertEqual(spoken("piper"), b"HOST")
+
+    def test_a_host_and_its_node(self):
+        self.ports, self.tls_port = {}, free_port()
+        engines = self.engines()
         self.gateway("host", MOAWEE_HOME=str(self.folder / "nothing"), MOAWEE_PILOTE="1", MOAWEE_LAUNCHER="own")
         node = self.gateway("node", **engines)
         self.assertIn("standalone", self.command("host", "status")[1])

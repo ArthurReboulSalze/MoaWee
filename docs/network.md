@@ -294,10 +294,17 @@ needs them too.
 ## Where models live
 
 **The user chooses.** In the panel, a model is assigned to a node; the usual
-case is one small device carrying one model. The host checks that the node
-has the model and the room, and refuses with the figures otherwise
-(`409 placement_too_large`). An assigned model becomes the active model of
-its channel on that node and is kept `warm` there, through the route above.
+case is one small device carrying one model. An assigned model becomes the
+active model of its channel on that node and is kept `warm` there, through
+the route above: the node says no itself when it lacks the room, and then
+nothing changes. A node keeps one model per channel. A host that has the
+model too no longer serves it, except, with `fallback`, while the node is
+away. Without an assignment, a host serves by itself every model it has.
+
+Built so far: `assigned` and that `fallback`. A node that closes its lines is
+replaced at once; one that vanishes without a word (Wi-Fi lost) is replaced
+after 30 s, and the request it had fails. `suggested`, and choosing between
+several nodes, come with stage 3.
 
 **MoaWee only proposes**, for whatever the user has not assigned, and always
 shows it as a proposal. It reads each node's profile:

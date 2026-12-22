@@ -139,6 +139,14 @@ def cards_of(models):
 
 # ---------------------------------------------------------------- the host
 
+def holds(line):
+    """Is an idle line still open? A node says nothing on it: something to read is its end."""
+    try:
+        return not select.select([line], [], [], 0)[0]
+    except (OSError, ValueError):
+        return False
+
+
 class Node:
     """A paired node: what is kept of it, and its state now."""
 
@@ -204,6 +212,7 @@ class Host:
         self.network, self.path = network, network.folder / "nodes.json"
         self.changed = threading.Condition(threading.RLock())
         self.nodes = {}
+        self.assigned = {}   # model -> {"node", "fallback"}: where the user put it
         self.codes = []      # (secret, when it ends, name) of each code not used yet: never on the disk
         self.asking = {}     # nonce -> a node that proved the network password and waits for a click
         self.heard = {}      # address -> a node looking for a host at home
@@ -225,21 +234,27 @@ class Host:
 
     def read(self):
         try:
-            for kept in json.loads(self.path.read_text(encoding="utf-8"))["nodes"]:
+            whole = json.loads(self.path.read_text(encoding="utf-8"))
+            for kept in whole["nodes"]:
                 self.nodes[kept["id"]] = Node(kept["id"], kept["name"], kept["sha256"], kept["joined"],
                                               cards_of(kept["models"]))
+            self.assigned = {one["model"]: {"node": one["node"], "fallback": one["fallback"] is True}
+                             for one in whole.get("assigned", []) if one["node"] in self.nodes}
         except FileNotFoundError:
             pass
         except (OSError, ValueError, LookupError, TypeError, AttributeError) as error:
             print(f"nodes file {self.path} not read ({type(error).__name__}: {error}): its nodes are refused",
                   flush=True)
 
-    def save(self, nodes):
+    def save(self, nodes, assigned=None):
+        assigned = {model: one for model, one in (self.assigned if assigned is None else assigned).items()
+                    if one["node"] in nodes}
         try:
-            keys.write_private(self.path, {"nodes": [node.stored() for node in nodes.values()]})
+            keys.write_private(self.path, {"nodes": [node.stored() for node in nodes.values()],
+                                           "assigned": [dict(one, model=model) for model, one in assigned.items()]})
         except OSError as error:
             raise Error(500, "nodes_not_saved", f"the nodes file {self.path} cannot be written ({error})") from None
-        self.nodes = nodes
+        self.nodes, self.assigned = nodes, assigned
 
     # --- pairing
 
@@ -348,11 +363,7 @@ class Host:
             while node.online and self.nodes.get(node.id) is node:
                 while node.idle:
                     line = node.idle.popleft()
-                    try:  # a node says nothing on an idle line: something to read is its end
-                        holds = not select.select([line], [], [], 0)[0]
-                    except (OSError, ValueError):
-                        holds = False
-                    if holds:
+                    if holds(line):
                         node.busy.add(line)
                         return line
                     tls.cut(line)
@@ -362,6 +373,14 @@ class Host:
                                 "busy, or the network between them is failing")
                 self.changed.wait(left)
         raise self.away(node)
+
+    def there(self, node):
+        """A request can be sent to this node now: one that has just stopped is known by its lines."""
+        with self.changed:
+            for line in [line for line in node.idle if not holds(line)]:
+                node.idle.remove(line)
+                tls.cut(line)
+            return node.online and bool(node.idle or node.busy)
 
     def release(self, node, line, whole):
         with self.changed:
@@ -428,9 +447,22 @@ class Host:
     def find(self, name):
         """(node, its model's name) for a name as clients give it, on a node that is there if one is."""
         name = str(name).strip().lower()
+        placed = self.placed(name)
+        if placed:
+            return placed
         found = [(node, model) for node in list(self.nodes.values()) for model in node.models if model.lower() == name]
         found.sort(key=lambda one: (not one[0].online, one[0].models[one[1]].get("loaded") is not True))
         return (found[0][0].entry, found[0][1]) if found else None
+
+    def placed(self, name):
+        """(node, its model's name) when the user put a model on a node: it is served there, even by a host
+        that has the model too. None: not assigned, or its node is away and another may serve it."""
+        for model, one in list(self.assigned.items()):
+            node = self.nodes.get(one["node"])
+            if node and model.lower() == str(name).strip().lower():
+                there = not one["fallback"] or model in node.models and self.there(node)
+                return (node.entry, model) if there else None
+        return None
 
     def listed(self, channel=None):
         """(node, model entry, its channels) for each model of the nodes that are there, once each."""
@@ -502,6 +534,54 @@ class Host:
                 return json.loads(answer.read())
             except ValueError:
                 raise Error(502, "node_lost", f"{node.name} did not answer in JSON") from None
+
+    def placement(self):
+        return {"assigned": [dict(one, model=model) for model, one in self.assigned.items()]}
+
+    def place(self, data):
+        """Puts models on nodes. The whole list is given; a model that is not in it is served as if there
+        were no choice. Each node loads what it receives and keeps it in memory, or refuses, and then
+        nothing changes on the host."""
+        wanted, held = {}, set()
+        if not isinstance(data.get("assigned"), list) or set(data) != {"assigned"}:
+            raise Error(400, "invalid_body", "expected: « assigned », a list of « model », « node », « fallback »")
+        for one in data["assigned"]:
+            if (not isinstance(one, dict) or not isinstance(one.get("model"), str) or not isinstance(one.get("node"), str)
+                    or type(one.get("fallback", False)) is not bool or one["model"] in wanted):
+                raise Error(400, "invalid_body", "each model is given once, with « model », « node », and "
+                                                 "« fallback » true or false")
+            node = self.get(one["node"])
+            card = node.models.get(one["model"])
+            if not card:
+                raise Error(404, "model_not_found", f"{node.name} has no model « {one['model']} »")
+            for channel in () if card.get("connection") else card["channels"]:
+                if (node.id, channel) in held:
+                    raise Error(400, "invalid_body", f"{node.name} keeps one model per channel: two are given for {channel}")
+                held.add((node.id, channel))
+            wanted[one["model"]] = {"node": node.id, "fallback": one.get("fallback", False)}
+        before = self.assigned
+        for model, one in wanted.items():
+            if before.get(model, {}).get("node") != one["node"]:
+                self.hold(one["node"], model, True)
+        with self.changed:
+            self.save(self.nodes, wanted)
+        for model, one in before.items():
+            if one["node"] in self.nodes and wanted.get(model, {}).get("node") != one["node"]:
+                try:
+                    self.hold(one["node"], model, False)
+                except Error as error:  # the choice is made all the same: that node only keeps a model for nothing
+                    print(f"network: {error.message}", flush=True)
+        return self.placement()
+
+    def hold(self, ident, model, warm):
+        """A node keeps a model in memory, or no longer does. What its own connections serve is not its to hold."""
+        node = self.get(ident)
+        card = node.models.get(model, {})
+        for channel in () if card.get("connection") else card.get("channels", ()):
+            now = (node.capabilities.get("channels") or {}).get(channel) or {}
+            if warm and now.get("model") != model:  # a channel keeps one model in memory, its active one
+                self.set_channel(ident, channel, {"model": model})
+            self.set_channel(ident, channel, {"warm": warm})
 
     def revoke(self, ident):
         """Its key stops working and its lines are cut: at once, and nobody else is concerned."""
@@ -913,7 +993,8 @@ class Network:
 
     @property
     def name(self):
-        return self.settings.get("name") or re.sub(r"\.(local|lan|home)$", "", socket.gethostname()) or "moawee"
+        given = re.sub(r"\.(local|lan|home|localdomain)$", "", socket.gethostname())
+        return self.settings.get("name") or (given if given not in ("", "localhost") else "moawee")  # as on a phone
 
     @property
     def has_password(self):
@@ -976,6 +1057,10 @@ class Network:
         """The models served elsewhere: the connections alone, or with the nodes when there are some."""
         return Elsewhere(relies, self.host) if self.host and self.host.nodes else relies
 
+    def placed(self, model):
+        """What serves a model the user put on a node, as (node, model): see Host.placed."""
+        return self.host.placed(model) if self.host else None
+
     def about(self):
         if self.role == "host":
             return {"role": "host", "nodes": len(self.host.nodes) if self.host else 0}
@@ -998,6 +1083,8 @@ class Network:
             ("POST", "network", "join"): self.join,
             ("POST", "network", "leave"): lambda data: self.leave(),
             ("GET", "nodes"): lambda data: self.hosting().cards(),
+            ("GET", "placement"): lambda data: self.hosting().placement(),
+            ("PUT", "placement"): lambda data: self.hosting().place(data),
             ("POST", "nodes", "codes"): lambda data: self.become_host().code(data),
             ("PATCH", "nodes", one): lambda data: self.hosting().rename(one, data),
             ("DELETE", "nodes", one): lambda data: self.hosting().revoke(one),
