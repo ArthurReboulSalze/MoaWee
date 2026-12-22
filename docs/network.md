@@ -1,16 +1,20 @@
 # MoaWee network
 
 How several MoaWee machines work together behind one address. A design, not
-code: nothing here is implemented. It builds on [spec-v2.md](spec-v2.md).
-The owner's decisions of 2026-12-22 are integrated; what remains undecided
-is in [Still open](#still-open).
+code: nothing here is implemented.
+
+[spec-v2.md](spec-v2.md) is the reference for one machine; this document is
+the reference for several, and says only what the network adds. Channels,
+their states, connections, the catalogue and the machine profile are defined
+there and not repeated here. The owner's decisions of 2026-12-22 are
+integrated; what remains undecided is in [Still open](#still-open).
 
 ## The idea
 
 Small specialised models run on small devices: speech to text on a phone,
-speech on a second board, chat on the biggest machine. One machine, the
-**host**, is the only address clients know. Requests go to the **node** the
-user assigned each model to.
+speech on a second board, chat or video on the machine with a graphics card.
+One machine, the **host**, is the only address clients know. Requests go to
+the **node** the user assigned each model to.
 
 This is worth more than spare memory. On one board, three models asked at the
 same time share the cores (12.2 s together against 10.5 s one after the
@@ -21,8 +25,8 @@ other, see the README). On three machines the steps of a chain really overlap.
 1. **One address, and only one.** Every client talks to the host, and the
    host relays. No client ever talks to a node. Nothing in a client changes
    when a node is added or lost.
-2. **A node is a normal MoaWee.** Same gateway, routes, catalogue and memory
-   rules. Networking is a role, not a second program.
+2. **A node is a normal MoaWee.** Same gateway, routes, catalogue, states and
+   memory rules as in spec v2. Networking is a role, not a second program.
 3. **The user decides where models live.** MoaWee proposes; the user accepts
    or replaces.
 4. **Each model runs whole on one machine.** A model is never cut in pieces
@@ -32,7 +36,8 @@ other, see the README). On three machines the steps of a chain really overlap.
    works the same at home and from outside.
 6. **The node stays the judge of its own memory.** It can still answer
    `insufficient_memory` or `model_locked`; the host then tries elsewhere.
-7. **Streaming passes through untouched**, piece by piece, never buffered.
+7. **Everything is a stream**, in both directions, passed on piece by piece
+   and never held back.
 8. **In clear at home, encrypted outside, without exception.** And what is
    unsafe does not start, instead of warning.
 9. **One level.** A node has one host and never forwards further.
@@ -43,7 +48,7 @@ other, see the README). On three machines the steps of a chain really overlap.
 |---|---|
 | `standalone` | Today's MoaWee. The default. |
 | `host` | Also keeps the list of nodes and routes requests. It counts as a node itself (`local`) and may hold no model. |
-| `node` | Also keeps a connection to its host and serves what the host sends. Usually one small device with one model. |
+| `node` | Also keeps a link to its host and serves what the host sends. Usually one small device with one model. |
 
 The role is a setting. The Orange Pi is the first host; any always-on machine
 with a fixed address can be, and it need not be the strongest.
@@ -53,13 +58,42 @@ network, and work reaches it through its link alone. A MoaWee that is not
 paired is a normal server, usable on its own; `moawee leave`, or being
 revoked, makes a node one again.
 
-A node is a full MoaWee because the gateway is already light
-(standard-library Python); a lighter agent would be a second code base
-re-implementing memory rules, lock, warm and streaming. A second Orange Pi
-can be a node as soon as stage 1 exists. An Android phone (Termux) waits for
-the Python launcher of the standardisation (step 3); it sleeps, heats and
-changes address, so it must be free to come and go, and it reports whether
-it is plugged in.
+## Nodes and connections
+
+Two ways for a machine to use models that are elsewhere. They are not the
+same thing.
+
+| | Connection (spec v2) | Node (this document) |
+|---|---|---|
+| The other end | any program with an API: LM Studio, Ollama, WanGP, or a MoaWee | a MoaWee |
+| Who calls | MoaWee calls it | it calls the host |
+| Set up with | an address, sometimes a key | pairing |
+| Reach | the same machine or the home network | anywhere, behind any router |
+| Memory | the other program's: not counted, `memory_mb: null` | counted and managed by the node |
+| `locked`, `warm`, `awake` | do not apply | apply, set from the host's panel |
+| Model names | `<connection>/<model>` | the catalogue's id, the same on every machine |
+| Encryption | what the other program offers | always TLS |
+
+**Another MoaWee can be either, never both for the same pair.** As a
+connection it stays independent, with its own clients and administration, and
+its models are borrowed: this is also the simplest trial of two machines
+(stage 1). As a node it belongs to its host and closes to everyone else. A
+host refuses a connection to one of its own nodes.
+
+**A node can have its own connections.** A PC that already runs LM Studio or
+WanGP becomes a node with nothing but the gateway and those connections: the
+earliest way to bring a big machine in. The host sees such models as the node
+declares them: under the same name (`lmstudio/gemma-4-e4b`, no node in the
+name, since clients do not know nodes), with `connection`, `memory_mb: null`
+and no `locked` or `warm`. For them the host checks no room, proposes no
+other place (they are where the connection is), and treats
+`connection_unreachable` like any refusal: it tries elsewhere.
+
+**Which one?** A program that already answers on the home network needs only
+a connection from the host, and no MoaWee on its machine. A node is for a
+machine that runs MoaWee's own engines, whose program should answer its own
+machine only, that sits outside the home, or whose memory and states the host
+must manage.
 
 ## How machines talk
 
@@ -68,24 +102,30 @@ it is plugged in.
     │  at home: http :8884 or https :8885      outside: https :8885 only
     ▼
  ┌──────────────────── host ────────────────────┐
- │ gateway :8884 plain, local network only      │──► its own engines (node "local")
- │         :8885 TLS, the only port ever opened │
+ │ gateway :8884 plain, local network only      │──► its own engines and
+ │         :8885 TLS, the only port ever opened │    connections (node "local")
  │ panel   :8890 administration, never opened   │
  └───────▲──────────────────────▲───────────────┘
          │   node-initiated TLS to :8885        │
    join, heartbeat, "next job", streamed result
    ┌─────┴─────┐          ┌─────┴─────┐
-   │ node pi-2 │          │ node phone│   each: normal MoaWee + link
-   │ tts       │          │ stt       │
+   │ node phone│          │ node pc   │   each: normal MoaWee + link
+   │ stt       │          │ llm, video│
    └───────────┘          └───────────┘
 ```
 
-8885 is a proposed number for the TLS port. The node keeps a few idle
-requests open to the host (`link/next`). The host
-answers one with a job; the node runs it on its own gateway at `127.0.0.1`
-and streams the result back. A request is already open when work arrives, so
-no connection time is added. LocalAI's distributed mode works the same way.
-(Stage 1 is simpler: the host calls the node's ordinary routes directly.)
+8885 is a proposed number. The node keeps a few idle requests open to the
+host (`link/next`, each waiting 25 s at most for work, then asked again). The
+host answers one with a job; the node runs it on its own gateway at
+`127.0.0.1` and sends the result back on a second request
+(`link/jobs/<id>`). A request is already open when work arrives, so no
+connection time is added. LocalAI's distributed mode works the same way.
+
+**A job's body and its result are both streams**, each on its own request.
+The host writes into the first while the node writes into the second. A short
+request is simply a stream that ends at once; audio sent while speaking and a
+ten-minute generation use the same two streams and nothing more (see
+[Going through the host](#going-through-the-host)).
 
 ### Discovery on the local network
 
@@ -107,29 +147,33 @@ network.
 
 1. In the host's panel, **Add a node**, or click a detected one: a pairing
    code, valid 10 minutes, usable once. It carries the fingerprint of the
-   host's certificate.
+   host's key.
 2. On the node: `moawee join <code>` at home, or
    `moawee join <host>:<port> <code>` from anywhere.
 3. The node connects to the host's TLS port, checks the fingerprint, sends
-   the code and its capabilities, and receives its node key (kept in a file
-   only its user can read). **A valid code is enough**: the node is `online`
-   at once.
+   the code and its profile, and receives its node key (kept in a file only
+   its user can read). **A valid code is enough**: the node is `online` at
+   once.
 4. Option: a **network password** on the host. It must then be set on each
    node too, and joining needs both the code and the password.
 
 Pairing and the link always use the TLS port, at home too: the code, the
 password and the node key never travel in clear.
 
-### Heartbeat and states
+### What a node tells its host
 
-Every 10 s the node sends its free memory, what is loaded, locked and warm,
-its requests in progress and its power state.
+Nothing new is invented: it is what spec v2 already makes a machine say.
 
-| State | Meaning |
+| When | What |
+|---|---|
+| On joining, and again whenever it changes | Its **profile**: `/moawee/v1/capabilities` and `/v1/models` as spec v2 defines them, with the planned `acceleration` (and graphics memory), `storage.read_mb_s` and each model's `measured`. |
+| Every 10 s, the **heartbeat** | Only what moves: free memory (machine and graphics card), each channel's model and state (`loaded`, `locked`, `warm`, `awake`), requests in progress, running tasks, whether each of its connections answers, plugged in or on battery. |
+
+| State of a node | Meaning |
 |---|---|
 | `detected` | heard on the local network, not paired: shown, never used |
 | `online` | paired and heard from in the last 30 s |
-| `draining` | finishes its requests, gets no new one |
+| `draining` | finishes its requests and tasks, gets no new one |
 | `unhealthy` | 3 failed requests in a row; left alone 30 s, then retried |
 | `offline` | no heartbeat for 30 s, or its link dropped |
 | `revoked` | its key no longer works |
@@ -140,91 +184,87 @@ The host refuses a node whose `spec` differs from its own.
 
 | When it disappears | What the host does |
 |---|---|
-| Before anything reached the client (streamed or not) | Retries once on another node. The client sees nothing. |
+| Before anything reached the client | Retries once on another node. The client sees nothing. |
 | In the middle of a stream | Cannot be resumed: an `error` event with code `node_lost`, then the end. A partial text is never passed off as complete. |
 | During the chain (`pipeline`) | Steps already received stay valid. A step that produced nothing yet is retried elsewhere. |
+| While the user is speaking | Sentences already closed at a pause stay valid. The host keeps the audio since the last pause (a few seconds) and replays it on another node, or reports `node_lost`. |
+| During a long task, the link drops but the node keeps working | The task goes on. The host gives its last known state, marked as out of reach, not as failed. On return the node reports its tasks and events resume. |
+| During a long task, the node lost it (restart, power) | `failed`, code `node_lost`. Never restarted silently: a generation takes minutes and does not come out the same twice, so the client decides. |
 | No node left | `503 no_node_available`, saying why each node was ruled out. |
 
 ## Routes
 
-OpenAI's routes are unchanged. Everything else is under `/moawee/v1/`, as in
-spec v2.
+OpenAI's routes are unchanged, and MoaWee's own are under `/moawee/v1/`, as
+spec v2 rules.
 
 ### For clients (client key)
 
-Nothing new. On a host, `GET /moawee/v1/capabilities` and `GET /v1/models`
-describe the whole group as one machine: `models` is the union of the nodes,
-`loaded` is true when one node holds the model. Two fields are added:
-
-```json
-{"server": "moawee", "spec": 2, "role": "host", "nodes": 3, "machine": {"tier": "tiny"}, "channels": {}}
-```
-
-Answers carry an `X-MoaWee-Node: phone` header, for debugging. New errors:
-
-```json
-{"error": {"message": "Node 'phone' stopped answering while writing. The text received is incomplete.",
-           "type": "server_error", "code": "node_lost"}}
-```
+No new route. On a host, `GET /moawee/v1/capabilities` and `GET /v1/models`
+describe the whole group as one machine: a channel's `models` is the union
+of the nodes, `loaded` is true when one node holds the model. Two fields are
+added to capabilities, `"role": "host"` and `"nodes": 3`. Answers carry an
+`X-MoaWee-Node: phone` header, for debugging. New error codes: `node_lost`
+(502), `no_node_available` (503).
 
 ### For nodes (pairing code, then node key; TLS port only)
 
 | Route | Purpose | Example |
 |---|---|---|
 | `POST /moawee/v1/link/join` | code → node key | below |
-| `POST /moawee/v1/link/heartbeat` | live state, every 10 s | below |
-| `POST /moawee/v1/link/next` | wait for a job (25 s at most, `204` when none) | `{"id": "j_81f3", "method": "POST", "path": "/v1/audio/transcriptions"}` in a header; the body is the client's, byte for byte |
-| `POST /moawee/v1/link/jobs/<id>` | stream a job's result back | `{"status": 200, "content_type": "text/event-stream"}`, then the engine's answer unchanged, in chunks |
+| `POST /moawee/v1/link/heartbeat` | what moves, every 10 s | below |
+| `POST /moawee/v1/link/next` | wait for a job (`204` when none came) | `{"id": "j_81f3", "method": "POST", "path": "/v1/audio/transcriptions"}` in a header; the body is the client's, byte for byte, as it arrives |
+| `POST /moawee/v1/link/jobs/<id>` | stream a job's result back | `{"status": 200, "content_type": "text/event-stream"}`, then the answer unchanged, in chunks |
 
 ```json
-{"code": "J7KQ-2M9X-TR4C", "password": "optional", "name": "phone", "capabilities": {"spec": 2, "machine": {"tier": "small"}}}
+{"code": "J7KQ-2M9X-TR4C", "password": "optional", "name": "pc",
+ "capabilities": {"spec": 2, "machine": {"tier": "large"}}, "models": []}
 ```
 ```json
-{"node": "phone", "key": "mwn_Xk3…", "status": "online", "heartbeat_s": 10}
+{"node": "pc", "key": "mwn_Xk3…", "status": "online", "heartbeat_s": 10}
 ```
 ```json
-{"memory_free_mb": 2310, "busy": {"stt": 1}, "power": {"plugged": true, "battery": 0.84},
- "installed": ["cohere-transcribe-2.0-nano"],
- "channels": {"stt": {"model": "cohere-transcribe-2.0-nano", "loaded": true, "locked": false, "warm": true}}}
+{"memory_free_mb": 21400, "acceleration": {"cuda": {"memory_free_mb": 9200}}, "power": {"plugged": true},
+ "channels": {"llm": {"model": "lmstudio/gemma-4-e4b", "loaded": null, "busy": 1},
+              "stt": {"model": "cohere-transcribe-2.0-nano", "loaded": true, "locked": false, "warm": true, "busy": 0}},
+ "connections": {"lmstudio": true, "wangp": true},
+ "tasks": [{"id": "t_52c1", "channel": "video", "status": "running", "progress": 0.4}]}
 ```
 
 ### For administration (from the host itself only)
 
-Like `PUT /moawee/v1/channels/<channel>` in spec v2: accepted from the
-machine itself, relayed by the panel, never reachable from the network.
+Like the administration routes of spec v2: accepted from the machine
+itself, relayed by the panel, never reachable from the network.
 
 | Route | Purpose | Body → answer |
 |---|---|---|
-| `GET /moawee/v1/nodes` | every node, detected ones included | below |
+| `GET /moawee/v1/nodes` | every node, detected ones included | each node's profile and last heartbeat, plus `status`, `last_seen_s`, `rtt_ms` |
 | `POST /moawee/v1/nodes/codes` | a pairing code | `{"name": "phone"}` → `{"code": "J7KQ-2M9X-TR4C", "expires_in_s": 600}` |
 | `PATCH /moawee/v1/nodes/<id>` | rename, drain | `{"draining": true}` → the node |
 | `DELETE /moawee/v1/nodes/<id>` | revoke | → `{"revoked": "phone"}` |
-| `PUT /moawee/v1/nodes/<id>/channels/<channel>` | lock or warm on that node | `{"locked": true}` → as spec v2, same refusals |
+| `PUT /moawee/v1/nodes/<id>/channels/<channel>` | a channel's states and active model on that node | `{"model": "piper", "warm": true}` → the channel |
+| `POST /moawee/v1/nodes/<id>/benchmarks` | measure a model on that node | as spec v2's benchmark; progress streamed back |
 | `POST /moawee/v1/nodes/<id>/models` | download a model there, on a click | `{"model": "kokoro"}` → `{"status": "downloading"}` |
-| `GET`, `PUT /moawee/v1/placement` | which node holds which model | below |
-| `GET`, `POST`, `DELETE /moawee/v1/keys` | client keys | `{"name": "handy-desktop"}` → `{"id": "k_3", "key": "mwc_9fQ…"}`, shown once |
+| `GET`, `PUT /moawee/v1/placement` | which node serves which model | below |
 
-`GET /moawee/v1/nodes`:
-
-```json
-{"nodes": [
-  {"id": "local", "role": "host", "status": "online", "machine": {"tier": "tiny", "memory_mb": 3847}, "memory_free_mb": 1900,
-   "channels": {"translation": {"model": "plamo-3-translate", "loaded": true, "locked": false, "warm": true,
-                                "busy": 0, "speed": {"tokens_per_s": 18.5, "first_ms": 420}}}},
-  {"id": "phone", "role": "node", "status": "online", "last_seen_s": 4, "rtt_ms": 6, "power": {"plugged": true},
-   "machine": {"tier": "small", "memory_mb": 5630}, "memory_free_mb": 2310,
-   "channels": {"stt": {"model": "cohere-transcribe-2.0-nano", "loaded": true, "locked": false, "warm": true,
-                        "busy": 1, "speed": {"realtime_x": 5.1, "first_ms": 900}}}},
-  {"id": "pi-3", "role": "node", "status": "detected", "address": "192.168.1.52:8884", "machine": {"tier": "tiny"}}]}
-```
+`PUT …/nodes/<id>/channels/<channel>` and `POST …/nodes/<id>/benchmarks`
+carry the body of spec v2's `PUT /moawee/v1/channels/<channel>` and
+`POST /moawee/v1/benchmarks` to the node, untouched, and bring back the
+node's answer, refusals included (`insufficient_memory`, `lock_too_large`,
+`model_locked`, `channel_not_found`). On a paired node, a call that arrives
+by its host's link counts as coming from the machine itself. The host adds
+only `node_not_found` (404) and `node_offline` (503), and sends a node no
+request while it is being measured.
 
 `GET /moawee/v1/placement` (`PUT` sends `assigned`):
 
 ```json
 {"assigned": [{"model": "cohere-transcribe-2.0-nano", "node": "phone", "fallback": true},
-              {"model": "piper", "node": "pi-2", "fallback": true}],
+              {"model": "wangp/wan-2.2", "node": "pc", "fallback": false}],
  "suggested": [{"model": "lfm3-1.7b", "node": "local"}, {"model": "plamo-3-translate", "node": "local"}]}
 ```
+
+Client keys (`/moawee/v1/keys`) are in [Security](#security): one machine
+needs them too.
 
 ## Where models live
 
@@ -232,34 +272,45 @@ machine itself, relayed by the panel, never reachable from the network.
 case is one small device carrying one model. The host checks that the node
 has the model and the room, and refuses with the figures otherwise
 (`409 placement_too_large`). An assigned model becomes the active model of
-its channel on that node and is kept `warm` there.
+its channel on that node and is kept `warm` there, through the route above.
 
-**MoaWee only proposes.** For whatever the user has not assigned, the host
-suggests a node: the smallest one that has the model installed, has room for
-it and is fast enough (faster than real time for `stt` and `tts`), biggest
-models first. The suggestion applies until the user assigns something else,
-and it is always shown as a suggestion.
+**MoaWee only proposes**, for whatever the user has not assigned, and always
+shows it as a proposal. It reads each node's profile:
+
+- **Channels that answer as you wait** (`stt`, `tts`, `translation`, `llm`):
+  the smallest node that has the model, has room for it and is fast enough
+  by its `measured` figures (faster than real time for `stt` and `tts`).
+  Biggest models first, so the big machine stays free.
+- **Channels that generate** (`image`, `video`, `music`, `sound`): the
+  fastest node by its `measured` figures, in practice the one with a
+  graphics card. A machine with no accelerator is never proposed for them.
+- **Room** is counted in the memory the model is charged to, the machine's
+  or the graphics card's, as the profile says.
+- **Loading time** counts: `measured.load_s`, or the model's size divided by
+  `storage.read_mb_s`. On a slow disk a node where the model is already
+  loaded or `warm` is preferred.
+- A model that is only a node's connection is where that connection is:
+  nothing to propose.
 
 **Routing a request.** Candidates are `online` nodes that have the model.
 
-1. The node the model is assigned to (or suggested for).
+1. The node the model is assigned to (or proposed for).
 2. If it cannot answer and `fallback` is on: a node where the model is
    already loaded, then one where it fits in free memory, then one where it
    fits after unloading what is neither `locked` nor in use.
 3. Between equals: the node this client last used for this model (a chat
    model keeps its conversation cached), then fewest requests in progress,
-   then best measured speed, then lowest network delay.
+   then best `measured` speed, then lowest network delay.
 
-**Lock and warm are per machine**, as spec v2 defines them, and the node
-enforces them. The host never asks a node to unload a locked channel and
-never locks anything itself. A node that answers `model_locked` or
+**States are per machine**, as spec v2 defines them, and the node enforces
+them. The host never asks a node to unload a locked channel and never locks
+anything itself. A node that answers `model_locked` or
 `insufficient_memory` is skipped; the refusal reaches the client only when
 no node is left.
 
-**Measured speed** needs no benchmark run: the host times real requests
-(first piece, tokens per second, audio seconds per second) and keeps a
-moving average per node and model. Before that, `catalogue/machines/`, then
-the tier.
+**Measures come from the node's own benchmark** (`measured`), started from
+the host's panel. The host adds only what it sees itself: the network delay
+to each node.
 
 **Downloads** happen on an admin's click only, never by themselves. The
 catalogue would need, per file, where to get it and its SHA-256; the node
@@ -268,36 +319,36 @@ checks free disk space before and the hash after.
 ## Going through the host
 
 Every request passes through the host. This keeps one place for keys, limits
-and the choice of node, and lets nodes open no port at all. What it costs:
+and the choice of node, and lets nodes open no port at all.
 
 **Nothing is held back.** The host reads what has arrived, writes it and
 sends it at once, as the gateway already does for chat. It never waits for
-the end of an answer, does not re-encode audio and does not compress. Small
-pieces leave immediately (`TCP_NODELAY` on both sides). The chain
-(`pipeline`) still runs on the host, the only place that sees every step:
-text comes token by token from one node, and each finished sentence goes to
-the speech node while the next is being written. A test checks that pieces
-arrive spaced out through the host, as spec v2 already asks for one machine.
+the end, does not re-encode and does not compress; small pieces leave
+immediately (`TCP_NODELAY` on both sides). The chain (`pipeline`) still runs
+on the host, the only place that sees every step: text comes token by token
+from one node, and each finished sentence goes to the speech node while the
+next is being written. A test checks that pieces arrive spaced out through
+the host, as spec v2 already asks for one machine.
 
 **The cost, at home.** Estimates from ordinary network speeds, not
 measurements: stage 1 exists to measure them.
 
 | What | Added by the relay |
 |---|---|
-| Starting a request | about 1 ms wired, 2 to 10 ms over Wi-Fi: the link to the node is already open |
-| Each streamed piece | the same delay, once. Speed is unchanged: pieces are 50 to 250 ms apart (4 to 18 tokens/s) |
+| Starting a request | about 1 ms wired, 2 to 10 ms over Wi-Fi: the link is already open |
+| Each streamed piece | the same delay, once. Speed is unchanged: pieces are 50 to 250 ms apart |
 | The audio of a dictation (18 s, about 0.6 MB as WAV) | 0.1 to 0.2 s over Wi-Fi, against about 5 s of transcription |
+| A generated video of 100 MB | 20 to 40 s over Wi-Fi, a few seconds wired |
 | Encryption between node and host | not noticeable |
 
 In short: well under 1 % on a text answer, a few percent on a short
-dictation.
+dictation, and a real wait only for big files over Wi-Fi.
 
 **What makes it grow**
 
-- **Big audio.** The file crosses the network twice. 30 MB, the largest
-  accepted, adds 5 to 12 s over Wi-Fi. Compressed audio (Opus) is about ten
-  times smaller, and the host passes the file on while it is still arriving
-  whenever the request names its model before the file.
+- **Big files.** They cross the network twice. A host on a cable, not on
+  Wi-Fi, is what helps most. Compressed audio (Opus) is about ten times
+  smaller than WAV.
 - **A weak or busy host.** Relaying takes little processor, but on a board
   whose cores are all computing, a piece can wait some tens of milliseconds
   for its turn. A host that relays a lot should carry fewer models itself,
@@ -305,7 +356,7 @@ dictation.
 - **The Internet.** A client outside reaches the host over the Internet in
   any case; nodes at home add only the home hop. A node that is itself
   elsewhere makes every piece cross the Internet twice: 20 to 100 ms more
-  per piece, and its audio limited by the home connection's upload speed.
+  per piece, and its files limited by the home connection's upload speed.
 
 **The price: one point of passage.** If the host stops, everything stops,
 even though the nodes are fine. No automatic takeover is planned. What
@@ -314,6 +365,40 @@ settings (nodes, keys, placement, certificate) are a few files, so copying
 them makes another machine the host with nothing to redo on the nodes; and
 any node can leave and serve alone again.
 
+### Audio while speaking
+
+Spec v2 plans audio that arrives in pieces, with three events coming back
+(`transcript.text.partial`, `.delta`, `.done`). Through a host:
+
+- The host writes each piece of audio into the job's body as it arrives from
+  the client; the node writes each event into the job's result. Two streams,
+  one each way, at the same time. Each piece is delayed by the relay's 1 to
+  10 ms, nothing more.
+- The node cuts at pauses, as on one machine. The host cuts nothing.
+- If the client speaks `/v1/realtime` (WebSocket, still open in spec v2),
+  the host ends the WebSocket and carries its messages on the same two
+  streams. The link itself needs no WebSocket.
+
+### Long tasks: image, video, music, sound
+
+Spec v2 plans these channels as tasks: start one, follow it, fetch the
+result. Whatever routes it gives them, through a host:
+
+- **Starting** is a short relayed request. The answer is the task's id,
+  given by the host.
+- **The task lives on the node** that runs it, with its files. The host
+  keeps a small record of each (id, client key, model, node, state, last
+  progress), on disk, so that any later request about that id finds its
+  node, also after the host restarts.
+- **Progress and previews** are numbered events. A client, or a link, that
+  reconnects asks for what follows the last number it saw. A ten-minute task
+  never depends on one connection staying open.
+- **The result** stays on the node until fetched. The host passes it through
+  piece by piece without storing it, and honours byte ranges, so an
+  interrupted download resumes where it stopped. The size limits of requests
+  (30 MB) do not apply to results.
+- A node that is `draining` finishes its tasks first.
+
 ## The star view
 
 A window of the administration page: the host in the centre, one node at the
@@ -321,42 +406,52 @@ end of each branch.
 
 | Shown | Where it comes from |
 |---|---|
-| Each node: name, kind of machine, state (colour) | `GET /moawee/v1/nodes`: `status`, `machine` |
-| Memory: a bar, used against total | `memory_free_mb`, `machine.memory_mb` |
-| Its models, with loaded, warm, locked marks | `channels`, and `placement` for what is assigned |
-| Requests in progress, measured speed | `busy`, `speed` |
-| The branch: solid when online, grey when offline, moving when a request passes; the delay written on it | `status`, `rtt_ms`, `busy` |
-| Plugged in or on battery | `power` |
+| Each node: name, kind of machine, accelerator, state (colour) | `GET /moawee/v1/nodes`: `status`, the profile |
+| Memory: a bar for the machine, one for the graphics card | profile and heartbeat |
+| Its models, with loaded, warm, locked, awake marks; a mark for models that come from a connection, which have none of these | heartbeat, and `placement` for what is assigned |
+| Requests in progress, running tasks with their progress | heartbeat |
+| The branch: solid when online, grey when offline, moving when a request passes; the delay written on it | `status`, `rtt_ms` |
+| Plugged in or on battery | heartbeat |
 | Detected, unpaired nodes: dashed outline, a **Pair** button | `status: "detected"`, from discovery |
 
-Clicking a node opens its actions: assign a model, lock or warm, drain,
-download, revoke. The page reads `nodes` and `placement` every two seconds;
-nothing else is needed. With one host and no node, the window shows the host
-alone and what was detected.
+Clicking a node opens its actions: assign a model, set a channel's states,
+measure, drain, download, revoke. The page reads `nodes` and `placement`
+every two seconds; nothing else is needed. With one host and no node, the
+window shows the host alone and what was detected.
 
 ## Security
 
-Today the gateway speaks plain HTTP with one optional shared key, and the
-panel has no password. The standardisation closes the engine ports and adds
-the panel password first ([standardisation.md](standardisation.md),
-Security); what follows comes on top.
+The order of work is the plan's: [standardisation.md](standardisation.md),
+Security 1 (engines answer the machine only, done), 2 (a password on the
+administration page) and 3 (keys and encryption on the gateway). This
+section details Security 3, for one machine as for several, and adds what
+only a network needs.
 
 ### Keys
 
-`Authorization: Bearer <key>` everywhere, as OpenAI clients already send it.
+`Authorization: Bearer <key>` everywhere: it is the only thing every OpenAI
+client can send, and it is enough. There is no home-made key scheme; what is
+MoaWee's own is how keys are made, scoped, stored and revoked.
 
-| Secret | Held by | Opens |
-|---|---|---|
-| client key `mwc_…` | one per program or device | the OpenAI routes, the chain, capabilities |
-| node key `mwn_…` | one per node | `/moawee/v1/link/*` only |
-| pairing code | typed once | `link/join`, 10 minutes, one use |
-| network password (option) | the host and each node | required with the code to join |
-| panel password | the admin | the panel, the only way to the admin routes |
+| Secret | Held by | Opens | Needed by |
+|---|---|---|---|
+| client key `mwc_…` | one per program or device | the OpenAI routes, the chain, capabilities | one machine too |
+| panel password | the admin | the panel, the only way to the admin routes | one machine too |
+| node key `mwn_…` | one per node | `/moawee/v1/link/*` only | the network |
+| pairing code | typed once | `link/join`, 10 minutes, one use | the network |
+| network password (option) | the host and each node | required with the code to join | the network |
 
-Keys are 256 random bits. The host keeps only their SHA-256, in a file
-outside the repository, with a name and the last use; passwords are kept
-hashed (`hashlib.scrypt`). Revoking is deleting one line: immediate, and
-nobody else is affected. `MOAWEE_CLE` keeps working as one client key.
+- Client keys are managed from the machine itself: `GET`, `POST`, `DELETE
+  /moawee/v1/keys`; `{"name": "handy-desktop"}` → `{"id": "k_3", "key":
+  "mwc_9fQ…"}`, shown once.
+- Keys are 256 random bits. The machine keeps only their SHA-256, in a file
+  outside the repository, with a name and the last use; passwords are kept
+  hashed (`hashlib.scrypt`). Revoking is deleting one line: immediate, and
+  nobody else is affected.
+- `MOAWEE_CLE`, today's single shared key, keeps working as one client key.
+- On the plain port at home, today's rule stays: with no key defined, access
+  is free; once a key exists, one is required. On the TLS port a key is
+  always required.
 
 ### In clear at home, encrypted outside
 
@@ -394,12 +489,15 @@ what streaming relies on. UDP is only used for discovery at home.
 Some Internet offers share one public address between customers (common on
 4G and 5G boxes): no port can be opened there, and a VPN is the only way.
 
-**The certificate, when all you have is an IP address**
+**The certificate.** The TLS port presents a certificate from the home
+authority, as the plan says (Security 3). What a caller checks depends on
+where it is:
 
 | Way | Needs | Works for |
 |---|---|---|
-| **Pinned** (default) | Nothing. The host makes its own certificate once; clients and nodes are given its fingerprint with the address and check it at every connection, as SSH does. It survives a change of IP. | MoaWee's own clients (Handy, the app) and nodes. Not other programs: they reject a certificate no authority signed. |
-| **Public name** | A free dynamic name that follows the home IP, and a Let's Encrypt certificate renewed automatically. | Every program. The way to go when other OpenAI programs must connect from outside. |
+| **By name, at home** | The home authority installed on the device, as for the panel today. | Every program on that device, at home. |
+| **By fingerprint** | Nothing. Clients and nodes are given the fingerprint of the host's key with its address, and check it at every connection, as SSH does. It works with a bare IP address and survives a change of IP, and a renewed certificate as long as the key is kept. | MoaWee's own clients (Handy, the app) and nodes, at home or outside. Not other programs. |
+| **Public name** | A free dynamic name that follows the home IP, and a Let's Encrypt certificate renewed automatically. | Every program, from outside. |
 | **Public IP certificate** | Let's Encrypt issues them since January 2026: valid 160 hours, proved by an HTTP or TLS challenge only (so a second port, 80 or 443, open at each renewal), and void when the IP changes. | Every program, but only with a fixed IP. The least practical at home. |
 
 **Python's web server, exposed.** The gateway is built on Python's
@@ -431,35 +529,8 @@ option: nothing is opened and a phone on mobile data behaves as at home. It
 is an option the user sets up; MoaWee needs nothing special for it.
 
 **Never reachable from the Internet:** the plain port, the panel, an engine
-port, a node. A node sees the audio and the text it serves:
-pair only devices you own. Nothing about requests is logged.
-
-## The API
-
-For *using* models, OpenAI's standard is enough, with as many channels as
-wanted. For *running the group*, it has nothing, hence `/moawee/v1/`.
-
-| Need | OpenAI's API | MoaWee |
-|---|---|---|
-| speech to text | `POST /v1/audio/transcriptions` | in service |
-| text to speech | `POST /v1/audio/speech` | in service |
-| chat | `POST /v1/chat/completions` (`/v1/responses` is the newer interface) | in service |
-| translation | none for text | chat route with `translation:en`: works in any client |
-| images | `POST /v1/images/generations`, `/edits`, with streamed partial images | future `image` channel |
-| embeddings | `POST /v1/embeddings` | future channel |
-| audio while speaking | `/v1/realtime` (WebSocket) | open in spec v2 |
-| machine, loaded, locked, warm; the chain; nodes, placement, keys | nothing | `/moawee/v1/…` |
-
-**Adding a channel** (say `image`): an entry in the catalogue's `channels`;
-OpenAI's route when one exists (`/v1/images/generations`), a route under
-`/moawee/v1/` only when there is none; the channel's name works as a model
-alias. It then appears in capabilities and in `/v1/models`, and clients
-ignore what they do not know. The network needs nothing: it works on models
-and memory, not on what a model does.
-
-**No home-made key.** `Authorization: Bearer` is the only thing every OpenAI
-client can send, and it is enough. MoaWee's own part is how keys are made,
-scoped, stored and revoked.
+port, a node, a connection's program. A node sees the audio and the text it
+serves: pair only devices you own. Nothing about requests is logged.
 
 ## What exists already
 
@@ -472,52 +543,60 @@ GPU servers and need a database; the light ones only route chat.
 | **LocalAI**, federation | One model name served by several instances; "least busy"; a failing member is skipped. | The tie-break; skip and retry. |
 | **GPUStack** | Server, workers, gateway; a scheduler that filters then scores; keys with scopes. Containers, GPUs, PostgreSQL. | Preferring nodes that already have the files; first-chunk and idle-stream timeouts; a join command carrying a certificate checksum. |
 | **llama.cpp** RPC | Cuts one model across hosts. Its README calls it fragile and insecure and says never to run it on an open network. | Nothing: see principle 4. |
-| **llama.cpp** router mode, **llama-swap** | Load and unload several models behind one address; llama-swap also proxies audio, images and realtime, and can route to peers. | Stage 1 is llama-swap's static list of peers. |
+| **llama.cpp** router mode, **llama-swap** | Load and unload several models behind one address; llama-swap also proxies audio, images and realtime, and can route to peers. | A static list of peers: what a connection to another MoaWee is. |
 | **Olla** | Load balancer over several backends: health states, circuit breaker, sticky sessions. | The node states; "3 failures, 30 s rest". |
 | **LiteLLM** proxy | One key per user, with limits. Too heavy for a small board. | One revocable key per client. |
 | **exo** | Devices find each other and split one model. Apple-centred. | Discovery. |
-| **Wyoming** (Home Assistant) | Small voice services over a LAN; each describes its models on request; no authentication, by design. | The same idea as capabilities. A Wyoming-to-OpenAI bridge exists, so Home Assistant could use MoaWee. |
+| **Wyoming** (Home Assistant) | Small voice services over a LAN; each describes its models on request; no authentication, by design. | A Wyoming-to-OpenAI bridge exists, so Home Assistant could use MoaWee. |
 
-## Stages
+## Stages, and their place in the plan
 
-Each stage works alone and leaves the previous one working.
+The network is a track of its own beside the seven steps of
+[standardisation.md](standardisation.md). Each stage works alone and leaves
+the previous one working.
 
-0. **Close what is open today**: engines on `127.0.0.1`, a password on the
-   panel (standardisation, Security 1 and 2).
-1. **Two machines at home, by hand.** The host gets a node's address, reads
-   its capabilities every 10 s and calls its ordinary routes, with a key
-   only the host knows, in clear. No new route. Enough to measure what spreading the chain gains. A
-   second Orange Pi can do it now.
-2. **The network proper, at home.** The TLS port, one key per client and per
-   node, discovery, pairing by code, the optional network password, nodes
-   calling the host and closing their own port.
-3. **The panel.** The star view, assigning models to nodes, lock and warm
-   per node, measured speeds, retry on another node, draining.
-4. **Internet.** The TLS port opened on the router, hardened, with the
-   pinned certificate for MoaWee's clients and nodes; then the public name
-   for other programs. The VPN documented as the alternative.
-5. **Other kinds of node.** The phone and x86 machines (after steps 2 and 3
-   of the standardisation), power state, downloads on a click.
+| Stage | What | Needs from the plan |
+|---|---|---|
+| 1 | **Two machines, by hand.** The host gets a connection to another MoaWee and borrows its models. No network code at all. Enough to measure what spreading the chain gains and what the relay costs. | Step 1 (connections) |
+| 2 | **The network at home.** The TLS port, node keys, discovery, pairing, the link, nodes closed to everyone but their host. A PC can join through its own connections. | Security 2 and 3 |
+| 3 | **The panel.** The star view, assigning models, states per node, measuring a node from the host, proposals from the profiles. | Step 2 (profile and benchmark); step 3 for `awake` |
+| 4 | **Internet.** The TLS port opened on the router, hardened; by fingerprint for MoaWee's clients and nodes, then a public name for other programs. The VPN documented as the alternative. | Security 3 only |
+| 5 | **The rest, as the plan delivers it.** Audio while speaking through the host; a phone or an x86 machine running its own engines; long tasks on a node; downloads on a click. | Step 4; step 5 (the launcher); step 6; none |
 
 ## Still open
 
 For the owner:
 
 1. **Assigning models**: the principle is taken (the user chooses, MoaWee
-   proposes); the details are to be confirmed, in particular whether another
-   node should take over by itself when the chosen one is away (`fallback`).
+   proposes); to be confirmed, whether another node should take over by
+   itself when the chosen one is away (`fallback`).
 2. **Password without a code**: at home, may a detected node that has the
    right network password be paired with one click, no code typed?
 3. **A server in front of the opened port** (Caddy, nginx): recommended here,
    not required. Should MoaWee require it?
+4. **Generated files**: they stay on the node that made them until fetched,
+   so that node must stay on. Should the host keep a copy when it has the
+   disk for it?
+
+With the spec (proposed to its author, not yet agreed):
+
+- A connection to another MoaWee imports only that MoaWee's own models, not
+  those it gets from its own connections; otherwise two machines connected
+  to each other list each other without end.
+- The administration routes of a paired node accept its host's link as "the
+  machine itself".
+- Free memory, of the machine and of the graphics card, in the machine block
+  of capabilities, so the heartbeat needs no format of its own.
+- Tasks have an id a client can ask about later, and numbered events.
+- One TLS port beside the plain one, or TLS on the same port.
 
 For the implementation:
 
-- Making the host's certificate without a Python package (the existing tool
-  needs `cryptography`), and pinning a fingerprint in Handy and in the app.
+- Pinning a key's fingerprint in Handy and in the app.
 - mDNS with the standard library only; if too heavy, a plain UDP
   announcement carrying the same fields.
-- `/v1/realtime` will need the host to relay a WebSocket both ways.
+- A WebSocket ended by the host with the standard library only, when
+  `/v1/realtime` comes.
 
 ## Sources
 
@@ -527,6 +606,5 @@ For the implementation:
 - [llama-swap](https://github.com/mostlygeek/llama-swap); Olla: [overview](https://thushan.github.io/olla/concepts/overview), [load balancing](https://thushan.github.io/olla/concepts/load-balancing)
 - [LiteLLM](https://github.com/BerriAI/litellm); [exo](https://github.com/exo-explore/exo)
 - [Wyoming protocol](https://github.com/OHF-Voice/wyoming), [wyoming-openai](https://pypi.org/project/wyoming-openai/)
-- OpenAI: [API reference overview](https://developers.openai.com/api/reference/overview.md)
 - Let's Encrypt: [6-day and IP address certificates](https://letsencrypt.org/2026/01/15/6day-and-ip-general-availability.html), [first IP address certificate](https://letsencrypt.org/2025/07/01/issuing-our-first-ip-address-certificate.html)
 - Python: [`http.server`](https://docs.python.org/3/library/http.server.html)
