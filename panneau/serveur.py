@@ -43,6 +43,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import access
+import machines
 
 HOME = Path.home()
 MAISON = Path(os.environ.get("MOAWEE_HOME") or HOME)  # where the models and the two choices are, as for the gateway
@@ -699,9 +700,10 @@ def titres_connus():
 
 def fiche_reliee(ident, titres):
     """A model another program serves, for the page: "lmstudio/gemma-4-e4b" -> its name there and
-    the connection it comes through."""
+    the connection, or the machine of the network, it comes through."""
     connexion, _, nom = ident.partition("/")
-    return {"id": ident, "nom": nom, "connexion": connexion, "titre": titres.get(connexion, connexion)}
+    return {"id": ident, "nom": nom, "connexion": connexion, "machine": connexion in MACHINES.names,
+            "titre": titres.get(connexion) or MACHINES.names.get(connexion, connexion)}
 
 
 def est_relie(ident, cat):
@@ -1160,6 +1162,13 @@ def systeme():
 
 
 ACCES = access.Access()
+
+
+def titre_du_modele(ident):
+    return ((catalogue() or {}).get("models", {}).get(ident) or {}).get("name", ident)
+
+
+MACHINES = machines.Machines(passerelle, relayer, PANNES, ACCES.protected, titre_du_modele)
 COOKIE = "moawee_panel"
 
 
@@ -1238,6 +1247,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.envoyer(200, etat())
         if chemin == "/api/connexions":
             return self.envoyer(200, connexions())
+        if chemin == "/api/machines":
+            return self.envoyer(200, MACHINES.read())
         if chemin in ("/", "/index.html"):
             return self.envoyer(200, (ICI / "index.html").read_bytes(), "text/html; charset=utf-8")
         if chemin == "/logo.svg" and (ICI / "logo.svg").is_file():  # also the page's icon
@@ -1272,6 +1283,11 @@ class Handler(BaseHTTPRequestHandler):
         try:
             if methode == "POST" and morceaux == ["api", "action"]:
                 reponse = agir(self.donnees())
+            elif morceaux[0] == "api" and morceaux[1:2] in (["machines"], ["placement"]):  # machines.py
+                reponse = MACHINES.change(methode, [urllib.parse.unquote(m) for m in morceaux[1:]], self.objet)
+                if reponse is None:
+                    return self.envoyer(404, {"error": "chemin inconnu"})
+                oublier()  # the channels may have changed hands
             elif morceaux[:2] != ["api", "connexions"] or len(morceaux) > 4 or (len(morceaux) > 2 and not ident):
                 return self.envoyer(404, {"error": "chemin inconnu"})
             elif methode == "POST" and len(morceaux) == 2:

@@ -17,6 +17,7 @@ DEPOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(DEPOT / "panneau"))
 os.environ["MOAWEE_PANEL_ACCESS"] = os.devnull + "/never"  # no test reads or writes the machine's own
 import access  # noqa: E402
+import machines  # noqa: E402
 
 
 def charger(systemctl):
@@ -65,6 +66,66 @@ class SansSystemd(unittest.TestCase):
         for demande in ({"service": "chat", "action": "on"}, {"canal": "llm", "action": "on"}):
             with self.assertRaisesRegex(ValueError, "no service to drive|not set up on this machine"):
                 self.panneau.agir(demande)
+
+
+class MachinesOfTheNetwork(unittest.TestCase):
+    """panneau/machines.py in front of a gateway that answers what each test says."""
+
+    def setUp(self):
+        self.said, self.sent, self.password = {}, [], True
+        self.machines = machines.Machines(lambda method, path, delai: self.said.get(path, (404, None)), self.relay,
+                                          (OSError,), lambda: self.password, lambda model: model.title())
+
+    def relay(self, method, path, body, delay):
+        self.sent.append((method, path, body))
+        return {"code": "AAAA-BBBB-CCCC", "expires_in_s": 600}, None
+
+    def host(self, assigned, **node):
+        channel = {"model": "small", "models": ["small", "big"], "loaded": True, "load_s": 4.5}
+        self.said = {"/network": (200, {"role": "host", "name": "pi"}), "/placement": (200, {"assigned": assigned}),
+                     "/nodes": (200, {"nodes": [dict({"id": "a70", "name": "Galaxy", "status": "online",
+                                                      "capabilities": {"channels": {"llm": channel}}}, **node)]})}
+
+    def test_a_gateway_that_is_old_or_silent_is_said(self):
+        self.assertEqual(self.machines.read()["status"], "old")
+        self.said = {"/network": (500, None)}
+        self.assertEqual(self.machines.read()["status"], "absent")
+        self.machines.ask = mock.Mock(side_effect=OSError)
+        self.assertEqual(self.machines.read()["status"], "absent")
+
+    def test_what_a_machine_says_of_itself_is_not_trusted(self):
+        for said in (None, [], {"channels": []}, {"channels": {"llm": "x"}}, {"machine": 3, "channels": {"llm": {"model": 4}}},
+                     {"machine": {"cores": "<b>", "os": {}}, "channels": {"llm": {"model": "m", "models": 5, "load_s": True}}}):
+            self.host([], capabilities=said, rtt_ms="fast")
+            one = self.machines.read()["machines"][0]
+            self.assertEqual((one["name"], one["rtt_ms"], one["cores"], one["os"]), ("Galaxy", None, None, ""))
+        self.assertEqual((one["channels"][0]["models"], one["channels"][0]["measured"]["load_s"]), ([], None))
+
+    def test_one_choice_leaves_the_others(self):
+        ear = {"model": "ear", "node": "pc", "fallback": False}
+        self.host([ear, {"model": "small", "node": "a70", "fallback": True, "extra": 1}])
+        give = {"model": "big", "node": "a70", "fallback": False}  # that machine keeps one model per channel
+        self.assertEqual(self.machines.change("PUT", ["placement"], lambda: give)["sortie"], "Big is served by Galaxy.")
+        self.assertEqual(self.sent[-1], ("PUT", "/placement", {"assigned": [ear, give]}))
+        self.machines.change("PUT", ["placement"], lambda: {"model": "small", "node": None})
+        self.assertEqual(self.sent[-1][2], {"assigned": [ear]})
+        for wrong in ({"model": "big", "node": "a70"}, {"model": 3, "node": None}, {"model": "big", "node": 4, "fallback": True}):
+            with self.assertRaises(ValueError):  # what happens when it is away is never guessed
+                self.machines.change("PUT", ["placement"], lambda: wrong)
+
+    def test_nobody_is_let_in_without_a_password(self):
+        self.password = False
+        for path in (["code"], ["join"], ["a70", "accept"]):
+            self.assertEqual(self.machines.change("POST", ["machines", *path], dict)["code"], "password_first")
+        self.assertEqual(self.sent, [])
+        self.password = True
+        self.assertEqual(self.machines.change("POST", ["machines", "code"], dict)["code"], "AAAA-BBBB-CCCC")
+
+    def test_names_stay_inside_their_route(self):
+        self.machines.change("DELETE", ["machines", "../keys/1"], dict)
+        self.assertEqual(self.sent[-1][1], "/nodes/..%2Fkeys%2F1")
+        for method, path in (("GET", ["machines"]), ("POST", ["machines", ""]), ("PUT", ["machines"]), ("POST", ["machines", "a", "b"])):
+            self.assertIsNone(self.machines.change(method, path, dict))
 
 
 class Temperature(unittest.TestCase):

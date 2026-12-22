@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Tests of the administration page in a real browser, with fake machines behind it.
 
-    python tests/panel/run.py [services] [connected] [access] [engines] [windows]
+    python tests/panel/run.py [services] [connected] [access] [engines] [machines] [windows]
 
 Needs a Chromium browser (Edge, Chrome; MOAWEE_BROWSER gives another path) and Node 22 or later, so
 it is not part of `python -m unittest discover tests`: run it after any change to panneau/. Nothing
@@ -13,6 +13,7 @@ connected  the same machine with channels served by another program (machine_con
 access     the password: set, asked for, wrong, changed, signed out (machine.py)
 engines    a machine without systemd: the real gateway and panel, starting engines that are small
            programs (engine.py)
+machines   two of those: one lets the other in with a code, and gives it a model to serve
 windows    the panel as it is on Windows, with connections added, edited, removed (Windows only)
 """
 import json
@@ -33,7 +34,7 @@ BROWSERS = [os.environ.get("MOAWEE_BROWSER"),
             r"C:\Program Files\Google\Chrome\Application\chrome.exe",
             *map(shutil.which, ("microsoft-edge", "google-chrome", "chromium", "chromium-browser"))]
 PANEL = str(DEPOT / "panneau" / "serveur.py")
-SUITES = ("services", "connected", "access", "engines", "windows")
+SUITES = ("services", "connected", "access", "engines", "windows", "machines")
 
 
 def servers_of(suite, folder, ports):
@@ -42,6 +43,15 @@ def servers_of(suite, folder, ports):
     if suite == "engines":
         env = machine(folder, ports)
         return [([str(DEPOT / "pipeline" / "passerelle.py")], gateway + "/health", env), ([PANEL], panel + "/health", env)]
+    if suite == "machines":
+        first = int(ports["BENCH_BROWSER"])
+        other = dict(ports, BENCH_PANEL=str(first + 3), BENCH_GATEWAY=str(first + 4), BENCH_ENGINES=str(first + 14))
+        wanted = []
+        for name, its, line in (("host", ports, first + 5), ("phone", other, first + 6)):
+            env = dict(machine(folder / name, its), MOAWEE_TLS_PORT=str(line))
+            wanted += [([str(DEPOT / "pipeline" / "passerelle.py")], f"http://127.0.0.1:{its['BENCH_GATEWAY']}/health", env),
+                       ([PANEL], f"http://127.0.0.1:{its['BENCH_PANEL']}/health", env)]
+        return wanted
     if suite == "windows":
         return [(["gateway.py", ports["BENCH_GATEWAY"]], gateway + "/moawee/v1/capabilities", {}),
                 ([PANEL], panel + "/health", {"MOAWEE_PASSERELLE": gateway, "MOAWEE_PANEL_PORT": ports["BENCH_PANEL"],

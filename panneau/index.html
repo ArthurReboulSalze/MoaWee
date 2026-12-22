@@ -147,6 +147,15 @@
   .repond .point { background:var(--vert); box-shadow:0 0 0 4px rgba(63,182,139,.16); }
   .repond .etat { color:var(--vert); border-color:rgba(63,182,139,.45); }
   .muet .point { background:var(--ambre); }
+  /* Block 4: the machines of the network */
+  .confies { list-style:none; margin:0; padding:0; display:flex; flex-direction:column; gap:8px; }
+  .confies li { display:flex; align-items:center; gap:8px 14px; flex-wrap:wrap; background:var(--creux);
+                border:1px solid var(--bord); border-radius:10px; padding:10px 12px; }
+  .confies .nom { flex:1; min-width:200px; overflow-wrap:anywhere; }
+  .confies .nom small { display:block; color:var(--doux); }
+  .confies .puce { white-space:nowrap; }
+  .code { font:700 26px/1.3 ui-monospace, Consolas, monospace; letter-spacing:.06em; text-align:center; user-select:all;
+          background:var(--creux); border:1px solid var(--bord); border-radius:10px; padding:14px 8px; overflow-wrap:anywhere; }
   .muet .etat { color:var(--ambre); border-color:rgba(210,153,34,.5); }
   .faits.k { grid-template-columns:minmax(0,2.2fr) minmax(0,1.6fr) minmax(0,1fr) minmax(0,.8fr); }
   .faits.k dd { overflow-wrap:anywhere; }
@@ -190,8 +199,9 @@
   input[type=text], input[type=password] { width:100%; min-height:38px; padding:0 10px; background:var(--creux);
            color:var(--texte); border:1px solid var(--bord); border-radius:8px; }
   input::placeholder { color:var(--gris); }
-  .option { display:flex; align-items:center; gap:12px; padding:10px 12px; border:1px solid rgba(229,88,117,.6);
-            border-radius:10px; background:rgba(229,88,117,.08); }
+  .option { display:flex; align-items:center; gap:12px; padding:10px 12px; border:1px solid var(--bord);
+            border-radius:10px; }
+  .option:has(:checked) { border-color:rgba(229,88,117,.6); background:rgba(229,88,117,.08); }
   .option input { accent-color:var(--rose); width:16px; height:16px; flex:none; }
   .option b { display:block; font-size:14px; }
   .option small { display:block; font-size:12.5px; color:var(--doux); }
@@ -242,7 +252,7 @@
     .machine, .canaux, .connexions { gap:12px; }
     .gros { font-size:28px; }
     .connexion .outils { width:100%; margin-left:0; }
-    .connexion .outils button, .fiche > footer button { flex:1; }
+    .connexion .outils button, .fiche > footer button, .confies button { flex:1; }
     .modeles-k select { width:132px; }
     .rond { width:42px; }
     input[type=text], input[type=password] { min-height:42px; }
@@ -321,6 +331,19 @@
     <div class="connexions" id="connexions"><p class="doux">Asking the gateway for its connections…</p></div>
   </section>
 
+  <section aria-labelledby="t-machines">
+    <div class="entete milieu">
+      <h2 id="t-machines">Machines</h2>
+      <div class="droite"><span class="doux" id="reliees"></span>
+        <button class="outil" id="m-rejoindre" type="button" hidden>Join another machine</button>
+        <button class="outil" id="m-ajouter" type="button" hidden>Add a machine</button></div>
+    </div>
+    <p class="doux intro">Another machine at home that runs MoaWee, a phone for example, can do part of the work: the
+      apps keep talking to this one, which passes the requests on.</p>
+    <div class="note" id="sansmachines" hidden></div>
+    <div class="connexions" id="machines"></div>
+  </section>
+
   <section aria-labelledby="t-usage">
     <div class="entete"><h2 id="t-usage">Using the models</h2></div>
     <p class="carte usage">Chat, dictation and translation are in the MoaWee desktop app.</p>
@@ -379,6 +402,39 @@
   </form>
 </dialog>
 
+<!-- A code for a new machine; what this machine needs to join one; a name; who serves a model. -->
+<dialog id="d-code" aria-labelledby="c-titre">
+  <div class="fiche">
+    <header><h3 id="c-titre">Add a machine</h3></header>
+    <p>On the other machine, open MoaWee's administration page, choose <b>Join another machine</b>, and give this code:</p>
+    <p class="code" id="c-code"></p>
+    <p class="doux" id="c-aide"></p>
+    <footer><button type="button" id="c-fermer">Close</button></footer>
+  </div>
+</dialog>
+
+<dialog id="d-machine" aria-labelledby="m-titre">
+  <form class="fiche" id="m-form" autocomplete="off">
+    <header><h3 id="m-titre"></h3></header>
+    <p class="doux" id="m-aide"></p>
+    <label class="champ" id="m-code-l"><b>Code</b>
+      <input type="text" id="m-code" maxlength="40" spellcheck="false" autocapitalize="characters" placeholder="J7KQ-2M9X-TR4C"></label>
+    <label class="champ" id="m-adresse-l"><b>Its address<small>optional: it is looked for at home</small></b>
+      <input type="text" id="m-adresse" maxlength="120" spellcheck="false" inputmode="url" placeholder="192.168.1.40"></label>
+    <label class="champ" id="m-nom-l"><b>Name<small id="m-nom-aide"></small></b>
+      <input type="text" id="m-nom" maxlength="60"></label>
+    <fieldset class="champ" id="m-repli-l"><legend id="m-repli-titre"></legend>
+      <label class="option"><input type="radio" name="m-repli" value="oui"><span><b>This machine takes over</b>
+        <small>Nothing is lost, and its own model is loaded when that happens.</small></span></label>
+      <label class="option"><input type="radio" name="m-repli" value="non"><span><b>The request is refused</b>
+        <small>This machine never loads the model.</small></span></label>
+    </fieldset>
+    <p class="alerte" id="m-erreur" role="alert" hidden></p>
+    <footer><button type="button" id="m-annuler">Cancel</button>
+      <button class="primaire" type="submit" id="m-valider"></button></footer>
+  </form>
+</dialog>
+
 <dialog id="question" aria-labelledby="q-titre">
   <form class="fiche" id="q-form">
     <header><h3 id="q-titre"></h3></header>
@@ -423,6 +479,8 @@ const fixes = {};       // the two rows that close the legend
 let dernier = null;     // last state received
 let occupe = false;     // an action is running: buttons stay disabled
 let liaisons = null;    // last answer of /api/connexions: {statut, message, connexions}
+let reseau = null;      // last answer of /api/machines
+let peintes = null;     // what the machines block was last drawn from
 const essais = {};      // connection id -> what its last test here found
 const ouverts = {};     // connection id -> its list of models is unfolded
 let enEssai = null;     // id of the connection being tested
@@ -704,6 +762,9 @@ function demanderBanc(c) {
     "meanwhile and come back after: requests wait until then.", "Measure", () => envoyer({canal:c.id, mesurer:true}, c));
 }
 
+const autre = via => via.machine ? "another machine" : "another program";
+const aQui = via => via.machine ? "this machine" : "MoaWee";
+
 function afficherCanal(c, s, e) {
   c.titre = s.nom;
   c.h3.textContent = s.nom;
@@ -730,8 +791,8 @@ function afficherCanal(c, s, e) {
     const sans = e.etats ? "" : e.passerelle === "absente" ? "The gateway is not answering" : "Needs a newer gateway";
     // Served by another program: the machine's own engine is not what answers, so starting, restarting,
     // locking or keeping it warm would do nothing for the channel. What is on can still be switched off.
-    const ailleurs = via ? `${s.nom} is served by ${via.titre}, another program: this machine's own engine is not in use.` : "";
-    const rienATenir = via ? `${s.nom} is served by ${via.titre}, another program: MoaWee does not hold its model, ` +
+    const ailleurs = via ? `${s.nom} is served by ${via.titre}, ${autre(via)}: this machine's own engine is not in use.` : "";
+    const rienATenir = via ? `${s.nom} is served by ${via.titre}, ${autre(via)}: ${aQui(via)} does not hold its model, ` +
       "so there is nothing to lock or keep warm." : "";
     regler(c.marche, {icone:"marche", texte:s.actif ? "Stop" : "Start", nom:`${s.actif ? "Stop" : "Start"} ${s.nom}`,
       classe:s.actif ? "marche" : "arret",
@@ -762,7 +823,7 @@ function afficherCanal(c, s, e) {
   // The choices: this machine's own models, then those of each connection, under its name.
   const propres = service && e.catalogue ? optionsDe(s) : [];
   const options = [...propres,
-    ...lies.map(m => ({cle:"@" + m.id, relie:m.id, groupe:`${m.titre} · served by another program`, nom:m.nom, texte:m.nom}))];
+    ...lies.map(m => ({cle:"@" + m.id, relie:m.id, groupe:`${m.titre} · served by ${autre(m)}`, nom:m.nom, texte:m.nom}))];
   const propre = voix ? `${s.modele}|${s.voix}` : s.modele;  // what the machine's own service is set to
   const actif = via ? "@" + via.id : service ? propre : "";
   const choisie = options.find(o => o.cle === actif);
@@ -778,14 +839,18 @@ function afficherCanal(c, s, e) {
   c.via.hidden = !via;
   if (via) {
     c.viaNom.textContent = via.titre;
-    c.via.title = `Served by ${via.titre}, another program: its memory is not MoaWee's.`;
+    c.via.title = `Served by ${via.titre}, ${autre(via)}: its memory is not ${aQui(via)}'s.`;
   }
   c.ligne.hidden = options.length < 2 && (!!choisie || !lies.length);
   c.choisir.hidden = !peut;
   c.select.disabled = !peut || s.verrou;
   c.select.title = c.choisir.title = peut && s.verrou ? `Unlock ${s.nom} to change its ${quoi}` : "";
-  const marque = lies.length ? "Models under a connection's name are served by another program: their memory is not MoaWee's." : "";
-  c.aide.textContent = via ? `Served by ${via.titre}, another program: its memory is not MoaWee's.` +
+  const confie = confieDe(s);
+  const marque = !lies.length ? "" : lies.some(m => m.machine)
+    ? "Models under another name are served by that program or machine: their memory is not this machine's."
+    : "Models under a connection's name are served by another program: their memory is not MoaWee's.";
+  c.aide.textContent = confie ? `Served by ${confie.nom} now` + (confie.repli ? ", and here while it is away." : ": here, it is not used.") :
+    via ? `Served by ${via.titre}, ${autre(via)}: its memory is not ${aQui(via)}'s.` +
       (propres.length ? " Choose one of this machine's models to come back." : "")
     : !options.length ? "No model in the catalogue for this channel."
     : !service ? "Choose the model that serves this channel. Its memory is the other program's, not MoaWee's."
@@ -836,6 +901,7 @@ function afficher(e) {
   afficherMachine(e);
   for (const c of Object.values(cartes)) afficherCanal(c, e.canaux[c.id], e);
   afficherConnexions();  // it names the channels, and marks the models they use
+  afficherMachines();
 }
 
 // ---------------------------------------------------------------- the password
@@ -921,6 +987,7 @@ $("p-form").onsubmit = async ev => {
     if (fait !== "entrer") toast(fait === "poser" ? "The password is set." : "The password is changed.");
     rafraichir();
     rafraichirConnexions();
+    rafraichirMachines();
   } catch (erreur) {
     dire("Server unreachable: " + erreur.message);
   } finally {
@@ -962,6 +1029,7 @@ function geler(oui) {
   document.querySelectorAll(oui || dernier ? "button" : ".tout button, dialog button").forEach(b => b.disabled = oui);
   if (!oui && dernier) afficher(dernier);
   afficherConnexions(true);
+  afficherMachines(true);
 }
 
 // Every action on a channel goes through here: {service, action}, {service:"tout", action},
@@ -1060,6 +1128,7 @@ async function changerConnexion(methode, chemin, corps, apres) {
   apres(r);
   geler(false);
   rafraichirConnexions();
+  rafraichirMachines();
   rafraichir();
 }
 
@@ -1280,8 +1349,213 @@ function afficherConnexions(force) {
   }
 }
 
+// ---------------------------------------------------------------- the machines of the network
+// panneau/machines.py says what each request does. Their names and what they say of themselves come
+// from other machines: they are only ever shown as text.
+
+async function rafraichirMachines() {
+  let lu;
+  try {
+    const reponse = await demander("/api/machines");
+    if (!reponse) return;
+    if (!reponse.ok) throw new Error(`HTTP ${reponse.status}`);
+    lu = await reponse.json();
+  } catch (erreur) {
+    lu = {status:"absent", message:"The administration server is unreachable: the machines cannot be read.",
+      machines:[], asking:[], detected:[], assigned:[]};
+  }
+  // The code shown was used: the machine it was for is there.
+  const connues = new Set((reseau ? reseau.machines : []).map(m => m.id));
+  const nouvelle = $("d-code").open && reseau && lu.machines.find(m => !connues.has(m.id));
+  if (nouvelle) {
+    $("d-code").close();
+    toast(`${nouvelle.name} has joined.`);
+  }
+  reseau = lu;
+  afficherMachines();
+  if (dernier) afficher(dernier);
+}
+
+// The model of a channel that another machine serves: {nom, repli}, or null.
+function confieDe(s) {
+  const un = reseau && reseau.assigned.find(a => a.model === s.modele);
+  const la = un && reseau.machines.find(m => m.id === un.node);
+  return la ? {nom:la.name, repli:un.fallback} : null;
+}
+
+const nomDuModele = ident => {
+  for (const s of Object.values(dernier ? dernier.canaux : {}))
+    for (const m of s.modeles) if (m.id === ident) return m.name;
+  return ident;
+};
+
+const adresseMachine = m => `/api/machines/${encodeURIComponent(m.id)}`;
+const depuis = s => s < 90 ? `${n(s)} s` : s < 5400 ? `${n(Math.round(s / 60))} min` : s < 129600 ? `${n(Math.round(s / 3600))} h` : `${n(Math.round(s / 86400))} days`;
+const SYSTEMES = {android:"Android", linux:"Linux", windows:"Windows", macos:"macOS", darwin:"macOS"};
+
+// One form for four things: only the fields of its mode are shown. "faire" gets what was given.
+function ouvrirMachine(o, faire) {
+  $("m-titre").textContent = o.titre;
+  $("m-aide").textContent = o.aide || "";
+  $("m-aide").hidden = !o.aide;
+  for (const champ of ["code", "adresse", "nom", "repli"]) $(`m-${champ}-l`).hidden = !(champ in o);
+  for (const champ of ["code", "adresse", "nom"]) $(`m-${champ}`).value = o[champ] || "";
+  $("m-code").required = "code" in o;
+  $("m-nom").required = "nom" in o && !("code" in o);
+  $("m-nom-aide").textContent = "code" in o ? "optional: how the other one shows this machine" : "";
+  $("m-repli-titre").textContent = o.repli || "";
+  document.querySelectorAll("[name=m-repli]").forEach(r => { r.checked = false; r.required = "repli" in o; });
+  $("m-valider").textContent = o.valider;
+  $("m-erreur").hidden = true;
+  $("m-form").onsubmit = ev => {
+    ev.preventDefault();
+    const repli = document.querySelector("[name=m-repli]:checked");
+    faire({code:$("m-code").value.trim(), adresse:$("m-adresse").value.trim(), nom:$("m-nom").value.trim(),
+      repli:repli && repli.value === "oui"});
+  };
+  $("d-machine").showModal();
+}
+
+// Sends a change from the form: it stays open on a refusal, with what was typed.
+function envoyerMachine(methode, chemin, corps) {
+  $("m-erreur").hidden = true;
+  changerConnexion(methode, chemin, corps, r => {
+    if (r.ok) {
+      $("d-machine").close();
+      return toast(r.sortie);
+    }
+    $("m-erreur").textContent = r.sortie;
+    $("m-erreur").hidden = false;
+  });
+}
+
+// A machine is let in only once the page has a password.
+function avecMotDePasse(faire) {
+  if (reseau && reseau.protected) return faire();
+  toast("Set a password for this page first: without one, anybody on your network could let a machine in.", true);
+  ouvrirPorte("poser");
+}
+
+function donnerUnCode() {
+  changerConnexion("POST", "/api/machines/code", {}, r => {
+    if (!r.ok) return toast(r.sortie, true);
+    $("c-code").textContent = r.code;
+    $("c-aide").textContent = `It works once, for ${n(Math.round(r.expires_in_s / 60))} minutes. If the other machine does not find this ` +
+      `one, give it this address too: ${location.hostname}. This window closes when it has joined.`;
+    $("d-code").showModal();
+  });
+}
+
+function confier(m, canal) {
+  const nom = nomDuModele(canal.model), ici = dernier && Object.values(dernier.canaux).some(s => s.modeles.some(x => x.id === canal.model && x.installed));
+  const envoi = repli => envoyerMachine("PUT", "/api/placement", {model:canal.model, node:m.id, fallback:repli});
+  ouvrirMachine({titre:`${nom} on ${m.name}`, valider:"Use it there",
+    aide:`${m.name} loads ${nom} and keeps it in memory. ` + (ici ? "This machine stops using its own."
+      : "This machine does not have this model: requests are refused while the other one is away."),
+    ...(ici ? {repli:`When ${m.name} is away`} : {})}, donne => envoi(ici ? donne.repli : false));
+}
+
+function carteMachine(m) {
+  const etat = m.online ? "online" + (m.rtt_ms === null ? "" : ` · ${n(Math.max(1, Math.round(m.rtt_ms)))} ms`)
+    : m.last_seen_s === null ? "away" : `away for ${depuis(m.last_seen_s)}`;
+  const quoi = [SYSTEMES[m.os] || m.os, m.cores ? pluriel(m.cores, "core") : ""].filter(Boolean).join(" · ");
+  const fait = (titre, valeur) => el("div", {}, el("dt", {text:titre}), el("dd", {text:valeur}));
+  const lignes = m.channels.map(canal => {
+    const un = reseau.assigned.find(a => a.node === m.id && a.model === canal.model);
+    const nom = nomDuModele(canal.model), mesures = mesureDite(canal.measured).replace(" here", "");
+    const texte = el("span", {class:"nom"}, el("b", {text:canal.name}), document.createTextNode(` · ${nom}`),
+      // Its machine says what it holds every 10 s: just after the choice, nothing is claimed.
+      el("small", {text:[canal.loaded ? "in memory" : un ? "" : "not loaded", mesures,
+        un ? (un.fallback ? "this machine takes over while it is away" : "refused while it is away") : ""].filter(Boolean).join(" · ")}));
+    const bouton = un
+      ? outil("relance", "Take it back", {"data-cle":`rendre:${m.id}:${canal.id}`, "aria-label":`Take ${nom} back from ${m.name}`},
+          () => changerConnexion("PUT", "/api/placement", {model:canal.model, node:null}, r => toast(r.sortie, !r.ok)))
+      : outil("prise", "Use it there", {"data-cle":`confier:${m.id}:${canal.id}`, "aria-label":`Use ${nom} on ${m.name}`,
+          title:m.online ? `Requests for ${canal.name} go to ${m.name}` : `${m.name} is away`}, () => confier(m, canal));
+    bouton.absente = !un && !m.online;
+    return el("li", {}, texte, ...(un ? [el("span", {class:"puce", text:"in use"})] : []), bouton);
+  });
+  return el("article", {class:"carte connexion" + (m.online ? " repond" : " muet"), "data-id":m.id},
+    el("header", {}, el("span", {class:"point"}), el("h3", {text:m.name}), ...(quoi ? [el("span", {class:"moteur", text:quoi})] : []),
+      el("span", {class:"etat", text:etat}),
+      el("div", {class:"outils"},
+        outil("crayon", "Rename", {"data-cle":`nommer:${m.id}`, "aria-label":`Rename ${m.name}`}, () =>
+          ouvrirMachine({titre:`Rename ${m.name}`, valider:"Rename", nom:m.name}, donne =>
+            envoyerMachine("PUT", adresseMachine(m), {name:donne.nom}))),
+        outil("corbeille", "Remove", {"data-cle":`oter:${m.id}`, "aria-label":`Remove ${m.name}`}, () =>
+          poserQuestion(`Remove ${m.name}?`, "Its key stops working at once, and this machine serves its own models again. " +
+            "It can join again with a new code.", "Remove", () =>
+            changerConnexion("DELETE", adresseMachine(m), undefined, r => toast(r.sortie, !r.ok)))))),
+    el("dl", {class:"faits k"},
+      fait("Memory free", m.memory_mb ? `${n(m.memory_free_mb || 0)} of ${mb(m.memory_mb)}` : "—"),
+      fait("Requests now", n(m.requests || 0)), fait("Joined", m.joined || "—")),
+    lignes.length ? el("ul", {class:"confies"}, ...lignes) : el("p", {class:"doux", text:"It serves no channel."}));
+}
+
+// What stands before the nodes: this machine's own host, or the machines that wait to be let in.
+function autresMachines() {
+  const cartes = [];
+  if (reseau.host) {
+    const h = reseau.host, bien = h.status === "online";
+    cartes.push(el("article", {class:"carte connexion" + (bien ? " repond" : " muet")},
+      el("header", {}, el("span", {class:"point"}), el("h3", {text:`This machine works for ${h.name}`}),
+        el("span", {class:"etat", text:bien ? "connected" : h.status || "not connected"}),
+        el("div", {class:"outils"}, outil("corbeille", "Leave", {"data-cle":"quitter", "aria-label":`Leave ${h.name}`}, () =>
+          poserQuestion(`Leave ${h.name}?`, "This machine stops doing its work. It can join again with a new code.", "Leave", () =>
+            changerConnexion("POST", "/api/machines/leave", {}, r => toast(r.sortie, !r.ok)))))),
+      el("p", {class:"doux", text:h.error || `The apps talk to ${h.name}, which passes requests on to this machine.`})));
+  }
+  for (const a of reseau.asking)
+    cartes.push(el("article", {class:"carte connexion muet"},
+      el("header", {}, el("span", {class:"point"}), el("h3", {text:a.name || "A machine"}), el("span", {class:"etat", text:"asks to join"}),
+        el("div", {class:"outils"}, outil("plus", "Let it in", {"data-cle":`accepter:${a.id}`}, () => avecMotDePasse(() =>
+          changerConnexion("POST", `/api/machines/${encodeURIComponent(a.id)}/accept`, {}, r => toast(r.sortie, !r.ok))))))));
+  return cartes;
+}
+
+function afficherMachines(force) {
+  if (!reseau) return;
+  const ok = reseau.status === "ok";
+  const actif = document.activeElement, dedans = actif && $("machines").contains(actif);
+  const donnees = JSON.stringify([reseau, occupe, dernier && Object.values(dernier.canaux).map(s => s.modeles)]);
+  if (donnees === peintes && !force) return;
+  peintes = donnees;
+  const cle = dedans ? actif.dataset.cle : null;
+  $("sansmachines").hidden = ok;
+  $("sansmachines").textContent = ok ? "" : reseau.message;
+  // A machine has nodes, or a host: never both.
+  $("m-ajouter").hidden = !ok || !!reseau.host;
+  $("m-rejoindre").hidden = !ok || reseau.role !== "standalone";
+  $("m-ajouter").disabled = $("m-rejoindre").disabled = occupe;
+  const la = reseau.machines.filter(m => m.online).length;
+  $("reliees").textContent = reseau.machines.length ? `${n(la)} of ${n(reseau.machines.length)} online` : "";
+  const cartes = ok ? [...autresMachines(), ...reseau.machines.map(carteMachine)] : [];
+  if (ok && !cartes.length) cartes.push(el("div", {class:"carte sansrien"}, el("p", {text:"This machine works alone."})));
+  $("machines").replaceChildren(...cartes);
+  $("machines").querySelectorAll("button").forEach(b => b.disabled = occupe || b.absente === true);
+  if (cle) {
+    const meme = [...$("machines").querySelectorAll("[data-cle]")].find(noeud => noeud.dataset.cle === cle);
+    if (meme) meme.focus();
+  }
+}
+
+function construireMachines() {
+  $("m-ajouter").prepend(icone("plus"));
+  $("m-rejoindre").prepend(icone("prise"));
+  $("m-ajouter").onclick = () => avecMotDePasse(donnerUnCode);
+  $("m-rejoindre").onclick = () => avecMotDePasse(() => ouvrirMachine({titre:"Join another machine", valider:"Join", code:"", adresse:"", nom:"",
+    aide:"This machine will do part of the other one's work. On the other one, choose Add a machine to get a code."}, donne =>
+    envoyerMachine("POST", "/api/machines/join", {code:donne.code, address:donne.adresse, name:donne.nom})));
+  $("m-annuler").onclick = () => $("d-machine").close();
+  $("c-fermer").onclick = () => $("d-code").close();
+  $("d-code").addEventListener("close", () => { $("c-code").textContent = ""; });
+  setInterval(() => { if ($("d-code").open || !document.hidden && Date.now() - lues > 9000) { lues = Date.now(); rafraichirMachines(); } }, 2000);
+}
+let lues = Date.now();  // when the machines were last asked for: every 10 s, every 2 s while a code is shown
+
 construire();
-lireAcces().then(() => { rafraichir(); rafraichirConnexions(); });
+construireMachines();
+lireAcces().then(() => { rafraichir(); rafraichirConnexions(); rafraichirMachines(); });
 setInterval(rafraichir, 5000);
 setInterval(rafraichirConnexions, 30000);
 </script>

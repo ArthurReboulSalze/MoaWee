@@ -223,6 +223,21 @@ never the password. A forgotten one is removed on the machine:
     python3 ~/panneau/serveur.py --password         # set or replace it
     python3 ~/panneau/serveur.py --reset-password   # remove it
 
+## Several machines
+
+Another machine at home that runs MoaWee, a phone for example, can serve some
+of the models. The apps keep talking to the first one, which passes the
+requests on. In the panel, under Machines:
+
+1. On the machine the apps talk to: Add a machine. It shows a code, good for
+   ten minutes. The panel needs a password first.
+2. On the other one: Join another machine, and give that code.
+3. Back on the first one: Use it there, next to each model to hand over. You
+   choose what happens while the other machine is away: this one takes over, or
+   the request is refused.
+
+How it works, and the API behind it: [docs/network.md](docs/network.md).
+
 ## Panel over HTTPS
 
 The panel is served over HTTPS, with a certificate signed by an authority of
