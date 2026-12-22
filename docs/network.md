@@ -106,54 +106,73 @@ must manage.
  │ panel   :8890 administration, never opened   │
  └───────▲──────────────────────▲───────────────┘
          │   node-initiated TLS to :8885        │
-   join, heartbeat, "next job", streamed result
+     join, heartbeat, open lines for requests
    ┌─────┴─────┐          ┌─────┴─────┐
    │ node phone│          │ node pc   │   each: normal MoaWee + link
    │ stt       │          │ llm, video│
    └───────────┘          └───────────┘
 ```
 
-8885 is a proposed number. The node keeps a few idle requests open to the
-host (`link/next`, each waiting 25 s at most for work, then asked again). The
-host answers one with a client's request; the node runs it on its own gateway
-at `127.0.0.1` and sends the answer back on a second request
-(`link/replies/<id>`). A request is already open when work arrives, so no
-connection time is added. LocalAI's distributed mode works the same way.
+8885 is a proposed number. The node keeps a few idle lines open to the host:
+TLS connections it opened itself, which it asks to turn round
+(`link/line`, answered `101 Switching Protocols`). From then on the host
+writes ordinary HTTP requests on the line, and the node's own gateway
+answers them there as if they came in by its port. A line is already open
+when work arrives, so no connection time is added, and a node opens another
+as soon as one is taken.
 
-The request's body is passed on as it arrives and the answer as it is
-produced. Nothing in the link is special to a channel: a chat answer, a
-piece of audio, the progress of a job and a video file all cross it the same
-way (see [Going through the host](#going-through-the-host)).
+Nothing in a line is special to a channel: a chat answer, a piece of audio,
+the progress of a job and a video file all cross it the same way (see [Going
+through the host](#going-through-the-host)). A client that leaves closes the
+line, which stops the node's model, as on one machine. An idle line costs
+the host an open socket, not a thread.
+
+The answer is passed on as it is produced. The request is read whole first
+(30 MB at most, as today): the model's name can come after the audio in a
+form, and nothing can be routed before it is known.
 
 ### Discovery on the local network
 
-Every MoaWee announces itself on the local network (DNS-SD over mDNS,
-service `_moawee._tcp`): name, role, port, version, tier, paired or not.
-This is the one place UDP is used, and such packets never leave the local
-network.
+A MoaWee that looks for a host asks the local network with one small UDP
+packet, and hosts answer it directly. The question carries the node's name,
+version and tier, never a secret. This is the one place UDP is used, and
+such packets never leave the local network. Only the host listens: a
+Windows PC that joins needs no opening in its firewall.
 
-- A host lists the nodes it hears as `detected`, with no address typed.
-- A node that hears a host needs no address to join it.
+- A host lists the nodes that asked lately as `detected`, with no address
+  typed.
+- A node that got an answer needs no address to join.
 - **Detected is not accepted.** Any device on the network can announce
   anything. The host sends no request to a detected node, and a node obeys no
   host it merely hears. Only pairing creates trust.
 - Outside the local network there is no discovery: address and port. They
   also remain the fallback at home, since some Wi-Fi networks block these
-  announcements.
+  packets.
+- mDNS (`_moawee._tcp`) would do the same in a standard way, at several
+  times the code with the standard library alone, and shares its port with
+  the system's own service. It can be added later for other programs.
 
 ### Pairing
 
 1. In the host's panel, **Add a node**, or click a detected one: a pairing
-   code, valid 10 minutes, usable once. It carries the fingerprint of the
-   host's key.
+   code, valid 10 minutes, usable once, 60 random bits.
 2. On the node: `moawee join <code>` at home, or
    `moawee join <host>:<port> <code>` from anywhere.
-3. The node connects to the host's TLS port, checks the fingerprint, sends
-   the code and its profile, and receives its node key (kept in a file only
-   its user can read). **A valid code is enough**: the node is `online` at
-   once.
+3. The node connects to the host's TLS port and notes the fingerprint of the
+   key it finds there. It does not send the code: it sends a proof, an HMAC
+   made with the code over that fingerprint. The host checks it against its
+   real fingerprint and answers with its own proof and the node key (kept in
+   a file only its user can read). A machine posing as the host has another
+   key: its proof cannot match, and it learns neither the code nor a node
+   key. From then on the node accepts that fingerprint only. **A valid code
+   is enough**: the node is `online` at once.
 4. Option: a **network password** on the host. It must then be set on each
    node too, and joining needs both the code and the password.
+5. Under discussion, at home only: **the network password alone**. The node
+   proves it the same way, appears in the panel as asking to join, and one
+   click accepts it. A password can be guessed at leisure by a machine that
+   once posed as the host, which a 10-minute code does not allow: MoaWee
+   would propose a long random one, and stretch it (`hashlib.scrypt`).
 
 Pairing and the link always use the TLS port, at home too: the code, the
 password and the node key never travel in clear.
@@ -170,6 +189,7 @@ Nothing new is invented: it is what spec v2 already makes a machine say.
 | State of a node | Meaning |
 |---|---|
 | `detected` | heard on the local network, not paired: shown, never used |
+| `asking` | proved the network password, waits for a click (if that option is kept) |
 | `online` | paired and heard from in the last 30 s |
 | `draining` | finishes its requests and jobs, gets no new one |
 | `unhealthy` | 3 failed requests in a row; left alone 30 s, then retried |
@@ -182,6 +202,7 @@ The host refuses a node whose `spec` differs from its own.
 
 | When it disappears | What the host does |
 |---|---|
+| Asleep or cut off without a word | Nothing is sent back to say so: after 30 s without a heartbeat the host closes the node's lines, which ends the requests waiting on them. |
 | Before anything reached the client | Retries once on another node. The client sees nothing. |
 | In the middle of a stream | Cannot be resumed: an `error` event with code `node_lost`, then the end. A partial text is never passed off as complete. |
 | During the chain (`pipeline`) | Steps already received stay valid. A step that produced nothing yet is retried elsewhere. |
@@ -210,15 +231,14 @@ added to capabilities, `"role": "host"` and `"nodes": 3`. Answers carry an
 |---|---|---|
 | `POST /moawee/v1/link/join` | code → node key | below |
 | `POST /moawee/v1/link/heartbeat` | what moves, every 10 s | below |
-| `POST /moawee/v1/link/next` | wait for a request (`204` when none came) | `{"id": "r_81f3", "method": "POST", "path": "/v1/audio/transcriptions"}` in a header; the body is the client's, byte for byte, as it arrives |
-| `POST /moawee/v1/link/replies/<id>` | stream its answer back | `{"status": 200, "content_type": "text/event-stream"}`, then the answer unchanged, in chunks |
+| `POST /moawee/v1/link/line` | open a line: `101`, then the host sends requests on it | `Upgrade: moawee-line` |
 
 ```json
-{"code": "J7KQ-2M9X-TR4C", "password": "optional", "name": "pc",
+{"proof": "9c1f…", "nonce": "b27a…", "name": "pc",
  "capabilities": {"spec": 2, "machine": {"tier": "large"}}, "models": []}
 ```
 ```json
-{"node": "pc", "key": "mwn_Xk3…", "status": "online", "heartbeat_s": 10}
+{"proof": "41d0…", "node": "pc", "key": "mwn_Xk3…", "status": "online", "heartbeat_s": 10}
 ```
 ```json
 {"memory_free_mb": 21400, "power": {"plugged": true},
@@ -323,7 +343,7 @@ checks free disk space before and the hash after.
 Every request passes through the host. This keeps one place for keys, limits
 and the choice of node, and lets nodes open no port at all.
 
-**Nothing is held back.** The host reads what has arrived, writes it and
+**No answer is held back.** The host reads what has arrived, writes it and
 sends it at once, as the gateway already does for chat. It never waits for
 the end, does not re-encode and does not compress; small pieces leave
 immediately (`TCP_NODELAY` on both sides). The chain (`pipeline`) still runs
@@ -523,8 +543,8 @@ production. Two layers answer that.
 2. *A small server made for the Internet in front* (Caddy, nginx), for an
    opened port: it takes the unknown traffic, limits rates, and obtains and
    renews a public certificate by itself. It must be set not to buffer, or
-   streaming is lost. The gateway's TLS port then listens on the machine
-   only.
+   streaming is lost, and to pass the lines' `Upgrade`. The gateway's TLS
+   port then listens on the machine only.
 
 **A VPN** between your devices (WireGuard, Tailscale) remains the safer
 option: nothing is opened and a phone on mobile data behaves as at home. It
@@ -562,11 +582,44 @@ the previous one working.
 
 | Stage | What | Needs from the plan |
 |---|---|---|
-| 1 | **Two machines, by hand.** The host gets a connection to another MoaWee and borrows its models. No network code at all. Enough to measure what spreading the chain gains and what the relay costs. | Step 1 (connections) |
-| 2 | **The network at home.** The TLS port, node keys, discovery, pairing, the link, nodes closed to everyone but their host. A PC can join through its own connections. | Security 2 and 3 |
+| 1 | **Two machines, by hand.** The host gets a connection to another program or MoaWee and borrows its models. No network code at all. Works today. Enough to measure what spreading the chain gains and what the relay costs. | Step 1 (connections) |
+| 2 | **The network at home**, in pieces (below). The TLS port, node keys, discovery, pairing, the link, nodes closed to everyone but their host. A PC can join through its own connections. | Security 2 for what the panel shows; its own part of Security 3 |
 | 3 | **The panel.** The star view, assigning models, states per node, measuring a node from the host, proposals from the profiles. | Step 2 (profile and benchmark); step 3 for `awake` |
 | 4 | **Internet.** The TLS port opened on the router, hardened; by fingerprint for MoaWee's clients and nodes, then a public name for other programs. The VPN documented as the alternative. | Security 3 only |
 | 5 | **The rest, as the plan delivers it.** Audio while speaking through the host; a phone or an x86 machine running its own engines; jobs on a node; downloads on a click. | Step 4; step 5 (the launcher); step 6; none |
+
+The local network comes first; the Internet (stage 4) waits.
+
+**What stage 1 can and cannot do today.** A connection to another MoaWee
+gives that machine's own models, not those of its connections (the rule
+that keeps two machines from listing each other for ever). A Windows PC has
+only connections so far, so a board connected to the MoaWee of that PC finds
+nothing: the board connects to the PC's program (LM Studio) directly. The
+other way round, the PC's MoaWee can borrow every model of the board.
+
+### Stage 2 in pieces
+
+Each is delivered and tested alone; sizes are rough, tests included.
+
+| Piece | What it gives | Lines |
+|---|---|---|
+| a. **Hook** in the gateway | Models served elsewhere go through one object: the connections today, the nodes tomorrow. Nothing changes for anyone. | 100 |
+| b. **TLS port and node keys** | Port 8885 answers a node with a valid key, and nothing else: no client route on it yet. | 300 |
+| c. **Pairing** | A code made on the host by a command, `moawee join <host>:8885 <code>` on the node, a node listed and revoked. | 300 |
+| d. **Lines and heartbeat** | The node's models are in the host's list and serve its channels, streaming included; a node that sleeps is seen. | 600 |
+| e. **Panel** | Add, list, revoke a node. After the panel's password: until then, whoever is on the Wi-Fi could add a node that hears the voice. | 300 |
+| f. **Discovery** | No address to type. | 200 |
+
+**The smallest useful network is a to d**: the board as host, the PC as
+node, its models usable by every client of the board, LM Studio answering
+the PC only. Until placement exists (stage 3), a node's model is chosen as a
+channel's active model like a connected one, and a node that is away gives a
+named error, with no other node taking over.
+
+**Without a second machine**, two gateways on one computer (their own ports,
+state files and fake engines) test everything but the network itself. Two
+devices are needed for: real delays over Wi-Fi, discovery, firewalls, a node
+that sleeps or changes address, and what the relay costs a weak host.
 
 ## Still open
 
@@ -575,8 +628,9 @@ For the owner:
 1. **Assigning models**: the principle is taken (the user chooses, MoaWee
    proposes); to be confirmed, whether another node should take over by
    itself when the chosen one is away (`fallback`).
-2. **Password without a code**: at home, may a detected node that has the
-   right network password be paired with one click, no code typed?
+2. **Password without a code**: at home, may a node that proves the right
+   network password be paired with one click, no code typed? The same proof
+   serves both, so nothing in stage 2 waits for the answer.
 3. **A server in front of the opened port** (Caddy, nginx): recommended here,
    not required. Should MoaWee require it?
 4. **Generated files**: they stay on the node that made them, 24 hours by
@@ -586,8 +640,9 @@ For the owner:
 For the implementation:
 
 - Pinning a key's fingerprint in Handy and in the app.
-- mDNS with the standard library only; if too heavy, a plain UDP
-  announcement carrying the same fields.
+- Making the host's certificate: Python's standard library serves TLS but
+  cannot create a certificate. The `openssl` command on the host, or
+  `outils/certificats.py` from another computer.
 
 ## Sources
 
