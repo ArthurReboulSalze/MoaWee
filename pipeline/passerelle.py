@@ -2,12 +2,16 @@
 """Passerelle MoaWee : une seule adresse pour écouter, traduire, discuter et parler.
 
 GET  /v1/models                les rôles disponibles
-GET  /v1/capabilities          what this machine serves (docs/spec-v2.md)
+GET  /moawee/v1/capabilities   what this machine serves (docs/spec-v2.md)
 POST /v1/audio/transcriptions  voix -> texte            (format OpenAI)
 POST /v1/chat/completions      discussion, traduction   (format OpenAI)
 POST /v1/audio/speech          texte -> voix            (format OpenAI)
-POST /v1/pipeline              plusieurs étapes en un appel
+POST /moawee/v1/pipeline       plusieurs étapes en un appel
+PUT  /moawee/v1/channels/<channel>  lock a channel or keep it warm, from the machine itself
 GET  /health
+
+The routes OpenAI does not define are MoaWee's own, under /moawee/v1/. They answer under /v1/
+too, where clients already call them.
 
 Chaque route répond en une fois ou en flux (SSE). Le format complet est dans FORMAT.md.
 Aucun modèle ici : la passerelle appelle les services locaux, qui traitent chacun une
@@ -15,6 +19,7 @@ demande à la fois. Bibliothèque standard seulement, Python 3.9.
 """
 import base64
 import hmac
+import ipaddress
 import json
 import os
 import platform
@@ -36,6 +41,8 @@ from urllib.parse import urlencode, urlsplit
 
 VERSION = "0.2.0"  # of this server: /health and /v1/capabilities give it
 SPEC = 2           # of the interface it speaks, docs/spec-v2.md
+# The routes that OpenAI does not define are MoaWee's own: under /moawee, and as before without it.
+PROPRES = ("/v1/capabilities", "/v1/channels/", "/v1/pipeline")
 PORT = int(os.environ.get("MOAWEE_PORT", "8884"))
 SERVICES = {
     "transcription": os.environ.get("MOAWEE_TRANSCRIPTION", "http://127.0.0.1:8882"),
@@ -56,8 +63,9 @@ ALIAS = {
     "gpt-4o-mini-transcribe": "transcription",
     "tts-1": "voix", "tts-1-hd": "voix", "gpt-4o-mini-tts": "voix",
 }
-# The four channels, and the grain each one streams its result in (docs/spec-v2.md).
-STREAMING = {"stt": "whole", "tts": "sentences", "translation": "tokens", "llm": "tokens"}
+# The channels the routes of this gateway serve. The catalogue declares them, and may declare
+# others (docs/spec-v2.md): those are listed, and wait for a route.
+CANAUX_SERVIS = ("stt", "tts", "translation", "llm")
 
 
 def lire_catalogue(chemin):
@@ -77,10 +85,16 @@ def lire_catalogue(chemin):
     exiger(isinstance(donnees, dict) and isinstance(donnees.get("channels"), dict)
            and isinstance(donnees.get("models"), dict), "'channels' and 'models' are expected")
     canaux, modeles = donnees["channels"], donnees["models"]
-    exiger(set(canaux) == set(STREAMING), f"the channels must be {', '.join(STREAMING)}")
-    exiger(all(isinstance(c, dict) for c in canaux.values())
-           and sorted(str(c.get("role")) for c in canaux.values()) == sorted(SERVICES),
-           f"each channel needs its own 'role', among {', '.join(SERVICES)}")
+    exiger(all(isinstance(c, dict) and isinstance(c.get(champ), str) and c[champ]
+               for c in canaux.values() for champ in ("name", "streaming")),
+           "each channel needs a 'name' and a 'streaming' grain")
+    exiger(set(canaux) >= set(CANAUX_SERVIS),
+           f"the channels must be at least {', '.join(CANAUX_SERVIS)}: the routes serve them")
+    # A channel without a route may do without a role: its name stands for it.
+    roles = [str(c.get("role", canal)) for canal, c in canaux.items()]
+    exiger(sorted(str(canaux[canal].get("role")) for canal in CANAUX_SERVIS) == sorted(SERVICES)
+           and len(set(roles)) == len(roles) and not set(canaux) & set(SERVICES),
+           f"each channel needs its own 'role': {', '.join(SERVICES)} for {', '.join(CANAUX_SERVIS)}")
     for nom, m in modeles.items():
         def modele(condition, message):
             exiger(condition, f"model '{nom}': {message}")
@@ -117,7 +131,8 @@ def lire_catalogue(chemin):
 # copied as they are to the machine.
 CANAUX, MODELES = lire_catalogue(os.environ.get("MOAWEE_CATALOGUE")
                                  or Path(__file__).resolve().parent.parent / "catalogue" / "models.json")
-ROLE = {canal: c["role"] for canal, c in CANAUX.items()}  # stt -> transcription
+ROLE = {canal: c.get("role", canal) for canal, c in CANAUX.items()}  # stt -> transcription
+CANAL = {role: canal for canal, role in ROLE.items()}
 
 
 def role_de(nom):
@@ -189,12 +204,23 @@ LOURDS = {nom for nom in CATALOGUE if est_lourd(nom)}
 # - la voix seulement quand on la demande ;
 # - un gros modèle seul : la transcription et la voix s'arrêtent, et reviennent à la
 #   première demande qui en a besoin, à la place du gros modèle ;
-# - rien qui ne tienne pas dans la mémoire libre : la demande est refusée, expliquée.
+# - rien qui ne tienne pas dans la mémoire libre : la demande est refusée, expliquée ;
+# - a locked channel is never stopped to make room: the request that would need it is refused;
+# - a warm channel is loaded at start, and again when it is found unloaded and nothing has to
+#   be unloaded for it; a channel that is not warm is never started for a state's sake.
 PILOTE = os.environ.get("MOAWEE_PILOTE") == "1"
 UNITES = {"traduction": "plamo.service", "discussion": "chat.service",
           "transcription": "transcription.service", "voix": "voix.service"}
+TEXTES = ("discussion", "traduction")  # one text model in memory at a time, as the units say (Conflicts=)
 CHAT = Path.home() / "chat"  # chat.env (modèle de discussion choisi) et models/
 DELAI_CHARGEMENT = 180
+VEILLE = 30         # seconds between two looks at the warm channels
+PAUSE_ECHEC = 600   # after a warm reload that failed, before trying that channel again
+ECHECS = {}         # channel -> when it may be tried again
+# « locked » and « warm » of each channel, kept across restarts (docs/spec-v2.md). The gateway
+# is the only one to write this file, so it is read once.
+FICHIER_ETAT = Path(os.environ.get("MOAWEE_STATE") or Path.home() / ".config" / "moawee" / "state.json")
+ETATS = None
 VERROU_TEXTE = threading.RLock()  # les changements de modèle, et les demandes de texte, une à une
 # Demandes en cours sur la transcription et la voix : un gros modèle attend qu'elles finissent.
 EN_COURS = {"transcription": 0, "voix": 0}
@@ -209,6 +235,53 @@ LANGUES_VOIX = tuple(langue for m in MODELES.values() for langue in m.get("defau
 MIMES = {"wav": "audio/wav", "mp3": "audio/mpeg", "opus": "audio/ogg", "ogg": "audio/ogg"}
 
 OUVREUR = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+
+def etats():
+    """« locked » and « warm » of every channel. A missing or unreadable file: nothing is locked or warm."""
+    global ETATS
+    if ETATS is None:
+        try:
+            lus = json.loads(FICHIER_ETAT.read_text(encoding="utf-8"))["channels"]
+            ETATS = {canal: {cle: lus.get(canal, {}).get(cle) is True for cle in ("locked", "warm")}
+                     for canal in CANAUX}
+        except (OSError, ValueError, LookupError, TypeError, AttributeError) as erreur:
+            print(f"state file {FICHIER_ETAT} not read ({type(erreur).__name__}: {erreur}): "
+                  "nothing is locked or warm", flush=True)
+            ETATS = {canal: {"locked": False, "warm": False} for canal in CANAUX}
+    return ETATS
+
+
+def ecrire_etats(nouveaux):
+    """Replaces the state file in one move: a reader never finds half a file, a failed write changes nothing."""
+    global ETATS
+    FICHIER_ETAT.parent.mkdir(parents=True, exist_ok=True)
+    provisoire = FICHIER_ETAT.with_name(FICHIER_ETAT.name + ".tmp")
+    try:
+        provisoire.write_text(json.dumps({"channels": nouveaux}, indent=2) + "\n", encoding="utf-8")
+        os.replace(provisoire, FICHIER_ETAT)
+    finally:
+        provisoire.unlink(missing_ok=True)
+    ETATS = nouveaux
+
+
+def verrouille(role):
+    """Its channel is locked: its service is never stopped to make room."""
+    return etats()[CANAL[role]]["locked"]
+
+
+def tenu(role):
+    """Locked and in memory: memory that no request can have."""
+    return verrouille(role) and pret(role)
+
+
+def local(adresse):
+    """The request comes from the machine itself."""
+    try:
+        ip = ipaddress.ip_address(adresse)
+    except ValueError:
+        return False
+    return (getattr(ip, "ipv4_mapped", None) or ip).is_loopback
 
 
 class Erreur(Exception):
@@ -312,6 +385,8 @@ def systemctl(action, unite):
 
 def pret(role):
     """Le service répond et son modèle est chargé."""
+    if role not in SERVICES:  # a channel of the catalogue that the gateway has no service for
+        return False
     try:
         with OUVREUR.open(SERVICES[role] + "/health", timeout=3) as reponse:
             return reponse.status == 200
@@ -421,13 +496,18 @@ def ramener(role):
     try:
         if lourd_charge() or memoire_libre() < besoin:
             # Le modèle de texte se rechargera à sa prochaine demande.
-            for texte in ("discussion", "traduction"):
-                if pret(texte):
+            for texte in TEXTES:
+                if pret(texte) and not verrouille(texte):
                     systemctl("stop", UNITES[texte])
-        if memoire_libre() < besoin:
+        libre = memoire_libre()
+        tenus = sum(occupe(texte) for texte in TEXTES if tenu(texte))
+        if libre < besoin or tenus and lourd_charge():
+            if tenus:  # a locked text model stays: the refusal says so, with the figures
+                raise refus("model_locked" if besoin <= libre + tenus else "insufficient_memory",
+                            modele_actif(CANAL[role]), besoin, f"{libre} MB are free")
             raise Erreur(503, "insufficient_memory",
                          f"MoaWee n'a pas assez de mémoire libre pour charger la {role} : "
-                         f"il lui faut {besoin} Mo, il en reste {memoire_libre()}.")
+                         f"il lui faut {besoin} Mo, il en reste {libre}.")
         systemctl("start", UNITES[role])
     except (subprocess.SubprocessError, OSError) as erreur:
         raise panne_systeme(role, erreur) from None
@@ -435,7 +515,8 @@ def ramener(role):
 
 
 def liberer_pour_un_gros_modele():
-    """Arrête le traducteur, la transcription et la voix, une fois leurs demandes finies."""
+    """Arrête le traducteur, la transcription et la voix, une fois leurs demandes finies.
+    A locked channel stays: place_pour() did not count on its memory."""
     global BASCULE
     with ETAT:
         BASCULE = True
@@ -443,7 +524,8 @@ def liberer_pour_un_gros_modele():
             ETAT.wait()
     try:
         for role in ("traduction", "transcription", "voix"):
-            systemctl("stop", UNITES[role])
+            if not verrouille(role):
+                systemctl("stop", UNITES[role])
     finally:
         with ETAT:
             BASCULE = False
@@ -476,17 +558,25 @@ def place_pour(role, fichier):
     plutôt que de saturer la mémoire et figer la machine."""
     autre = "discussion" if role == "traduction" else "traduction"
     besoin = pic_de(role, fichier) + MARGE_MO
-    libre = memoire_libre() + occupe(autre) + (occupe(role) if role == "discussion" else 0)
+    # What stopping each of the others would give back: nothing from a locked channel.
+    rendu = {service: 0 if verrouille(service) else occupe(service) for service in (autre, *COMBO_MO)}
+    libre = memoire_libre() + rendu[autre] + (occupe(role) if role == "discussion" else 0)
     # La transcription revient avec un modèle léger ; la voix attend qu'on la demande.
     manque = 0 if pret("transcription") else COMBO_MO["transcription"]
     if besoin + manque <= libre:
         return "avec"
-    if besoin <= libre + sum(occupe(service) for service in COMBO_MO):
+    possible = libre + sum(rendu[service] for service in COMBO_MO)
+    if besoin <= possible:
         return "seul"
     nom = nom_du_fichier(fichier) if role == "discussion" else MODELE_TRADUCTION
+    tenus = sum(occupe(service) for service in rendu if tenu(service))
+    if tenus:  # « model_locked » when the locks alone stand in the way
+        raise refus("model_locked" if besoin <= possible + tenus else "insufficient_memory",
+                    nom or fichier, besoin, f"{possible} MB can be freed",
+                    "" if besoin <= possible + tenus else "Choose a smaller model.")
     raise Erreur(503, "insufficient_memory",
                  f"MoaWee n'a pas assez de mémoire pour charger {nom or fichier} : il lui faut "
-                 f"{besoin} Mo, il peut en libérer {libre + sum(occupe(s) for s in COMBO_MO)}. "
+                 f"{besoin} Mo, il peut en libérer {possible}. "
                  "Choisis un modèle plus petit.")
 
 
@@ -504,6 +594,15 @@ def preparer(role, fichier=None):
         if changer and not CHAT.joinpath("models", fichier).is_file():
             raise Erreur(404, "model_not_found", "ce modèle n'est pas sur la machine")
         if changer or not pret(role):
+            # Starting or changing a text model stops the other one, and the one it replaces.
+            bloque = autre if tenu(autre) else role if (
+                changer and verrouille(role) and fichier != MODELES_DISCUSSION[modele_actif("llm")]) else None
+            if bloque:
+                voulu, canal = fichier or fichier_discussion(), CANAL[bloque]
+                nom = (nom_du_fichier(voulu) or voulu) if role == "discussion" else MODELE_TRADUCTION
+                raise refus("model_locked", nom, pic_de(role, voulu) + MARGE_MO, f"{memoire_libre()} MB are free",
+                            f"{CANAUX[canal]['name']} is locked on {modele_actif(canal)}, and this machine holds "
+                            "one text model at a time: unlock it first.")
             if place_pour(role, fichier or fichier_discussion()) == "seul":
                 liberer_pour_un_gros_modele()
             else:
@@ -514,10 +613,169 @@ def preparer(role, fichier=None):
                 CHAT.joinpath("chat.env").write_text(f"MODELE={fichier}\n", encoding="utf-8")
             systemctl("restart" if changer else "start", UNITES[role])
             attendre(role)
-        elif pret(autre):  # allumé à la main : le décharger rend sa mémoire
+        elif pret(autre) and not verrouille(autre):  # allumé à la main : le décharger rend sa mémoire
             systemctl("stop", UNITES[autre])
     except (subprocess.SubprocessError, OSError) as erreur:
         raise panne_systeme(role, erreur) from None
+
+
+# ---------------------------------------------------------------- locked and warm channels
+
+def nomme(canal):
+    """A channel as the messages name it, with the memory of its active model: « Chat (1500 MB) »."""
+    return f"{CANAUX[canal]['name']} ({MODELES[modele_actif(canal)]['memory_mb']} MB)"
+
+
+def enumere(noms):
+    return ", ".join(noms[:-1]) + " and " + noms[-1] if len(noms) > 1 else noms[0]
+
+
+def refus(code, nom, besoin, libre, conseil=""):
+    """A refusal about memory or locks, with its figures: the model, what it needs, what is free
+    and what is locked (docs/spec-v2.md)."""
+    tenus = [nomme(canal) for canal in CANAUX if tenu(ROLE[canal])]
+    verrous = f" and {enumere(tenus)} {'is' if len(tenus) == 1 else 'are'} locked" if tenus else ""
+    conseil = conseil or ("Unload a model or choose a smaller one." if code != "model_locked" else
+                          f"Unlock {'it' if len(tenus) == 1 else 'one of them'} or choose a smaller model.")
+    return Erreur(503, code, f"{nom} needs {besoin} MB: {libre}{verrous}. {conseil}")
+
+
+def charge(canal):
+    """The channel's active model is in memory. Only known where the gateway pilots the services."""
+    return PILOTE and pret(ROLE[canal]) and modele_du_service(canal) == modele_actif(canal)
+
+
+def fiche_canal(canal):
+    """A channel as /v1/capabilities gives it; None when the machine has none of its models."""
+    installes = [nom for nom, m in MODELES.items() if canal in m["channels"] and installe(nom)]
+    if installes:
+        return {"name": CANAUX[canal]["name"], "model": modele_actif(canal), "models": installes,
+                "streaming": CANAUX[canal]["streaming"], "loaded": charge(canal), **etats()[canal]}
+
+
+def obstacle(canal):
+    """What keeps a channel's active model from being loaded without unloading anything, as
+    the refusal to give; None when it can be loaded. Under VERROU_TEXTE."""
+    role, nom = ROLE[canal], modele_actif(canal)
+    if not installe(nom):
+        return Erreur(404, "model_not_found", f"{nom} is not on the machine")
+    besoin, reste = MODELES[nom]["memory_mb"] + MARGE_MO, memoire_libre()
+    libre = f"{reste} MB are free"
+    if role in TEXTES:
+        gene = next((CANAUX[CANAL[texte]]["name"] for texte in TEXTES if pret(texte)), None)
+        if gene:  # the other text model, or another chat model: starting this one would stop it
+            return refus("insufficient_memory", nom, besoin, libre, f"{gene} is loaded, and this machine "
+                         "holds one text model at a time: it has to be unloaded first.")
+    elif lourd_charge():
+        return refus("insufficient_memory", nom, besoin, libre, f"{CANAUX['llm']['name']} holds a model "
+                     "that only fits alone: it has to be unloaded first.")
+    if besoin > reste:
+        return refus("insufficient_memory", nom, besoin, libre)
+
+
+def charger(canal):
+    """Starts a channel's active model, once obstacle() has found nothing against it."""
+    role, nom = ROLE[canal], modele_actif(canal)
+    try:
+        if canal == "llm" and MODELES_DISCUSSION[nom] != fichier_discussion():
+            CHAT.joinpath("chat.env").write_text(f"MODELE={MODELES_DISCUSSION[nom]}\n", encoding="utf-8")
+        systemctl("start", UNITES[role])
+    except (subprocess.SubprocessError, OSError) as erreur:
+        raise panne_systeme(role, erreur) from None
+    attendre(role)
+
+
+def consequences(verrous, total):
+    """What the locks cost the other channels, in sentences for the administration page: a lock
+    is not refused for that, it is explained. Loading a model takes MARGE_MO above its memory,
+    as for a request."""
+    reste, autres, avertis = memoire_totale() - total, [], []
+    texte = next((canal for canal in verrous if ROLE[canal] in TEXTES), None)
+    for canal in CANAUX:
+        nom = modele_actif(canal)
+        if canal in verrous or not installe(nom) or nom in map(modele_actif, verrous):
+            continue
+        besoin = MODELES[nom]["memory_mb"] + MARGE_MO
+        if ROLE[canal] in TEXTES and texte:
+            avertis.append(f"{nomme(canal)} cannot be served while {CANAUX[texte]['name']} is locked: "
+                           "this machine holds one text model at a time.")
+        elif besoin > reste:
+            avertis.append(f"{nomme(canal)} cannot be served while {enumere([nomme(v) for v in verrous])} "
+                           f"{'is' if len(verrous) == 1 else 'are'} locked: {nom} needs {besoin} MB to load "
+                           f"and {reste} MB are left of this machine's {memoire_totale()} MB.")
+        else:
+            autres.append(canal)
+    # The two text models never stay together: they count as the larger one.
+    besoins = [MODELES[modele_actif(canal)]["memory_mb"] for canal in autres]
+    textes = [besoin for canal, besoin in zip(autres, besoins) if ROLE[canal] in TEXTES]
+    if len(autres) > 1 and sum(besoins) - sum(textes) + max(textes, default=0) + MARGE_MO > reste:
+        avertis.append(f"{enumere([nomme(canal) for canal in autres])} no longer fit together in the {reste} MB "
+                       "left next to the locked models: each will be loaded when asked and unloaded for the "
+                       "others, which adds a loading time to the request.")
+    return avertis
+
+
+def regler(canal, voulu):
+    """Sets « locked » and « warm » of a channel, and returns the warnings. Under VERROU_TEXTE.
+    A lock that the memory cannot hold is refused with its figures, and nothing changes."""
+    pilote, avertis = PILOTE and ROLE[canal] in UNITES, []  # elsewhere the states are only kept and given
+    nouveaux = dict(etats(), **{canal: dict(etats()[canal], **voulu)})
+    if voulu.get("locked"):
+        verrous = [c for c in CANAUX if nouveaux[c]["locked"]]
+        # A model that serves several channels is in memory once.
+        total = sum(MODELES[nom]["memory_mb"] for nom in {modele_actif(c) for c in verrous}) + RESERVE_MO
+        if total > memoire_totale():
+            avec = [f"{nomme(c)} locked" for c in verrous if c != canal] + [f"{RESERVE_MO} MB kept for the system"]
+            raise Erreur(409, "lock_too_large",
+                         f"{modele_actif(canal)} needs {MODELES[modele_actif(canal)]['memory_mb']} MB: with "
+                         f"{enumere(avec)}, that is {total} MB and this machine has {memoire_totale()} MB. "
+                         "Unlock a channel or choose a smaller model.")
+        if pilote and not charge(canal):
+            refuse = obstacle(canal)
+            if refuse:
+                raise refuse
+            charger(canal)
+        avertis = consequences(verrous, total) if PILOTE else []
+    try:
+        ecrire_etats(nouveaux)
+    except OSError as erreur:
+        raise Erreur(500, "state_not_saved", f"the state file {FICHIER_ETAT} cannot be written ({erreur})") from None
+    if voulu.get("warm") and pilote and not charge(canal):  # now rather than at the next look
+        try:
+            refuse = obstacle(canal)
+            if refuse:
+                raise refuse
+            charger(canal)
+        except Erreur as erreur:
+            avertis.append(f"{CANAUX[canal]['name']} is kept warm but is not loaded now: {erreur.message}")
+    return avertis
+
+
+def rechauffer():
+    """Loads again each warm channel found unloaded, when nothing has to be unloaded for it.
+    Takes the lock of the requests: a reload never races one."""
+    if not PILOTE:
+        return
+    with VERROU_TEXTE:
+        for canal in CANAUX:
+            if (not etats()[canal]["warm"] or ROLE[canal] not in UNITES or time.monotonic() < ECHECS.get(canal, 0)
+                    or charge(canal) or obstacle(canal)):
+                continue
+            try:
+                charger(canal)
+            except Erreur as erreur:  # a service that does not come up must not hold the requests every 30 s
+                ECHECS[canal] = time.monotonic() + PAUSE_ECHEC
+                print(f"echec : warm reload of {canal}: {erreur.message}", flush=True)
+
+
+def veiller():
+    """Daemon thread: the warm channels are loaded at start, then looked at every VEILLE seconds."""
+    while True:
+        try:
+            rechauffer()
+        except Exception as erreur:  # the watch outlives whatever a look runs into
+            print(f"echec : warm reload: {type(erreur).__name__}: {erreur}", flush=True)
+        time.sleep(VEILLE)
 
 
 def generer(role, demande, sur_morceau=None):
@@ -596,7 +854,7 @@ def modele_de(modele, attendu):
     nom, _, langue = str(modele or attendu).strip().lower().partition(":")
     fichier = MODELES_DISCUSSION.get(nom)
     role = "discussion" if fichier else "traduction" if nom == MODELE_TRADUCTION else ALIAS.get(nom, nom)
-    if role not in SERVICES:
+    if role not in CANAL:  # a channel without a route has its role too: it is refused below, not unknown
         raise Erreur(404, "model_not_found", f"modèle inconnu : {modele}")
     permis = ("discussion", "traduction") if attendu == "discussion" else (attendu,)
     if role not in permis or (langue and role != "traduction"):
@@ -852,6 +1110,9 @@ class Handler(BaseHTTPRequestHandler):
         try:
             try:
                 self.garde()
+                # MoaWee's own routes live under /moawee/v1/, and still answer under /v1/.
+                routes.update({"/moawee" + chemin: route for chemin, route in routes.items()
+                               if chemin.startswith(PROPRES)})
                 route = routes.get(urlsplit(self.path).path.rstrip("/"))
                 if not route:
                     raise Erreur(404, "not_found", "chemin inconnu")
@@ -898,11 +1159,14 @@ class Handler(BaseHTTPRequestHandler):
             if nom not in MODELES:  # « transcription » and « voix » stay as version 1 gave them
                 return {}
             modele, seul = MODELES[nom], est_lourd(nom)
+            actif = [c for c in modele["channels"] if actifs[c] == nom]
             # The names of version 1, with their values, then those of version 2.
             return {"role": role_de(nom), "memoire_mo": modele["memory_mb"], **({"lourd": True} if seul else {}),
                     "channels": modele["channels"], "memory_mb": modele["memory_mb"],
-                    "installed": installe(nom), "active": [c for c in modele["channels"] if actifs[c] == nom],
+                    "installed": installe(nom), "active": actif,
                     "loaded": nom in charges, "exclusive": seul,
+                    # The states of the channels it is the active model of.
+                    **({cle: any(etats()[c][cle] for c in actif) for cle in ("locked", "warm")} if actif else {}),
                     **({"languages": modele["languages"]} if "languages" in modele else {}),
                     **({"voices": {voix: {"language": v["language"]} for voix, v in modele["voices"].items()}}
                        if "voices" in modele else {})}
@@ -911,13 +1175,24 @@ class Handler(BaseHTTPRequestHandler):
             for nom in noms]})
 
     def capacites(self):
-        canaux = {}
-        for canal in CANAUX:
-            installes = [nom for nom, m in MODELES.items() if canal in m["channels"] and installe(nom)]
-            if installes:  # a machine may serve only some channels
-                canaux[canal] = {"model": modele_actif(canal), "models": installes, "streaming": STREAMING[canal]}
+        canaux = {canal: fiche_canal(canal) for canal in CANAUX}
         self.envoyer(200, {"server": "moawee", "version": VERSION, "spec": SPEC, "machine": machine(),
-                           "channels": canaux})
+                           # a machine may serve only some channels
+                           "channels": {canal: fiche for canal, fiche in canaux.items() if fiche}})
+
+    def etat_du_canal(self, canal):
+        if not local(self.client_address[0]):
+            raise Erreur(403, "local_only", "a channel is locked or kept warm from the machine itself only: "
+                                            "use its administration page")
+        if canal not in CANAUX or not fiche_canal(canal):
+            raise Erreur(404, "channel_not_found", f"this machine has no channel « {canal} »")
+        donnees = self.json()
+        voulu = {cle: donnees[cle] for cle in ("locked", "warm") if cle in donnees}
+        if not voulu or not all(type(valeur) is bool for valeur in voulu.values()):
+            raise Erreur(400, "invalid_body", "expected: « locked » and/or « warm », true or false")
+        with VERROU_TEXTE:  # no request loads or unloads a model meanwhile
+            avertis = regler(canal, voulu)
+            self.envoyer(200, dict(fiche_canal(canal), warnings=avertis))
 
     def ecouter(self):
         champs = self.formulaire()
@@ -1045,6 +1320,10 @@ class Handler(BaseHTTPRequestHandler):
         self.traiter({"/v1/audio/transcriptions": Handler.ecouter, "/v1/chat/completions": Handler.discuter,
                       "/v1/audio/speech": Handler.parler, "/v1/pipeline": Handler.pipeline})
 
+    def do_PUT(self):
+        canal = urlsplit(self.path).path.rstrip("/").rpartition("/")[2]
+        self.traiter({f"/v1/channels/{canal}": lambda moi: moi.etat_du_canal(canal)})
+
     def do_OPTIONS(self):  # question préalable d'un navigateur, pour les origines autorisées
         autorisee = self.headers.get("Origin") in ORIGINES
         self.send_response(204 if autorisee else 403)
@@ -1058,4 +1337,7 @@ class Handler(BaseHTTPRequestHandler):
 
 if __name__ == "__main__":
     print(f"passerelle prete sur 0.0.0.0:{PORT}, cle {'demandee' if CLE else 'non demandee'}", flush=True)
+    etats()
+    if PILOTE:
+        threading.Thread(target=veiller, daemon=True).start()
     ThreadingHTTPServer(("0.0.0.0", PORT), Handler).serve_forever()

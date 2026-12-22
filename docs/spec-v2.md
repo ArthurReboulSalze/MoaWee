@@ -148,6 +148,8 @@ of obeying and running out of memory:
 | Locking a channel loads its model; it does not fit in the free memory | 503 | `insufficient_memory` |
 | The locked channels together would not fit in the machine | 409 | `lock_too_large` |
 | A request needs room that only a locked channel could give | 503 | `model_locked` |
+| The call does not come from the machine itself | 403 | `local_only` |
+| The channel is not in the catalogue | 404 | `channel_not_found` |
 
 The message names the model, what it needs, what is free and what is
 locked, for instance: `qwen3.5-2b needs 1750 MB: 900 MB are free and Speech
@@ -172,7 +174,7 @@ wants a given model names it in its request.
 | Field | Meaning |
 |---|---|
 | `name` | display name |
-| `channels` | one or several of the four channels |
+| `channels` | one or several of the declared channels |
 | `engine` | `llama.cpp`, `transcribe.cpp`, `piper`, `kokoro` |
 | `files` | file names, never the files themselves |
 | `memory_mb` | measured at the loading peak |
@@ -180,7 +182,10 @@ wants a given model names it in its request.
 | `languages`, `voices` | as in `/v1/models` |
 
 The file also declares the channels, each with its display `name`, its
-`streaming` grain and its default model. Adding a channel is adding an entry
+`streaming` grain and its default model. The four channels above must be
+there: the routes are built on them. A new channel may leave out `role` and
+`port` until the gateway has a route and a service for it; its models are
+listed, and its states stored, but nothing is started. Adding a channel is adding an entry
 there, plus a route in the gateway when no existing route fits.
 
 Adding a model is adding an entry and its files. Thread counts measured on a

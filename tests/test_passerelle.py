@@ -1,8 +1,11 @@
 """Tests de la passerelle avec de faux services : python -m unittest discover tests"""
 import ast
 import base64
+import contextlib
 import copy
 import http.client
+import importlib.util
+import io
 import json
 import os
 import platform
@@ -13,6 +16,7 @@ import sys
 import tempfile
 import threading
 import unittest
+import unittest.mock
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -97,18 +101,23 @@ class Passerelle(unittest.TestCase):
         cls.serveurs = {role: demarrer(faux_service(role)) for role in list(passerelle.SERVICES)}
         cls.adresses = {r: f"http://127.0.0.1:{s.server_address[1]}" for r, s in cls.serveurs.items()}
         cls.passerelle = demarrer(passerelle.Handler)
+        cls.etat = Path(tempfile.mkdtemp()) / "moawee" / "state.json"  # never this machine's own states
 
     @classmethod
     def tearDownClass(cls):
         for serveur in [*cls.serveurs.values(), cls.passerelle]:
             serveur.shutdown()
             serveur.server_close()
+        shutil.rmtree(cls.etat.parent.parent)
 
     def setUp(self):
         RECU.clear()
         PANNES.clear()
         passerelle.SERVICES.update(self.adresses)
         passerelle.CLE, passerelle.ORIGINES, passerelle.PILOTE = "", set(), False
+        passerelle.FICHIER_ETAT = self.etat
+        passerelle.ECHECS.clear()
+        self.etats()  # nothing locked, nothing warm
         self.client = http.client.HTTPConnection("127.0.0.1", self.passerelle.server_address[1], timeout=10)
         self.addCleanup(self.client.close)
 
@@ -532,7 +541,7 @@ class Passerelle(unittest.TestCase):
         base = {"object": "model", "created": 0, "owned_by": "moawee", "installed": True, "loaded": False}
         self.assertEqual(liste["lfm3-1.7b"], dict(
             base, id="lfm3-1.7b", role="discussion", memoire_mo=1500, channels=["llm"], memory_mb=1500,
-            active=["llm"], exclusive=False))
+            active=["llm"], exclusive=False, locked=False, warm=False))
         self.assertEqual(liste["gemma-4-e2b"], dict(
             base, id="gemma-4-e2b", role="discussion", memoire_mo=3200, lourd=True, channels=["llm"],
             memory_mb=3200, active=[], exclusive=True))
@@ -542,7 +551,7 @@ class Passerelle(unittest.TestCase):
         self.assertEqual(set(plamo["languages"]), passerelle.LANGUES_TRADUCTION)
         self.assertEqual(liste["cohere-transcribe-2.0-nano"], dict(
             base, id="cohere-transcribe-2.0-nano", role="transcription", memoire_mo=450, channels=["stt"],
-            memory_mb=450, active=["stt"],
+            memory_mb=450, active=["stt"], locked=False, warm=False,
             exclusive=False, languages="ar de el en es fr it ja ko nl pl pt vi zh".split()))
         piper = liste["piper"]
         self.assertEqual((piper["channels"], piper["active"], piper["memory_mb"]), (["tts"], ["tts"], 350))
@@ -593,13 +602,17 @@ class Passerelle(unittest.TestCase):
         reponse, corps = self.demander("GET", "/v1/capabilities")
         corps = json.loads(corps)
         machine = corps.pop("machine")
+        etat = {"loaded": False, "locked": False, "warm": False}
         self.assertEqual((reponse.status, corps), (200, {"server": "moawee", "version": "0.2.0", "spec": 2, "channels": {
-            "stt": {"model": "cohere-transcribe-2.0-nano", "models": ["cohere-transcribe-2.0-nano"],
-                    "streaming": "whole"},
-            "tts": {"model": "piper", "models": ["piper", "kokoro"], "streaming": "sentences"},
-            "translation": {"model": "plamo-3-translate", "models": ["plamo-3-translate"], "streaming": "tokens"},
-            "llm": {"model": "lfm3-1.7b", "models": ["lfm3-1.7b", "qwen3.5-2b", "ministral-3-3b", "gemma-4-e2b"],
-                    "streaming": "tokens"}}}))
+            "stt": dict(etat, name="Speech to text", model="cohere-transcribe-2.0-nano",
+                        models=["cohere-transcribe-2.0-nano"], streaming="whole"),
+            "tts": dict(etat, name="Text to speech", model="piper", models=["piper", "kokoro"], streaming="sentences"),
+            "translation": dict(etat, name="Translation", model="plamo-3-translate", models=["plamo-3-translate"],
+                                streaming="tokens"),
+            "llm": dict(etat, name="Chat", model="lfm3-1.7b", streaming="tokens",
+                        models=["lfm3-1.7b", "qwen3.5-2b", "ministral-3-3b", "gemma-4-e2b"])}}))
+        self.assertEqual(list(corps["channels"]["stt"]),
+                         ["name", "model", "models", "streaming", "loaded", "locked", "warm"])  # as the spec writes it
         self.assertEqual(list(corps["channels"]), ["stt", "tts", "translation", "llm"])
         self.assertEqual(sorted(machine), ["arch", "cores", "memory_mb", "os", "tier"])
         self.assertEqual((machine["os"], machine["memory_mb"]), (platform.system().lower(), passerelle.memoire_totale()))
@@ -612,8 +625,9 @@ class Passerelle(unittest.TestCase):
         (chat / "models" / "Qwen3.5-2B-Q4_0.gguf").unlink()
         (chat / "chat.env").write_text("MODELE=Ministral-3-3B-Instruct-2512-Q4_0.gguf\n", encoding="utf-8")
         canaux = json.loads(self.demander("GET", "/v1/capabilities")[1])["channels"]
-        self.assertEqual(canaux, {"llm": {"model": "lfm3-1.7b", "streaming": "tokens",
-                                          "models": ["lfm3-1.7b", "ministral-3-3b", "gemma-4-e2b"]}})
+        self.assertEqual(canaux, {"llm": {"name": "Chat", "model": "lfm3-1.7b", "streaming": "tokens",
+                                          "models": ["lfm3-1.7b", "ministral-3-3b", "gemma-4-e2b"],
+                                          "loaded": False, "locked": False, "warm": False}})
         (chat / "chat.env").write_text("MODELE=LFM3-1.7B-QAD-Q4_0.gguf\n", encoding="utf-8")
         self.installer(chat.parent / "piper" / "voix" / "en_US-lessac-medium.onnx")
         canaux = json.loads(self.demander("GET", "/v1/capabilities")[1])["channels"]
@@ -630,6 +644,446 @@ class Passerelle(unittest.TestCase):
     def test_health_gives_the_version(self):
         reponse, corps = self.demander("GET", "/health")
         self.assertEqual((reponse.status, json.loads(corps)), (200, {"status": "ok", "version": "0.2.0"}))
+
+    # --- version 2: MoaWee's own routes under /moawee/v1/
+
+    def test_own_routes_answer_the_same_under_moawee_v1_and_v1(self):
+        def sans_temps(resultat):  # all of an answer but its timing
+            reponse, corps = resultat
+            corps = json.loads(corps)
+            corps.pop("timing", None)
+            return reponse.status, reponse.getheader("Content-Type"), corps
+        reponses = []
+        for prefixe in ("/moawee", ""):
+            self.etats(tts={"warm": True})
+            reponses.append((self.regler("stt", prefixe, locked=True),
+                             sans_temps(self.demander("GET", prefixe + "/v1/capabilities")),
+                             sans_temps(self.form(prefixe + "/v1/pipeline", text="Bonjour.", translate_to="en"))))
+        self.assertEqual(reponses[0], reponses[1])
+        regle, capacites, pipeline = reponses[0]
+        self.assertEqual((regle[0], regle[1]["locked"], capacites[0], pipeline[0]), (200, True, 200, 200))
+        self.assertEqual((capacites[2]["channels"]["stt"]["locked"], capacites[2]["channels"]["tts"]["warm"],
+                          pipeline[2]["result"]), (True, True, "Hello. Nice weather."))
+        # The routes of OpenAI are under /v1/ only.
+        self.erreur(self.demander("GET", "/moawee/v1/models"), 404, "not_found")
+        self.erreur(self.json("/moawee/v1/chat/completions", {"messages": [{"role": "user", "content": "x"}]}),
+                    404, "not_found")
+        self.erreur(self.json("/moawee/v1/audio/speech", {"input": "x"}), 404, "not_found")
+        self.erreur(self.demander("GET", "/moawee/health"), 404, "not_found")
+
+    # --- version 2: locked and warm channels (docs/spec-v2.md, « Keeping a model in memory »)
+
+    def etats(self, **canaux):
+        """The state file as a gateway that starts finds it: etats(stt={"locked": True})."""
+        self.etat.parent.mkdir(exist_ok=True)
+        self.etat.write_text(json.dumps({"channels": canaux}), encoding="utf-8")
+        passerelle.ETATS = None
+
+    def machine(self, *charges, dictee=True, memoire=3847):
+        """piloter(), on a machine of that memory which has the default model of every channel."""
+        commandes, chat = self.piloter(*charges, dictee=dictee)
+        for dossier, fichier in (("transcription/models", "cohere-transcribe-2.0-nano-Q4_K_M.gguf"),
+                                 ("piper/voix", "fr_FR-upmc-medium.onnx"),
+                                 ("plamo/models", "plamo-3-translate-0.8b-Q4_K_M.gguf")):
+            self.installer(chat.parent / dossier / fichier)
+        self.addCleanup(setattr, passerelle, "memoire_totale", passerelle.memoire_totale)
+        passerelle.memoire_totale = lambda: memoire
+        return commandes, chat
+
+    def regler(self, canal, prefixe="/moawee", **etat):
+        reponse, corps = self.demander("PUT", f"{prefixe}/v1/channels/{canal}", json.dumps(etat).encode(),
+                                       {"Content-Type": "application/json"})
+        return reponse.status, json.loads(corps)
+
+    def canaux(self):
+        return json.loads(self.demander("GET", "/moawee/v1/capabilities")[1])["channels"]
+
+    def refus(self, resultat):
+        """(HTTP status, code, message) of a refusal, from demander() or from regler()."""
+        statut, corps = resultat
+        erreur = (corps if isinstance(corps, dict) else json.loads(corps))["error"]
+        return getattr(statut, "status", statut), erreur["code"], erreur["message"]
+
+    def test_a_missing_or_broken_state_file_means_nothing_locked_or_warm(self):
+        for contenu in (None, "{", "[]", '{"channels": []}', '{"channels": {"stt": "locked"}}'):
+            self.etat.unlink(missing_ok=True)
+            if contenu is not None:
+                self.etat.write_text(contenu, encoding="utf-8")
+            passerelle.ETATS = None
+            with contextlib.redirect_stdout(io.StringIO()) as journal:
+                etats = passerelle.etats()
+                self.assertEqual(self.demander("GET", "/v1/capabilities")[0].status, 200)
+                self.assertEqual(self.demander("GET", "/v1/models")[0].status, 200)
+            self.assertEqual(etats, {canal: {"locked": False, "warm": False} for canal in passerelle.CANAUX})
+            lignes = journal.getvalue().splitlines()
+            self.assertEqual(len(lignes), 1, contenu)  # one line, not one for each request
+            self.assertIn("nothing is locked or warm", lignes[0])
+
+    def test_the_state_file_is_read_and_given(self):
+        self.etats(stt={"locked": True, "warm": True}, llm={"warm": True, "locked": "yes"}, video={"locked": True})
+        self.assertEqual({canal: (c["locked"], c["warm"]) for canal, c in self.canaux().items()}, {
+            "stt": (True, True), "tts": (False, False), "translation": (False, False), "llm": (False, True)})
+        # In /v1/models, on the active model of each channel and on no other.
+        self.assertEqual({nom: (m["locked"], m["warm"]) for nom, m in self.liste().items() if "locked" in m}, {
+            "cohere-transcribe-2.0-nano": (True, True), "piper": (False, False),
+            "plamo-3-translate": (False, False), "lfm3-1.7b": (False, True)})
+
+    def test_states_are_kept_off_the_machine_and_nothing_is_started(self):
+        appels = []
+        self.addCleanup(setattr, passerelle, "systemctl", passerelle.systemctl)
+        passerelle.systemctl = lambda *appel: appels.append(appel)
+        shutil.rmtree(self.etat.parent)  # a machine that never kept a state: the folder is made
+        passerelle.ETATS = {canal: {"locked": False, "warm": False} for canal in passerelle.CANAUX}
+        self.assertEqual(self.regler("tts", locked=True), (200, {
+            "name": "Text to speech", "model": "piper", "models": ["piper", "kokoro"], "streaming": "sentences",
+            "loaded": False, "locked": True, "warm": False, "warnings": []}))
+        self.assertEqual(self.regler("tts", warm=True)[1]["warm"], True)
+        self.assertEqual(self.regler("llm", warm=True, locked=False)[0], 200)
+        rien = {"locked": False, "warm": False}
+        self.assertEqual(json.loads(self.etat.read_text(encoding="utf-8")), {"channels": {
+            "stt": rien, "tts": {"locked": True, "warm": True}, "translation": rien,
+            "llm": {"locked": False, "warm": True}}})
+        self.assertEqual([fichier.name for fichier in self.etat.parent.iterdir()], ["state.json"])  # moved in place
+        passerelle.ETATS = None  # the gateway starts again
+        self.assertEqual((self.canaux()["tts"]["locked"], self.canaux()["llm"]["warm"]), (True, True))
+        passerelle.rechauffer()
+        self.assertEqual((appels, RECU), ([], []))
+        self.assertEqual(self.regler("tts", locked=False)[1]["locked"], False)
+        self.assertEqual(self.canaux()["tts"]["warm"], True)  # the other state stays as it was
+
+    def test_a_state_that_cannot_be_written_changes_nothing(self):
+        self.etat.unlink()
+        self.etat.mkdir()  # a folder where the file should be
+        self.addCleanup(self.etat.rmdir)
+        passerelle.ETATS = {canal: {"locked": False, "warm": False} for canal in passerelle.CANAUX}
+        self.assertEqual(self.refus(self.regler("stt", locked=True))[:2], (500, "state_not_saved"))
+        self.assertFalse(self.canaux()["stt"]["locked"])
+
+    def test_states_are_set_from_the_machine_itself_only(self):
+        for adresse, attendu in (("127.0.0.1", True), ("127.8.9.1", True), ("::1", True), ("::ffff:127.0.0.1", True),
+                                 ("192.168.1.20", False), ("10.0.0.1", False), ("::ffff:192.168.1.20", False),
+                                 ("fe80::1", False), ("", False)):
+            self.assertEqual(passerelle.local(adresse), attendu, adresse)
+        self.addCleanup(setattr, passerelle, "local", passerelle.local)
+        passerelle.local = lambda adresse: False  # the request comes from another machine
+        statut, code, message = self.refus(self.regler("stt", locked=True))
+        self.assertEqual((statut, code), (403, "local_only"))
+        self.assertIn("from the machine itself only", message)
+        self.assertEqual(self.refus(self.regler("nowhere", "", locked=True))[:2], (403, "local_only"))
+        self.assertFalse(self.canaux()["stt"]["locked"])  # reading stays open to the network
+
+    def test_setting_states_follows_the_key_and_origin_rules(self):
+        corps = json.dumps({"locked": True}).encode()
+        self.erreur(self.demander("PUT", "/v1/channels/stt", corps, {"Origin": "http://mal.test"}),
+                    403, "origin_refused")
+        passerelle.CLE = "abc"
+        self.erreur(self.demander("PUT", "/v1/channels/stt", corps), 401, "invalid_api_key")
+        reponse, _ = self.demander("PUT", "/v1/channels/stt", corps, {"Authorization": "Bearer abc"})
+        self.assertEqual(reponse.status, 200)
+
+    def test_setting_states_of_an_unknown_channel_or_with_a_wrong_body(self):
+        self.assertEqual(self.refus(self.regler("image", locked=True))[:2], (404, "channel_not_found"))
+        self.assertEqual(self.refus(self.regler("transcription", locked=True))[:2], (404, "channel_not_found"))
+        for chemin in ("/v1/channels", "/moawee/v1/channels", "/v1/models", "/moawee/v2/channels/stt"):
+            self.erreur(self.demander("PUT", chemin, b"{}"), 404, "not_found")
+        self.erreur(self.json("/v1/channels/stt", {"locked": True}), 404, "not_found")  # PUT only
+        for corps in ({}, {"model": "piper"}, {"locked": "yes"}, {"locked": True, "warm": 1}):
+            self.assertEqual(self.refus(self.regler("stt", **corps))[:2], (400, "invalid_body"), corps)
+        self.assertEqual(passerelle.etats()["stt"], {"locked": False, "warm": False})
+        self.piloter()  # a machine that only has the chat models: no such channel on it
+        self.assertEqual(self.refus(self.regler("stt", locked=True))[:2], (404, "channel_not_found"))
+
+    def test_locking_a_channel_loads_its_model(self):
+        commandes, _ = self.machine("traduction", dictee=False)
+        statut, corps = self.regler("stt", locked=True)
+        self.assertEqual((statut, corps["loaded"], corps["locked"], corps["warnings"]), (200, True, True, []))
+        self.assertEqual(commandes, ["start transcription.service"])  # and nothing else: nobody asked for the voice
+        self.assertEqual(self.regler("translation", locked=True)[0], 200)  # in memory already
+        self.assertEqual(commandes, ["start transcription.service"])
+        self.assertEqual(self.regler("stt", locked=False)[1], dict(corps, locked=False))  # unlocked, not unloaded
+        self.assertEqual(commandes, ["start transcription.service"])
+
+    def test_locking_the_chat_channel_loads_its_active_model(self):
+        commandes, chat = self.machine(dictee=False)
+        (chat / "chat.env").write_text("MODELE=gemma-4-E2B_q4_0-it.gguf\n", encoding="utf-8")
+        statut, corps = self.regler("llm", locked=True)
+        self.assertEqual((statut, corps["model"], corps["loaded"]), (200, "lfm3-1.7b", True))
+        self.assertEqual(commandes, ["start chat.service"])
+        self.assertEqual((chat / "chat.env").read_text(encoding="utf-8"), "MODELE=LFM3-1.7B-QAD-Q4_0.gguf\n")
+        self.assertEqual(corps["warnings"], ["Translation (750 MB) cannot be served while Chat is locked: "
+                                             "this machine holds one text model at a time."])
+
+    def test_a_lock_whose_model_does_not_fit_in_the_free_memory_is_refused(self):
+        commandes, _ = self.machine("traduction", dictee=False)
+        self.libre = 500
+        self.assertEqual(self.refus(self.regler("stt", locked=True)), (
+            503, "insufficient_memory",
+            "cohere-transcribe-2.0-nano needs 750 MB: 500 MB are free. Unload a model or choose a smaller one."))
+        self.libre = 2200  # room enough, but starting the chat model would stop the translation
+        self.assertEqual(self.refus(self.regler("llm", locked=True)), (
+            503, "insufficient_memory",
+            "lfm3-1.7b needs 1800 MB: 2200 MB are free. Translation is loaded, and this machine holds one text "
+            "model at a time: it has to be unloaded first."))
+        self.etats(translation={"locked": True})
+        self.libre = 500
+        self.assertEqual(self.refus(self.regler("tts", locked=True, warm=True)), (
+            503, "insufficient_memory",
+            "piper needs 650 MB: 500 MB are free and Translation (750 MB) is locked. "
+            "Unload a model or choose a smaller one."))
+        self.assertEqual((commandes, CHARGES), ([], {"traduction"}))
+        self.assertEqual(json.loads(self.etat.read_text(encoding="utf-8")), {"channels": {"translation": {"locked": True}}})
+        self.assertEqual([(c["locked"], c["warm"]) for c in self.canaux().values()],
+                         [(False, False), (False, False), (True, False), (False, False)])
+
+    def test_locks_that_do_not_fit_in_the_machine_together_are_refused(self):
+        self.addCleanup(setattr, passerelle, "memoire_totale", passerelle.memoire_totale)
+        passerelle.memoire_totale = lambda: 2500
+        self.assertEqual(self.regler("stt", locked=True)[0], 200)
+        self.assertEqual(self.regler("tts", locked=True)[0], 200)
+        self.assertEqual(self.refus(self.regler("llm", locked=True, warm=True)), (
+            409, "lock_too_large",
+            "lfm3-1.7b needs 1500 MB: with Speech to text (450 MB) locked, Text to speech (350 MB) locked and "
+            "700 MB kept for the system, that is 3000 MB and this machine has 2500 MB. "
+            "Unlock a channel or choose a smaller model."))
+        self.assertEqual(passerelle.etats()["llm"], {"locked": False, "warm": False})  # « warm » neither
+        self.assertEqual(self.regler("translation", locked=True)[0], 200)  # 2250 MB: this one fits
+        self.assertEqual(self.regler("llm", warm=True)[0], 200)  # and keeping warm is never too large
+        self.etats()
+        passerelle.memoire_totale = lambda: 2000
+        self.assertEqual(self.refus(self.regler("llm", locked=True))[2], (
+            "lfm3-1.7b needs 1500 MB: with 700 MB kept for the system, that is 2200 MB and this machine has "
+            "2000 MB. Unlock a channel or choose a smaller model."))
+
+    def test_a_lock_says_which_channels_will_take_turns_in_what_it_leaves(self):
+        commandes, _ = self.machine("traduction", memoire=3200)
+        statut, corps = self.regler("stt", locked=True)
+        self.assertEqual((statut, corps["locked"]), (200, True))  # explained, not refused
+        self.assertEqual(corps["warnings"], [
+            "Text to speech (350 MB), Translation (750 MB) and Chat (1500 MB) no longer fit together in the 2050 MB "
+            "left next to the locked models: each will be loaded when asked and unloaded for the others, which adds "
+            "a loading time to the request."])
+        self.assertEqual(commandes, [])
+        # And so it goes: the chat model takes the place of the voice, then the voice the place of the chat model.
+        self.libre = 950
+        self.assertEqual(self.demander_modele("llm")[0].status, 200)
+        self.assertEqual(commandes, ["stop plamo.service", "stop voix.service", "start chat.service"])
+        libre = iter([550])
+        passerelle.memoire_libre = lambda: next(libre, 2050)
+        self.assertEqual(self.json("/v1/audio/speech", {"input": "Bonjour."})[0].status, 200)
+        self.assertEqual(commandes[3:], ["stop chat.service", "start voix.service"])
+        self.assertIn("transcription", CHARGES)
+        # With 100 MB more the voice stays next to either text model: nothing to say.
+        passerelle.memoire_totale = lambda: 3300
+        self.assertEqual(self.regler("stt", locked=True)[1]["warnings"], [])
+
+    def test_a_lock_says_which_channel_it_leaves_no_room_for(self):
+        commandes, _ = self.machine("traduction", memoire=2600)
+        statut, corps = self.regler("stt", locked=True)
+        self.assertEqual((statut, corps["locked"]), (200, True))  # explained, not refused
+        self.assertEqual(corps["warnings"], [
+            "Chat (1500 MB) cannot be served while Speech to text (450 MB) is locked: lfm3-1.7b needs 1800 MB "
+            "to load and 1450 MB are left of this machine's 2600 MB."])
+        self.libre = 350
+        self.assertEqual(self.refus(self.demander_modele("llm")), (
+            503, "model_locked", "lfm3-1.7b needs 1800 MB: 1450 MB can be freed and Speech to text (450 MB) is "
+                                 "locked. Unlock it or choose a smaller model."))
+        self.assertEqual(commandes, [])
+        # Both at once, with two locks to name.
+        statut, corps = self.regler("tts", locked=True)
+        self.assertEqual(corps["warnings"], [
+            "Chat (1500 MB) cannot be served while Speech to text (450 MB) and Text to speech (350 MB) are locked: "
+            "lfm3-1.7b needs 1800 MB to load and 1100 MB are left of this machine's 2600 MB."])
+
+    def test_a_request_is_refused_rather_than_unload_a_locked_channel(self):
+        commandes, _ = self.machine("traduction")
+        self.etats(stt={"locked": True})
+        self.assertEqual(self.refus(self.demander_modele("gemma-4-e2b")), (
+            503, "model_locked", "gemma-4-e2b needs 3500 MB: 3300 MB can be freed and Speech to text (450 MB) is "
+                                 "locked. Unlock it or choose a smaller model."))
+        self.libre = 100  # no room even without the lock: the older refusal, which now says what is locked
+        self.assertEqual(self.refus(self.demander_modele("gemma-4-e2b")), (
+            503, "insufficient_memory", "gemma-4-e2b needs 3500 MB: 1200 MB can be freed and Speech to text "
+                                        "(450 MB) is locked. Choose a smaller model."))
+        self.assertEqual((commandes, CHARGES), ([], {"traduction", "transcription", "voix"}))
+
+    def test_a_locked_text_model_keeps_the_other_one_out(self):
+        commandes, _ = self.machine("discussion")
+        self.etats(llm={"locked": True})
+        suite = (": 2200 MB are free and Chat (1500 MB) is locked. Chat is locked on lfm3-1.7b, and this machine "
+                 "holds one text model at a time: unlock it first.")
+        self.assertEqual(self.refus(self.demander_modele("translation:en")),
+                         (503, "model_locked", "plamo-3-translate needs 1050 MB" + suite))
+        self.assertEqual(self.refus(self.demander_modele("qwen3.5-2b")),
+                         (503, "model_locked", "qwen3.5-2b needs 2050 MB" + suite))
+        self.erreur(self.form("/v1/pipeline", text="Bonjour.", translate_to="en"), 503, "model_locked")
+        for modele in ("llm", "lfm3-1.7b"):
+            self.assertEqual(self.demander_modele(modele)[0].status, 200)
+        self.assertEqual((commandes, [recu[0] for recu in RECU]), ([], ["discussion", "discussion"]))
+
+    def test_speech_is_refused_rather_than_unload_a_locked_text_model(self):
+        commandes, _ = self.machine("discussion", dictee=False)
+        CHARGES.add("transcription")
+        self.etats(llm={"locked": True})
+        self.libre = 200
+        self.assertEqual(self.refus(self.json("/v1/audio/speech", {"input": "Bonjour."})), (
+            503, "model_locked", "piper needs 650 MB: 200 MB are free and Chat (1500 MB) is locked. "
+                                 "Unlock it or choose a smaller model."))
+        self.assertEqual(commandes, [])
+        self.libre = 700  # room next to the locked model
+        self.assertEqual(self.json("/v1/audio/speech", {"input": "Bonjour."})[0].status, 200)
+        self.assertEqual(commandes, ["start voix.service"])
+
+    def test_a_request_still_unloads_what_is_not_locked(self):
+        commandes, _ = self.machine("traduction")
+        self.etats(tts={"locked": True})
+        self.libre = 600  # LFM3 does not fit with the transcription: it goes, the locked voice stays
+        self.assertEqual(self.demander_modele("lfm3-1.7b")[0].status, 200)
+        self.assertEqual(commandes, ["stop plamo.service", "stop transcription.service", "start chat.service"])
+        self.assertEqual(CHARGES, {"discussion", "voix"})
+        self.etats(stt={"locked": True})  # locked, but not in memory: there is nothing to keep
+        del commandes[:]
+        self.libre = 2200
+        self.assertEqual(self.demander_modele("translation:en")[0].status, 200)
+        self.assertEqual(commandes, ["stop chat.service", "start transcription.service", "start plamo.service"])
+
+    def test_warm_channels_are_loaded_again_on_the_timer(self):
+        commandes, _ = self.machine(dictee=False)
+        self.etats(stt={"warm": True}, translation={"warm": True})
+        passerelle.rechauffer()  # the first look, when the gateway starts
+        self.assertEqual(commandes, ["start transcription.service", "start plamo.service"])
+        passerelle.rechauffer()
+        self.assertEqual(len(commandes), 2)  # in memory: nothing to do, and nothing else is started
+        CHARGES.discard("transcription")  # stopped by hand, or fallen
+        passerelle.rechauffer()
+        self.assertEqual(commandes[2:], ["start transcription.service"])
+
+    def test_a_warm_channel_waits_until_nothing_has_to_be_unloaded_for_it(self):
+        commandes, chat = self.machine("discussion", dictee=False)
+        self.etats(stt={"warm": True}, translation={"warm": True}, llm={"warm": True})
+        self.libre = 500  # no room for the transcription, and the chat model holds the place of the translation
+        passerelle.rechauffer()
+        self.assertEqual(commandes, [])
+        self.libre = 2200  # room, but next to a model that only fits alone, asked for by name
+        (chat / "chat.env").write_text("MODELE=gemma-4-E2B_q4_0-it.gguf\n", encoding="utf-8")
+        passerelle.rechauffer()
+        self.assertEqual((commandes, CHARGES), ([], {"discussion"}))
+        CHARGES.clear()  # the big model is gone: the first text model of the catalogue, not both
+        passerelle.rechauffer()
+        self.assertEqual(commandes, ["start transcription.service", "start plamo.service"])
+
+    def test_a_warm_channel_is_unloaded_for_a_request_and_comes_back(self):
+        commandes, _ = self.machine("traduction")
+        self.etats(stt={"warm": True})
+        self.assertEqual(self.demander_modele("gemma-4-e2b")[0].status, 200)
+        self.assertEqual(commandes, ["stop plamo.service", "stop transcription.service", "stop voix.service",
+                                     "restart chat.service"])
+        passerelle.rechauffer()
+        self.assertEqual(len(commandes), 4)  # not while the big model is there
+        CHARGES.clear()
+        passerelle.rechauffer()
+        self.assertEqual(commandes[4:], ["start transcription.service"])  # the voice was not warm: it waits
+
+    def test_keeping_a_channel_warm_loads_it_at_once_when_it_can(self):
+        commandes, _ = self.machine("discussion", dictee=False)
+        statut, corps = self.regler("tts", warm=True)
+        self.assertEqual((statut, corps["loaded"], corps["warm"], corps["warnings"]), (200, True, True, []))
+        self.assertEqual(commandes, ["start voix.service"])
+        statut, corps = self.regler("translation", warm=True)
+        self.assertEqual((statut, corps["loaded"], corps["warm"]), (200, False, True))
+        self.assertEqual(corps["warnings"], [
+            "Translation is kept warm but is not loaded now: plamo-3-translate needs 1050 MB: 2200 MB are free. "
+            "Chat is loaded, and this machine holds one text model at a time: it has to be unloaded first."])
+        self.assertEqual(self.regler("tts", warm=False)[1]["loaded"], True)  # no longer warm, not unloaded for that
+        self.assertEqual(commandes, ["start voix.service"])
+
+    def test_a_warm_reload_that_fails_is_not_tried_again_at_once(self):
+        commandes, _ = self.machine(dictee=False)
+        self.etats(tts={"warm": True})
+        self.addCleanup(setattr, passerelle, "DELAI_CHARGEMENT", passerelle.DELAI_CHARGEMENT)
+        passerelle.DELAI_CHARGEMENT = -1
+        passerelle.systemctl = lambda action, unite: commandes.append(f"{action} {unite}")  # it never comes up
+        with contextlib.redirect_stdout(io.StringIO()) as journal:
+            passerelle.rechauffer()
+            passerelle.rechauffer()
+        self.assertEqual(commandes, ["start voix.service"])
+        self.assertIn("warm reload of tts", journal.getvalue())
+
+    def test_nothing_changes_when_no_state_is_set(self):
+        self.etat.unlink()  # a machine that never heard of states
+        passerelle.ETATS = None
+        commandes, _ = self.machine("traduction")
+        with contextlib.redirect_stdout(io.StringIO()):
+            passerelle.rechauffer()
+            self.assertEqual(commandes, [])
+            # The two refusals of version 1, word for word.
+            self.libre = 100
+            self.assertEqual(self.refus(self.demander_modele("gemma-4-e2b")), (
+                503, "insufficient_memory", "MoaWee n'a pas assez de mémoire pour charger gemma-4-e2b : il lui faut "
+                                            "3500 Mo, il peut en libérer 1650. Choisis un modèle plus petit."))
+            CHARGES.discard("voix")
+            self.assertEqual(self.refus(self.json("/v1/audio/speech", {"input": "Bonjour."})), (
+                503, "insufficient_memory", "MoaWee n'a pas assez de mémoire libre pour charger la voix : "
+                                            "il lui faut 650 Mo, il en reste 100."))
+        self.assertEqual(commandes, ["stop plamo.service"])
+        self.assertFalse(self.etat.exists())
+
+    # --- version 2: the channels are those of the catalogue
+
+    def autre_passerelle(self, catalogue):
+        """A second gateway in this process, started on another catalogue; the requests go to it."""
+        with unittest.mock.patch.dict(os.environ, MOAWEE_CATALOGUE=str(catalogue)):
+            fiche = importlib.util.spec_from_file_location("passerelle_autre", RACINE / "pipeline" / "passerelle.py")
+            autre = importlib.util.module_from_spec(fiche)
+            fiche.loader.exec_module(autre)
+        autre.PILOTE, autre.FICHIER_ETAT, autre.memoire_totale = False, self.etat, lambda: 3847
+        autre.SERVICES.update(self.adresses)
+        serveur = demarrer(autre.Handler)
+        self.addCleanup(serveur.server_close)
+        self.addCleanup(serveur.shutdown)
+        self.client = http.client.HTTPConnection("127.0.0.1", serveur.server_address[1], timeout=10)
+        self.addCleanup(self.client.close)
+        return autre
+
+    def test_a_channel_of_the_catalogue_that_no_route_serves(self):
+        maison = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, maison)
+        catalogue = json.loads((RACINE / "catalogue" / "models.json").read_text(encoding="utf-8"))
+        catalogue["channels"]["image"] = {"name": "Image", "streaming": "whole", "default": "pixel-1b"}
+        catalogue["models"]["pixel-1b"] = {"name": "Pixel 1B", "channels": ["image"], "engine": "pixel.cpp",
+                                           "files": ["pixel-1b.gguf"], "memory_mb": 2000}
+        self.installer(maison / "models.json", json.dumps(catalogue))
+        autre = self.autre_passerelle(maison / "models.json")
+        liste, canaux = self.liste(), self.canaux()
+        self.assertEqual(list(liste), ["transcription", "voix", "plamo-3-translate", "lfm3-1.7b", "qwen3.5-2b",
+                                       "ministral-3-3b", "gemma-4-e2b", "cohere-transcribe-2.0-nano", "piper",
+                                       "kokoro", "pixel-1b"])
+        self.assertEqual(liste["pixel-1b"], {
+            "id": "pixel-1b", "object": "model", "created": 0, "owned_by": "moawee", "role": "image",
+            "memoire_mo": 2000, "channels": ["image"], "memory_mb": 2000, "installed": True, "active": ["image"],
+            "loaded": False, "exclusive": False, "locked": False, "warm": False})
+        self.assertEqual(list(canaux), ["stt", "tts", "translation", "llm", "image"])
+        self.assertEqual(canaux["image"], {"name": "Image", "model": "pixel-1b", "models": ["pixel-1b"],
+                                           "streaming": "whole", "loaded": False, "locked": False, "warm": False})
+        # No route serves it yet: on the others it is a model of another kind, not an unknown one.
+        for modele in ("pixel-1b", "image"):
+            self.erreur(self.demander_modele(modele), 400, "model_not_supported")
+            self.erreur(self.json("/v1/audio/speech", {"model": modele, "input": "x"}), 400, "model_not_supported")
+            self.erreur(self.form("/v1/audio/transcriptions", file=b"x", model=modele), 400, "model_not_supported")
+        self.erreur(self.demander_modele("pixel-2b"), 404, "model_not_found")
+        self.assertEqual(RECU, [])
+        self.assertEqual(self.demander_modele("llm")[0].status, 200)  # the four known channels keep their routes
+        # On the machine: there when its file is, and never started, the gateway has no service for it.
+        commandes = []
+        autre.PILOTE, autre.CHAT, autre.systemctl = True, maison / "chat", lambda *appel: commandes.append(appel)
+        self.assertNotIn("image", self.canaux())
+        self.assertNotIn("pixel-1b", self.liste())
+        self.assertEqual(self.refus(self.regler("image", locked=True))[:2], (404, "channel_not_found"))
+        self.installer(maison / "pixel.cpp" / "models" / "pixel-1b.gguf")
+        self.assertEqual(self.regler("image", locked=True, warm=True), (200, dict(
+            canaux["image"], locked=True, warm=True, warnings=[])))
+        autre.rechauffer()
+        self.assertEqual(commandes, [])
+        self.assertEqual((self.liste()["pixel-1b"]["locked"], self.liste()["pixel-1b"]["loaded"]), (True, False))
 
     # --- streams arrive piece by piece (the transcription comes whole: test_transcription_en_flux)
 
@@ -707,6 +1161,7 @@ class Catalogue(unittest.TestCase):
         self.dossier = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, self.dossier)
         self.depot = json.loads((RACINE / "catalogue" / "models.json").read_text(encoding="utf-8"))
+        self.image = {"name": "Image", "streaming": "whole", "default": "pixel-1b"}  # a channel without a route
 
     def ecrire(self, contenu):
         chemin = self.dossier / "models.json"
@@ -715,7 +1170,8 @@ class Catalogue(unittest.TestCase):
 
     def lancer(self, *commande, catalogue):
         return subprocess.run([sys.executable, *commande], cwd=RACINE / "pipeline", capture_output=True, timeout=30,
-                              env=dict(os.environ, MOAWEE_CATALOGUE=str(catalogue)))
+                              env=dict(os.environ, MOAWEE_CATALOGUE=str(catalogue),
+                                       MOAWEE_STATE=str(self.dossier / "state.json")))  # not this machine's own
 
     def test_the_repository_catalogue_gives_what_version_1_had_written(self):
         self.assertEqual(passerelle.CATALOGUE, {
@@ -761,6 +1217,11 @@ class Catalogue(unittest.TestCase):
             (lambda c: c.pop("models"), "'models'"),
             (lambda c: c["channels"].pop("llm"), "channels must be"),
             (lambda c: c["channels"]["tts"].update(role="discussion"), "'role'"),
+            (lambda c: c["channels"]["stt"].pop("name"), "channel needs a 'name'"),
+            (lambda c: c["channels"]["llm"].update(streaming=""), "'streaming' grain"),
+            (lambda c: c["channels"].update(image=dict(self.image, role="voix")), "its own 'role'"),
+            (lambda c: c["channels"].update(voix=self.image), "its own 'role'"),
+            (lambda c: c["channels"].update(image=self.image), "channel 'image': 'default'"),
             (lambda c: c["channels"]["stt"].update(default="piper"), "channel 'stt'"),
             (lambda c: c["models"].pop("lfm3-1.7b"), "channel 'llm'"),
             (lambda c: c["models"].update({"LFM4": c["models"]["lfm3-1.7b"]}), "model 'LFM4'"),
@@ -786,6 +1247,22 @@ class Catalogue(unittest.TestCase):
         with self.assertRaises(SystemExit) as refus:
             passerelle.lire_catalogue(self.dossier / "absent.json")
         self.assertIn("cannot be read", str(refus.exception))
+
+    def test_a_catalogue_may_declare_other_channels(self):
+        self.depot["channels"]["image"] = self.image
+        self.depot["models"]["pixel-1b"] = {"name": "Pixel 1B", "channels": ["image"], "engine": "pixel.cpp",
+                                            "files": ["pixel-1b.gguf"], "memory_mb": 2000}
+        canaux, modeles = passerelle.lire_catalogue(self.ecrire(self.depot))
+        self.assertEqual((list(canaux), modeles["pixel-1b"]["channels"]),
+                         (["stt", "tts", "translation", "llm", "image"], ["image"]))
+        # The gateway starts on it, and gives each channel the grain its entry declares.
+        fin = self.lancer("-c", "import passerelle; print(passerelle.fiche_canal('image')['streaming'], "
+                                "passerelle.fiche_canal('tts')['streaming'], passerelle.ROLE['image'])",
+                          catalogue=self.ecrire(self.depot))
+        lignes = fin.stdout.decode().splitlines()
+        self.assertEqual(lignes[1:], ["whole sentences image"], fin.stderr.decode(errors="replace"))
+        # MOAWEE_STATE names the state file, and none is there: one line says so.
+        self.assertIn(f"state file {self.dossier / 'state.json'} not read", lignes[0])
 
     def test_the_gateway_does_not_start_on_a_broken_catalogue(self):
         for catalogue in (self.ecrire('{"channels": {}}'), self.dossier / "absent.json"):
