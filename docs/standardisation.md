@@ -71,20 +71,20 @@ models nothing else knows; no `LICENSE`; tests cover the gateway only.
 ## Security
 
 MoaWee is used on a trusted home network, in clear, and that stays allowed.
-Three things are closed in order, each before what needs it. The network of
-several machines, and its keys and encryption, is in [network.md](network.md).
+Three things are closed in order, each before what needs it. There is one
+list and one system of keys: [network.md](network.md), Security, is the
+reference, and its stage 0 is points 1 and 2 here.
 
-1. **Engines answer the machine only**, with the next installation of the
-   gateway. Speech (8880) and speech to text (8882) listen on the whole
-   network with no key; translation and chat already listen on `127.0.0.1`.
-   Nothing but the gateway needs them: they bind to `127.0.0.1` too.
-2. **A password on the administration page**, before the page can lock,
-   benchmark or place models on other machines: one password kept on the
-   machine, never in the repository, and a session cookie.
-3. **Keys and encryption on the gateway**, before any second machine or any
-   access from outside: one key per client, HTTPS with the home authority
-   the panel already uses. Opened to the Internet, the gateway refuses to
-   start without both; the panel and the engines are never opened.
+1. **Engines answer the machine only.** Done on 22/12/2026: speech (8880)
+   and speech to text (8882) listened on the whole network with no key; all
+   four engines now bind to `127.0.0.1`, and only the gateway reaches them.
+2. **A password on the administration page**, before the page can
+   benchmark or place models on other machines: one password kept hashed
+   on the machine, never in the repository, and a session cookie.
+3. **Keys and encryption on the gateway**, before any access from outside:
+   the keys of network.md as they are, one per client (`mwc_…`) and per
+   node (`mwn_…`), revocable, managed through `/moawee/v1/keys`, with TLS
+   on its own port. `MOAWEE_CLE` keeps working as one client key.
 
 ## Steps
 
@@ -167,7 +167,15 @@ stay accepted.
      First served through connections to programs that already do it (WanGP
      for all four, FreeVideo for video and image), each model placed in its
      channel from the program's own description of it.
-7. **Spec version 2 published**
+7. **Several machines behind one address**
+   - The network of a host and its nodes, in [network.md](network.md), which
+     has its own stages. Its stage 1 (two machines at home, by hand) needs
+     only step 1 and can be tried as soon as a second board is there. Its
+     stage 2 onward (keys, TLS, pairing, the `moawee join` command) needs
+     the launcher of step 5; the phone and x86 nodes need steps 2 and 5.
+   - The administration page keeps room for it: a window showing the host
+     in the centre and its nodes around, and pairing.
+8. **Spec version 2 published**
    - English identifiers with the French ones kept as aliases, error messages
      in English with their codes unchanged (clients rely on the codes, not on
      the text), `FORMAT.md` replaced by `docs/spec-v2.md`.

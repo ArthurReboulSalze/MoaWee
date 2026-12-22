@@ -3,6 +3,10 @@
 Target of the [standardisation](standardisation.md). Version 1
 ([`FORMAT.md`](../FORMAT.md)) is what runs today; everything in it stays valid.
 
+This document is the reference for **one machine**. Several machines behind
+one address are in [network.md](network.md), which builds on this one. Each
+refers to the other instead of saying it again.
+
 ## Principles
 
 1. **One address**: `http://<machine>:8884/v1`. A client knows neither the
@@ -164,7 +168,7 @@ the warning says so.
 
 A channel's models need not run in MoaWee's own engines. A **connection**
 points a machine at another program's API on the same machine or the home
-network: LM Studio, Ollama, a voice studio, another MoaWee. Its models join
+network: LM Studio, Ollama, a voice studio. Its models join
 the channels, next to the catalogue's, and clients use them the same way.
 
 | Field | Meaning |
@@ -211,6 +215,13 @@ Rules:
   does not answer, with its name and address; an error the program itself
   returns is passed on with `type: "upstream_error"`.
 - `locked` and `warm` do not apply: MoaWee does not hold these models.
+
+**A connection is not a node.** A connection calls another program's API:
+MoaWee does not manage that program, count its memory or lock its models.
+Two MoaWee machines are not connected this way: they are linked as host and
+node, with pairing, and the host manages the node
+([network.md](network.md)). A node may have connections of its own, for
+instance a PC whose models run in LM Studio; their models are that node's.
 
 ## Choosing the active model
 
@@ -274,9 +285,19 @@ it. See the steps in [standardisation.md](standardisation.md).
   so these channels work as jobs: start one, follow its progress and
   previews as events, fetch the result. Routes follow the rule above:
   OpenAI's where it has one (`/v1/images/generations`, its videos API),
-  MoaWee's own under `/moawee/v1/` for `music` and `sound`.
+  MoaWee's own under `/moawee/v1/` for `music` and `sound`. A job has an
+  identifier, its progress can be followed again from where a client left
+  off, and its result is fetched apart, so that it crosses a host like any
+  other request.
+- **Stable names.** `locked`, `warm`, `awake`, `measured`, `storage` and
+  `acceleration` are what a node reports to its host: they keep their name
+  and meaning once implemented.
 - **Speech to text while speaking.** Audio arrives in pieces and the server
-  cuts at pauses. Three events, whatever the transport: `transcript.text.partial`
+  cuts at pauses. Proposed transport: a session made of ordinary requests
+  (open, add a piece of audio, close) with its events read as a stream that
+  can be resumed, so that a host relays it like anything else; OpenAI's
+  WebSocket `/v1/realtime` could then be offered on top, by the gateway
+  the client talks to. Three events, whatever the transport: `transcript.text.partial`
   (`text`: the sentence being spoken, as heard so far; it replaces the
   previous partial and may still change), `transcript.text.delta` (`delta`:
   a sentence closed at a pause, final) and `transcript.text.done` (`text`:
