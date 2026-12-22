@@ -210,7 +210,10 @@ Rules:
   `{"model": "lmstudio/gemma-4-e4b"}`); then `llm` means that model.
 - **Streaming** passes through unchanged, token by token.
 - **Local by default.** The address must be the machine itself or a private
-  network address. A public address would send what the user says and
+  network address. What counts as local is one list, used everywhere MoaWee
+  asks the question (connections, and later the plain port): loopback,
+  private and link-local ranges, to which a machine can add its own, such
+  as a VPN's (`MOAWEE_LOCAL_NETWORKS`). A public address would send what the user says and
   writes outside the home: refused with `connection_not_local` unless the
   connection is created with `"remote": true`.
 - **Failures are named**: `connection_unreachable` (502) when the program
@@ -316,7 +319,11 @@ it. See the steps in [standardisation.md](standardisation.md).
   other request:
   - `GET /moawee/v1/jobs/<id>`: `id`, `channel`, `model`, `status`
     (`queued`, `running`, `completed`, `failed`, `cancelled`), `progress`
-    from 0 to 1, `outputs` (`index`, `type`, `bytes`), `error`.
+    from 0 to 1, `outputs` (`index`, `type`, `bytes`), `error`. The id is
+    random and long enough to be unique across machines. `bytes` is given
+    as soon as the file exists. `"stale": true` means this is the last
+    state known, from a machine that cannot be reached right now: the job
+    may well be finishing.
   - `GET /moawee/v1/jobs/<id>/events`: a stream whose events carry a
     growing id; `Last-Event-ID` resumes after it. `job.progress`
     (`progress`, `step`, `eta_s`), `job.preview`, `job.completed`,
@@ -335,11 +342,12 @@ it. See the steps in [standardisation.md](standardisation.md).
   `acceleration` are what a node reports to its host: they keep their name
   and meaning once implemented.
 - **Speech to text while speaking.** Audio arrives in pieces and the server
-  cuts at pauses. Proposed transport: a session made of ordinary requests
-  (open, add a piece of audio, close) with its events read as a stream that
-  can be resumed, so that a host relays it like anything else; OpenAI's
+  cuts at pauses. Transport: a session made of ordinary requests (open,
+  add a piece of audio, close) with its events read as a stream that can
+  be resumed, so that a host relays it like anything else; OpenAI's
   WebSocket `/v1/realtime` could then be offered on top, by the gateway
-  the client talks to. Three events, whatever the transport: `transcript.text.partial`
+  the client talks to. A session has a random id, stays on the machine
+  that opened it, and closes by itself after 60 seconds without audio. Three events, whatever the transport: `transcript.text.partial`
   (`text`: the sentence being spoken, as heard so far; it replaces the
   previous partial and may still change), `transcript.text.delta` (`delta`:
   a sentence closed at a pause, final) and `transcript.text.done` (`text`:
