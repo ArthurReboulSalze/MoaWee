@@ -303,7 +303,8 @@ away. Without an assignment, a host serves by itself every model it has.
 
 Built so far: `assigned` and that `fallback`. A node that closes its lines is
 replaced at once; one that vanishes without a word (Wi-Fi lost) is replaced
-after 30 s, and the request it had fails. `suggested`, and choosing between
+after 30 s. A request it had is done again without it, unless its answer had
+begun to reach the client. `suggested`, and choosing between
 several nodes, come with stage 3.
 
 **MoaWee only proposes**, for whatever the user has not assigned, and always
@@ -377,6 +378,12 @@ measurements: stage 1 exists to measure them.
 Measured on one PC, host and node side by side, so without any network:
 about 1 ms more per request, encryption included, and 4 to 6 ms with 600 kB
 of audio.
+
+Measured at home on 22 December 2026, a PC asking an Orange Pi whose node is
+a Galaxy A70, both on Wi-Fi: 1.97 s to transcribe a 5 s sentence instead of
+1.79 s from the phone directly, so about 0.2 s for the relay. A few requests
+took much longer (8 s at worst): a phone rests its Wi-Fi between requests,
+and a ping to it took 0.02 to 0.7 s.
 
 In short: well under 1 % on a text answer, a few percent on a short
 dictation, and a real wait only for big files over Wi-Fi.

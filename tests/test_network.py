@@ -27,7 +27,7 @@ import connections  # noqa: E402
 import keys  # noqa: E402
 import network  # noqa: E402
 import tls  # noqa: E402
-from test_passerelle import demarrer, faux_service, formulaire  # noqa: E402
+from test_passerelle import RECU, SUITE, demarrer, faux_service, formulaire  # noqa: E402
 
 network.BEAT = 0.3  # seconds between two signs of life: the tests do not wait for the real ones
 OPENSSL = shutil.which("openssl") or next((str(path) for path in (
@@ -585,6 +585,21 @@ class Lines(Encrypted):
         self.assertEqual(self.host.ask("DELETE", "/moawee/v1/nodes/pc")[0], 200)
         self.assertEqual(self.host.ask("GET", "/moawee/v1/placement"), (200, {"assigned": []}))
 
+    def test_a_node_that_fails_is_replaced_until_its_next_sign_of_life(self):
+        self.place({"model": "piper", "node": "pc", "fallback": True})
+        network_ = self.host.network
+        with self.assertRaises(connections.Error) as refused:
+            self.open(self.host, "refused")
+        self.assertFalse(network_.replaced(refused.exception))  # it said no: that is an answer
+        node = network_.host.nodes["pc"]
+        failure = network.lost(node, OSError("gone"))
+        with network_.host.changed:  # no sign of life meanwhile
+            self.assertTrue(network_.replaced(failure))
+            self.assertIsNone(network_.placed("piper"))
+        until(lambda: network_.placed("piper"))
+        self.place({"model": "piper", "node": "pc", "fallback": False})
+        self.assertFalse(network_.replaced(failure))
+
     def test_a_placement_that_cannot_be_is_refused_and_changes_nothing(self):
         for code, wrong in (("node_not_found", [{"model": "piper", "node": "no"}]),
                             ("model_not_found", [{"model": "missing", "node": "pc"}]),
@@ -684,7 +699,8 @@ class Lines(Encrypted):
     def test_the_host_hears_what_changes_on_a_node(self):
         self.node.models[0]["loaded"] = True
         self.node.models.append(model("kokoro", "tts"))
-        until(lambda: self.elsewhere.find("kokoro"))
+        with unittest.mock.patch.object(keys, "write_private", side_effect=OSError("busy")):
+            until(lambda: self.elsewhere.find("kokoro"))  # a write that fails is done again at the next one
         self.assertTrue(self.elsewhere.loaded(*self.elsewhere.find("piper")))
         until(lambda: "kokoro" in (self.host.folder / "network" / "nodes.json").read_text(encoding="utf-8"))
 
@@ -892,10 +908,17 @@ class Gateways(Encrypted):
         models = [one["id"] for one in json.loads(self.ask("host", "GET", "/v1/models")[1])["data"]]
         self.assertEqual(sorted(set(models)), sorted(models))
 
-        node.kill()
-        node.wait()
-        until(lambda: heard() == "HOST")
-        self.assertEqual(spoken("piper"), b"HOST")
+        with contextlib.closing(http.client.HTTPConnection("127.0.0.1", self.ports["host"], timeout=30)) as client:
+            SUITE.clear()  # the node holds its answer: it is killed with the request in its hands
+            self.addCleanup(SUITE.set)
+            client.request("POST", "/v1/audio/speech", json.dumps({"model": "tts", "input": "y"}).encode())
+            until(lambda: any(one[0] == "voix" and one[2]["input"] == "y" for one in RECU))
+            node.kill()
+            node.wait()
+            answer = client.getresponse()
+            self.assertEqual((answer.status, answer.read()), (200, b"HOST"))  # and nothing is lost
+            SUITE.set()
+        self.assertEqual((heard(), spoken("piper")), ("HOST", b"HOST"))
 
     def test_a_host_and_its_node(self):
         self.ports, self.tls_port = {}, free_port()

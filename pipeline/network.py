@@ -156,6 +156,8 @@ class Node:
         self.capabilities = {}
         self.seen = None             # when it last gave a sign of life
         self.rtt_ms = None
+        self.unsaved = False         # its models changed and the file does not say so yet
+        self.out = False             # it failed a request: replaced where it can be, until its next sign of life
         self.idle = collections.deque()
         self.busy = set()
 
@@ -200,8 +202,15 @@ class Answer(connections.Answer):
             raise lost(self.node, error) from None
 
 
+def failed(node, http, code, message):
+    """A node that did not do its work, as opposed to one that refused it: another may do it instead."""
+    error = Error(http, code, message)
+    error.node = node.id
+    return error
+
+
 def lost(node, error):
-    return Error(502, "node_lost", f"{node.name} stopped answering ({str(error) or type(error).__name__})")
+    return failed(node, 502, "node_lost", f"{node.name} stopped answering ({str(error) or type(error).__name__})")
 
 
 class Host:
@@ -333,14 +342,18 @@ class Host:
         with self.changed:
             if self.nodes.get(node.id) is not node:  # revoked meanwhile
                 raise Error(401, "invalid_api_key", "missing or wrong key")
+            node.out = False
             node.seen, node.rtt_ms = time.monotonic(), rtt if isinstance(rtt, (int, float)) else None
             if isinstance(data.get("capabilities"), dict):
                 node.capabilities = data["capabilities"]
             if isinstance(data.get("models"), list):
                 before, node.models = node.models, cards_of(data["models"])
                 if {n: m["channels"] for n, m in before.items()} != {n: m["channels"] for n, m in node.models.items()}:
-                    try:  # only a change of models is worth a write
+                    node.unsaved = True  # only a change of models is worth a write
+                if node.unsaved:
+                    try:
                         self.save(self.nodes)
+                        node.unsaved = False
                     except Error as error:
                         print(f"echec : {error.message}", flush=True)
             self.changed.notify_all()
@@ -369,8 +382,8 @@ class Host:
                     tls.cut(line)
                 left = end - time.monotonic()
                 if left <= 0:
-                    raise Error(503, "node_offline", f"{node.name} is paired but opened no line in {WAIT_LINE} s: it is "
-                                "busy, or the network between them is failing")
+                    raise failed(node, 503, "node_offline", f"{node.name} is paired but opened no line in {WAIT_LINE} s: "
+                                 "it is busy, or the network between them is failing")
                 self.changed.wait(left)
         raise self.away(node)
 
@@ -380,7 +393,15 @@ class Host:
             for line in [line for line in node.idle if not holds(line)]:
                 node.idle.remove(line)
                 tls.cut(line)
-            return node.online and bool(node.idle or node.busy)
+            return node.online and not node.out and bool(node.idle or node.busy)
+
+    def replaced(self, error):
+        """After a request failed on a node: may the gateway do it again, elsewhere this time?"""
+        node = self.nodes.get(getattr(error, "node", None))
+        if not node or not any(one["node"] == node.id and one["fallback"] for one in list(self.assigned.values())):
+            return False
+        node.out = True
+        return True
 
     def release(self, node, line, whole):
         with self.changed:
@@ -401,7 +422,7 @@ class Host:
     @staticmethod
     def away(node):
         since = "" if node.seen is None else f", last heard {round(time.monotonic() - node.seen)} s ago"
-        return Error(503, "node_offline", f"{node.name} is not connected{since}")
+        return failed(node, 503, "node_offline", f"{node.name} is not connected{since}")
 
     def watch(self):
         """A machine that falls asleep or loses its network says nothing: its silence is what tells."""
@@ -1060,6 +1081,10 @@ class Network:
     def placed(self, model):
         """What serves a model the user put on a node, as (node, model): see Host.placed."""
         return self.host.placed(model) if self.host else None
+
+    def replaced(self, error):
+        """A node failed: may the request be done again without it? See Host.replaced."""
+        return bool(self.host and self.host.replaced(error))
 
     def about(self):
         if self.role == "host":
