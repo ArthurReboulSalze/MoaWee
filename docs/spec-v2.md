@@ -289,14 +289,18 @@ it. See the steps in [standardisation.md](standardisation.md).
 - **`measured`** on each model of `/v1/models`: what the benchmark found on
   this machine (`load_s`, `first_token_s`, `read_tps`, `write_tps`,
   `memory_mb`, `realtime_factor` for `stt` and `tts`, the `settings` kept
-  and the date). `POST /moawee/v1/benchmarks` starts one, from the machine itself
-  only, and streams its progress.
+  and the date). `POST /moawee/v1/benchmarks` starts one and streams its
+  progress; like the channel states, it is accepted from the machine
+  itself, and on a node from its host over their link.
 - **`storage`** in the machine block of `/moawee/v1/capabilities`: the measured
   read speed of the disk the models are on (`read_mb_s`), from which a
   model's loading time is estimated when it has not been measured.
-- **`acceleration`** in the machine block of `/moawee/v1/capabilities`: what the
-  machine offers (`cpu`, `cuda`, `vulkan`, `rocm`…) with its graphics
-  memory, which counts in the tier.
+- **`acceleration`** in the machine block of `/moawee/v1/capabilities`: one
+  entry per accelerator the engines can use, `{"kind": "cuda", "device":
+  "RTX 4070", "memory_mb": 12282, "memory_free_mb": 9100}`, with `kind`
+  among `cuda`, `vulkan`, `rocm`, `metal`. An empty list means the
+  processor only. Graphics memory counts in the tier, and
+  `memory_free_mb` is read at each call, like the machine's own.
 - **`awake`**, a third channel state, only on a locked channel: memory
   pinned and the model woken at intervals, so it answers at once after any
   silence.
