@@ -382,8 +382,9 @@ of audio.
 Measured at home on 22 December 2026, a PC asking an Orange Pi whose node is
 a Galaxy A70, both on Wi-Fi: 1.97 s to transcribe a 5 s sentence instead of
 1.79 s from the phone directly, so about 0.2 s for the relay. A few requests
-took much longer (8 s at worst): a phone rests its Wi-Fi between requests,
-and a ping to it took 0.02 to 0.7 s.
+took up to 3.8 s without a known cause; the phone's signal is weak (-75 dBm
+at 2.4 GHz). Those of about 8 s waited for the phone to finish another
+transcription, or to load its model again after a restart.
 
 In short: well under 1 % on a text answer, a few percent on a short
 dictation, and a real wait only for big files over Wi-Fi.
