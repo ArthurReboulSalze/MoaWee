@@ -197,17 +197,20 @@ host's panel. Its owner chooses, on that machine:
     python3 network.py adoption off|open|password    # or the panel, under Machines
 
 1. While it is free, the machine asks the local network who is a host, with
-   its name, an id, its choice and a salt. The host lists it in `detected`.
+   its name, its choice and a salt. It then tells each host that answers an id
+   made for that host alone, and the host lists it in `detected`.
 2. The administrator clicks **Add** (`python3 network.py add <machine>`),
    and types its password if it has one.
 3. The host's next answer says that it wants the machine, and proves nothing:
    anybody may hear it. The machine calls it on the TLS port, and no other
    fingerprint than the one announced.
 4. There, the machine shows the secret its id was made from (the id is its
-   SHA-256), so nobody who only heard the id can come in its place. Then **the
-   host proves first** that it knows the password, over the machine's nonce and
-   its own fingerprint; then the machine proves it too, and gets its key, as
-   with a code. A host that is wrong is told so, and learns nothing.
+   SHA-256), so nobody who only heard the id can come in its place. That
+   secret is made for this host's key: a false host that is shown its own can
+   do nothing with it at the real one. Then **the host proves first** that it
+   knows the password, over the machine's nonce and its own fingerprint; then
+   the machine proves it too, and gets its key, as with a code. A host that is
+   wrong is told so, and learns nothing.
 
 - An invitation is for one machine, once, for 15 seconds. After 10 wrong ones
   in 10 minutes a machine hears no more of them for a while.
@@ -633,6 +636,7 @@ test in `tests/test_network.py`.
 | sits between a node and its host while they pair, or poses as the host | nothing: the proofs name the host's key |
 | repeats the host's fingerprint to a node that looks for it | nothing: the node checks the key before it keeps the address |
 | heard the id of a machine being taken, and comes in its place | `403`: it does not have the secret behind that id |
+| says it wants a machine, to be shown its secret and use it at the real host | `403`: that secret is made for one host's key |
 | poses as a host to take a machine that has a password | nothing: it must prove the password first, and 10 wrong proofs close the door for a while |
 | pairs under the name of another node | another id; and a name that a revoked node had comes without its models |
 | has the key of a revoked node, or a client key | 401 everywhere on this port; a node's key opens nothing on the plain port |

@@ -1220,7 +1220,7 @@ class Adoption(Encrypted):
     def test_guesses_are_counted(self):
         asked, calls = [], []
 
-        def heard(said, port, seconds):
+        def heard(said, port, seconds, id_for):
             asked.append(said)
             yield {"name": "h", "address": "127.0.0.1", "port": 1, "fingerprint": "f" * 64, "wants": True}
 
@@ -1242,15 +1242,38 @@ class Adoption(Encrypted):
 
     def test_an_invitation_is_for_one_machine_once(self):
         self.allow("open")
-        badge = self.node.network.badge
-        self.assertEqual(self.take()[0], 200)
         host = self.host.network.host
+        badge = self.node.network.badge_for(host.fingerprint)
+        self.assertEqual(self.take()[0], 200)
         self.assertEqual(host.invited, {})
-        until(lambda: self.node.network.badge != badge)  # the host knows it now
+        until(lambda: self.node.network.badge_for(host.fingerprint) != badge)  # the host knows it now
         of = network.adopting(network.own_key("", self.node.network.settings["adoption"]["salt"]), host.fingerprint)
         again = {"nonce": "n" * 32, "name": "Other", "proof": network.proof(of, "node", "n" * 32, "Other"),
                  "adoption": badge, "capabilities": {"spec": 2}, "models": []}
         self.refused("pairing_refused", host.join, again)
+
+    def test_what_a_false_host_is_shown_opens_nothing_at_the_real_one(self):
+        """A false host says it wants the machine, which calls it and shows who it is before the proof fails."""
+        with unittest.mock.patch.dict(os.environ, MOAWEE_OPENSSL=OPENSSL):
+            tls.certificate(self.folder / "false" / "network")  # its own key, not the one all tests share
+        false, stolen = self.machine("false"), []
+        false.network.become_host()
+        false.network.host.invite = lambda data, address=None: stolen.append(data["adoption"]) or {"proof": "0" * 64}
+        self.host.network.host.answer_to = lambda said, address, real=self.host.network.host.answer_to: (
+            real(said, address) and {})  # the click waits: the machine is not told
+        self.allow("password", "blue garden")
+        node = self.node.network
+        with self.assertRaises(connections.Error) as caught:
+            node.knock("127.0.0.1", false.network.port, node.name, lambda found: network.adopting(
+                node.settings["adoption"]["own"], found), "n" * 32, {"name": "f", "fingerprint": false.network.host.fingerprint})
+        self.assertEqual((caught.exception.code, len(set(stolen))), ("wrong_password", 1))
+        click = threading.Thread(target=self.take, kwargs={"password": "blue garden"}, daemon=True)
+        click.start()
+        host = self.host.network.host
+        self.assertNotEqual(host.fingerprint, false.network.host.fingerprint)
+        until(lambda: host.invited)
+        self.refused("not_invited", host.invite, {"adoption": stolen[0], "nonce": "n" * 32})
+        click.join(5)
 
     def test_a_machine_that_was_removed_can_be_taken_again(self):
         self.allow("open")

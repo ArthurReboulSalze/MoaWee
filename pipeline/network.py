@@ -120,8 +120,9 @@ def adopting(own, fingerprint):
 
 
 def heard_as(badge):
-    """The id a machine that may be taken is heard under. It gives the badge behind it to the host that wants
-    it, on an encrypted line: whoever only heard the id cannot come in its place."""
+    """The id under which one host hears a machine that may be taken. The machine gives the badge behind it to
+    that host, on an encrypted line: whoever only heard the id cannot come in its place. Each host has its own
+    (Network.badge_for), so a false host is shown nothing that another one would accept."""
     return hashlib.sha256(str(badge).encode("utf-8", "replace")).hexdigest()[:32]
 
 
@@ -451,6 +452,8 @@ class Host:
         """Notes a machine that looks for a host, and gives what to add to the answer: that this host wants it,
         when the administrator asked for it. Anybody may hear it: it proves nothing, and nothing is proved here."""
         ident = said.get("id") if re.fullmatch(r"[0-9a-f]{32}", str(said.get("id"))) else ""
+        if said.get("adoption") and not ident:
+            return {}  # it says its id for this host next, now that it knows which one answers
         takes = (said.get("adoption") if ident and said.get("adoption") in ADOPTIONS[1:]
                  and re.fullmatch(r"[0-9a-f]{32}", str(said.get("salt"))) else None)
         with self.changed:
@@ -957,12 +960,13 @@ def everyone():
                                  if connections.is_local(address) and not address.startswith("127."))}
 
 
-def heard_at_home(said_too, port, seconds):
+def heard_at_home(said_too, port, seconds, id_for=None):
     """Asks « who is a host? » and gives the answers as they come. The question goes to every network of
-    the machine. What is answered proves nothing: any device can give the name and the fingerprint of a host."""
+    the machine. What is answered proves nothing: any device can give the name and the fingerprint of a host.
+    `id_for`: gives the id to say to each host that answers, which is then asked again, alone."""
     question = json.dumps({"moawee": "looking for a host", **said_too}).encode()
     targets = everyone()
-    count = 0
+    count, met = 0, set()
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
         sock.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
         for target in targets:
@@ -980,6 +984,10 @@ def heard_at_home(said_too, port, seconds):
                     one = {"name": shown(said.get("name")), "address": address[0], "port": int(said["port"]),
                            "fingerprint": said["fingerprint"]}
                     wants = said.get("wants") is True
+                    if id_for and (address, said["fingerprint"]) not in met:
+                        met.add((address, said["fingerprint"]))
+                        sock.sendto(json.dumps({"moawee": "looking for a host", **said_too,
+                                                "id": id_for(said["fingerprint"])}).encode(), address)
                 else:
                     continue
             except (OSError, ValueError, LookupError, TypeError, AttributeError, RecursionError):
@@ -1222,7 +1230,7 @@ class Network:
         self.host = self.link = None
         self.trying = None  # a pairing that waits for a click on the host
         self.offering = None  # set to stop the thread that says this machine may be taken
-        self.badge = secrets.token_hex(16)  # heard_as() tells it apart at home; a new one once a host knows it
+        self.badge = secrets.token_hex(16)  # never said: see badge_for(). A new one once a host took this machine
         self.settings, self.speaks = {}, None
         try:
             self.settings = dict(json.loads(self.path.read_text(encoding="utf-8")))
@@ -1476,6 +1484,10 @@ class Network:
                 threading.Thread(target=self.wait_for_a_host, args=(self.offering, self.settings["adoption"]),
                                  daemon=True).start()
 
+    def badge_for(self, fingerprint):
+        """What tells this machine apart for one host, and is worth nothing at another."""
+        return hmac.new(self.badge.encode(), fingerprint.encode(), "sha256").hexdigest()
+
     def wait_for_a_host(self, over, kept):
         """Asks who is a host every few seconds, and calls the one that wants this machine: it proves first that
         it may take it. Too many wrong proofs: someone guesses, and none is called for a while."""
@@ -1485,9 +1497,9 @@ class Network:
                 over.wait(1)
                 continue
             asked = time.monotonic()
-            said = {"name": self.name, "id": heard_as(self.badge), "adoption": kept["mode"], "salt": kept["salt"]}
+            said = {"name": self.name, "adoption": kept["mode"], "salt": kept["salt"]}
             try:
-                for host in heard_at_home(said, self.port, ASK_AGAIN):
+                for host in heard_at_home(said, self.port, ASK_AGAIN, lambda found: heard_as(self.badge_for(found))):
                     if over.is_set() or not self.free:
                         break
                     wrong = [at for at in wrong if time.monotonic() - at < CODE_LIFE]
@@ -1547,7 +1559,7 @@ class Network:
                         f"({str(error) or type(error).__name__})") from None
         try:
             of = secret_for(sock.fingerprint)
-            badge = {"adoption": self.badge} if inviting else {}
+            badge = {"adoption": self.badge_for(sock.fingerprint)} if inviting else {}
             if inviting:
                 status, answer = post(sock, "/moawee/v1/link/adopt", {"nonce": nonce, **badge})
                 if status != 200:
