@@ -2277,6 +2277,13 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
 
 
+class Server(ThreadingHTTPServer):
+    def handle_error(self, request, client_address):
+        """A client that leaves is not a failure; anything else is told as usual."""
+        if not isinstance(sys.exc_info()[1], (ConnectionError, TimeoutError)):
+            super().handle_error(request, client_address)
+
+
 if __name__ == "__main__":
     print(f"passerelle prete sur {HOTE}:{PORT}, cle {'demandee' if CLE else 'non demandee'}", flush=True)
     etats()
@@ -2291,4 +2298,4 @@ if __name__ == "__main__":
         threading.Thread(target=veiller, daemon=True).start()
     reseau().start()
     # A node answers its host, by its lines, and its own machine: nobody else has to reach it.
-    ThreadingHTTPServer(("127.0.0.1" if reseau().role == "node" else HOTE, PORT), Handler).serve_forever()
+    Server(("127.0.0.1" if reseau().role == "node" else HOTE, PORT), Handler).serve_forever()

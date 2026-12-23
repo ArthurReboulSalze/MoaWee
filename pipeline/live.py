@@ -32,6 +32,9 @@ AHEAD = 15 * 60         # seconds of audio that may wait to be transcribed
 OPEN = 8                # sessions at once
 TRIES = 3
 PATIENCE = 2.0          # seconds a preview may hold back a final text
+WAIT = 1.0              # seconds of work a passage may leave for the end: what the user waits once silent.
+#                         A slow machine cuts sooner for it, at a breath when no pause comes
+SHORTEST = 3.0          # ...but never passages shorter than this, whatever the machine: they are badly written
 
 
 def decibels(samples):
@@ -62,6 +65,7 @@ class Cutter:
 
     def __init__(self, rate, pause=PAUSE, least=LEAST, long_pause=LONG_PAUSE, longest=LONGEST):
         self.rate, self.pause, self.least, self.long_pause, self.longest = rate, pause, least, long_pause, longest
+        self.enough = longest                   # seconds of voice after which a breath will do: see `hurry`
         self.frame = 2 * int(rate * FRAME)      # bytes
         self.step = max(1, rate // 8000)        # the level needs no more than 8000 samples a second
         self.rest = b""                         # less than a frame
@@ -71,6 +75,10 @@ class Cutter:
         self.number = 0
         self.first = 0                          # the frame `sound` starts at
         self.restart(bytearray(), [])
+
+    def hurry(self, pace):
+        """Fits the passages to a machine that takes `pace` seconds for a second of audio."""
+        self.enough = min(self.longest, max(SHORTEST, WAIT / pace))
 
     def restart(self, sound, levels):
         self.sound, self.levels = sound, levels
@@ -111,9 +119,9 @@ class Cutter:
                 self.drop(spare)
             return None
         spoken, quiet = (self.last - self.voice) * FRAME, (here - self.last) * FRAME
-        if quiet >= (self.pause if spoken >= self.least else self.long_pause):
+        if quiet >= (BREATH if spoken >= self.enough else self.pause if spoken >= self.least else self.long_pause):
             return self.cut(self.last + 1 + round(AFTER / FRAME))
-        if (here + 1) * FRAME >= self.longest:
+        if (here + 1) * FRAME >= min(self.longest, 2 * self.enough):
             return self.cut(self.quietest())
         return None
 
@@ -172,7 +180,7 @@ def glue(before, text):
 
 
 class Session:
-    def __init__(self, hear, rate=16000, partials=True, gone=lambda session: None, idle=IDLE):
+    def __init__(self, hear, rate=16000, partials=True, gone=lambda session: None, idle=IDLE, paces=None, model=""):
         self.id = secrets.token_urlsafe(18)
         self.hear, self.rate, self.partials, self.gone, self.idle = hear, rate, partials, gone, idle
         self.changed = threading.Condition()
@@ -185,7 +193,11 @@ class Session:
         self.closed = self.over = self.dropped = False
         self.touched = time.monotonic()
         self.preview = None         # (passage, its text): the last one computed
-        self.pace = 0.3             # seconds of work for a second of audio, as last seen
+        self.breath = None          # the same, the last one that ended at a breath
+        self.paces, self.model = {} if paces is None else paces, model
+        self.pace = self.paces.get(model, 0.3)  # seconds of work for a second of audio, as last seen
+        if model in self.paces:
+            self.cutter.hurry(self.pace)
         threading.Thread(target=self.work, daemon=True).start()
 
     # --- what the client does
@@ -287,7 +299,7 @@ class Session:
                 self.tell("transcript.text.done", text=self.text, duration_s=self.seconds())
                 return False
             else:
-                passage, final = self.worth_a_preview(), False
+                (passage, quiet), final = self.worth_a_preview() or (None, 0), False
                 if not passage:
                     left = self.touched + self.idle - time.monotonic()
                     if left > 0:
@@ -296,6 +308,8 @@ class Session:
         if not passage:
             self.close()
             return True
+        if final:
+            passage = self.shorter(passage)
         known = self.preview and self.preview[0]
         if final and known and (known.number, known.voice_end) == (passage.number, passage.voice_end):
             text = self.preview[1]  # nothing was said since: the preview heard it all
@@ -305,7 +319,8 @@ class Session:
             if self.over:
                 return False
             if final:
-                self.waiting.popleft()
+                if self.waiting[0] is passage:
+                    self.waiting.popleft()
                 if text:
                     piece = glue(self.text, text)
                     self.text += piece
@@ -313,12 +328,32 @@ class Session:
             elif text is not None:
                 changed = text and (not self.preview or self.preview[1] != text)
                 self.preview = passage, text
+                if quiet >= BREATH:
+                    self.breath = self.preview
                 if changed and self.cutter.number == passage.number:  # else its final text comes next
                     self.tell("transcript.text.partial", text=text)
         return True
 
+    def shorter(self, passage):
+        """The user has stopped and waits: when the last passage would take too long, what was heard up to its
+        last breath is kept as it is, and only the rest is left to transcribe."""
+        known, text = self.breath or (None, "")
+        if not (text and self.closed and known.number == passage.number and known.voice_end < passage.voice_end
+                and (passage.end - passage.start) * self.pace > WAIT):
+            return passage
+        rest = Passage(passage.number, passage.pcm[len(known.pcm):], known.end, passage.end, passage.voice_end)
+        with self.changed:
+            if not self.waiting:  # dropped meanwhile
+                return passage
+            self.waiting[0] = rest
+            piece = glue(self.text, text)
+            self.text += piece
+            self.breath = None
+            self.tell("transcript.text.delta", delta=piece, start=known.start, end=known.end)
+        return rest
+
     def worth_a_preview(self):
-        """The passage being spoken, if it is time to look at it again."""
+        """(the passage being spoken, the seconds since its last voice), if it is time to look at it again."""
         now = self.partials and self.cutter.current()
         if not now:
             return None
@@ -329,7 +364,10 @@ class Session:
         cost = (passage.end - passage.start) * self.pace
         new = (passage.voice_end - known.voice_end) * FRAME if known else passage.end - passage.start
         # A breath may be the pause: then this is the final text, ready ahead of time.
-        return passage if cost <= PATIENCE and (quiet >= BREATH or new >= max(1.0, 1.5 * cost)) else None
+        # In the middle of a sentence it can only be a preview: a cheap one, as the end may come while it runs.
+        if quiet >= BREATH and cost <= PATIENCE or cost <= PATIENCE / 3 and new >= max(1.0, 1.5 * cost):
+            return passage, quiet
+        return None
 
     def transcribe(self, passage, final):
         """The text of a passage. A preview that fails is only missing (None); a final one is tried again."""
@@ -338,7 +376,10 @@ class Session:
             started = time.perf_counter()
             try:
                 text = tidy(self.hear(sound))
-                self.pace = (time.perf_counter() - started) / max(1.0, passage.end - passage.start)
+                self.pace = max(0.001, (time.perf_counter() - started) / max(1.0, passage.end - passage.start))
+                self.paces[self.model] = self.pace
+                with self.changed:
+                    self.cutter.hurry(self.pace)
                 return text
             except Error as error:
                 if not final:
@@ -355,6 +396,7 @@ class Sessions:
 
     def __init__(self, hear):
         self.hear, self.open, self.lock = hear, {}, threading.Lock()
+        self.paces = {}  # model asked for -> its pace, for the next session to start with
 
     def forget(self, session):
         with self.lock:
@@ -371,7 +413,7 @@ class Sessions:
         with self.lock:
             if sum(not session.over for session in self.open.values()) >= OPEN:
                 raise Error(429, "too_many_sessions", f"{OPEN} sessions are open already: close one")
-            session = Session(hear, rate, partials, self.forget)
+            session = Session(hear, rate, partials, self.forget, paces=self.paces, model=model)
             self.open[session.id] = session
         return {"id": session.id, "rate": rate, "expires_in_s": session.idle}
 
