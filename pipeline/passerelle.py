@@ -7,6 +7,7 @@ POST /v1/audio/transcriptions  voix -> texte            (format OpenAI)
 POST /v1/chat/completions      discussion, traduction   (format OpenAI)
 POST /v1/audio/speech          texte -> voix            (format OpenAI)
 POST /moawee/v1/pipeline       plusieurs étapes en un appel
+     /moawee/v1/transcriptions audio sent while the user speaks, transcribed at each pause (live.py)
 PUT  /moawee/v1/channels/<channel>  lock a channel, keep it warm, load, stop or change its model, from the machine itself
      /moawee/v1/connections         other programs' APIs that serve channels (connections.py), from the machine itself
 GET  /health
@@ -41,11 +42,12 @@ from email.parser import BytesParser
 from email.policy import HTTP
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import urlencode, urlsplit
+from urllib.parse import parse_qs, urlencode, urlsplit
 
 import benchmark  # next to this file: the folder is deployed as it is
 import connections
 import launcher
+import live
 import measures
 import network
 
@@ -474,12 +476,34 @@ def formulaire_relie(champs, modele):
 
 def entendre(audio, nom, langue, clean):
     """The step of /v1/pipeline that listens: the stt channel's active model, a connected one or not."""
-    lie = connecte("stt")
+    return entendre_par(connecte("stt"), audio, nom, langue, clean)
+
+
+def entendre_par(lie, audio, nom, langue, clean):
     if not lie:
         return transcrire(audio, langue, clean)
     champs = {"file": audio, NOM_DU_FICHIER: nom, "language": langue, **({"clean": "1"} if clean else {})}
     reponse = appeler(lie[0], "/v1/audio/transcriptions", *formulaire_relie(champs, lie[1]))
     return incompris(lie[0], reponse, lambda recu: str(recu["text"]))
+
+
+def oreille(modele, langue, clean):
+    """What transcribes the passages of a session (live.py). Where the model runs is asked for each one: it
+    may move to another machine, or come back, while the user speaks."""
+    def entendre_passage(audio):
+        lie = relie(modele, "transcription")
+        try:
+            return entendre_par(lie, audio, "audio.wav", langue, clean)
+        except connections.Error as erreur:
+            if not reseau().replaced(erreur):
+                raise
+            return entendre_par(relie(modele, "transcription"), audio, "audio.wav", langue, clean)
+    if not relie(modele, "transcription"):
+        modele_de(modele, "transcription")  # a wrong name is refused when the session opens
+    return entendre_passage
+
+
+SESSIONS = live.Sessions(oreille)
 
 
 def prononcer(texte, voix="", langue=""):
@@ -1011,7 +1035,7 @@ def fiche_canal(canal):
     if modeles:
         return {"name": CANAUX[canal]["name"], "model": nom_relie(lie) if lie else modele_actif(canal),
                 "models": modeles, "streaming": CANAUX[canal]["streaming"],
-                "loaded": ailleurs().loaded(*lie) if lie else charge(canal),
+                "loaded": ailleurs().loaded(*lie) if lie else charge(canal), **({"sessions": True} if canal == "stt" else {}),
                 # Neither applies while another program holds the model.
                 **{cle: etats()[canal][cle] and not lie for cle in ("locked", "warm")},
                 **(tenue(canal) if PILOTE and ROLE[canal] in UNITES and installe(modele_du_service(canal) or modele_actif(canal)) else {})}
@@ -1988,8 +2012,56 @@ class Handler(BaseHTTPRequestHandler):
         recu.setdefault("result", recu["text"])
         self.envoyer(200, recu)
 
+    # Audio sent while the user speaks: live.py
+
+    def ouvrir_ecoute(self):
+        if self.headers.get("Content-Length", "0").strip() == "0":  # every field is optional
+            self.corps_lu = True
+        self.envoyer(200, SESSIONS.create({} if self.corps_lu else self.json()))
+
+    def recevoir_son(self, session):
+        ou = parse_qs(urlsplit(self.path).query).get("at", [None])[0]
+        if ou is not None and not re.fullmatch(r"[0-9]{1,15}", ou):
+            raise Erreur(400, "invalid_body", "« at » is the number of bytes sent before this piece")
+        self.envoyer(200, {"received": session.add(self.corps(MAX_AUDIO), None if ou is None else int(ou))})
+
+    def suivre_ecoute(self, session):
+        """The events of a session, from its start or after the last one the client has seen."""
+        vu = self.headers.get("Last-Event-ID") or parse_qs(urlsplit(self.path).query).get("after", ["0"])[0]
+        vu, fini = int(vu) if re.fullmatch(r"[0-9]{1,15}", vu) else 0, False
+        self.entetes(200, "text/event-stream")
+        while not fini:
+            evenements, fini = session.follow(vu, 10)
+            for numero, donnees in evenements:
+                self.wfile.write(live.event(numero, donnees))
+                vu = numero
+            if not evenements and not fini:
+                self.wfile.write(b": still here\n\n")  # and the client, still there?
+            self.wfile.flush()
+
+    def finir_ecoute(self, session):
+        self.sans_corps()
+        session.close()
+        try:
+            self.envoyer(200, session.result())
+        except connections.Error as erreur:
+            self.partiel = {"text": session.text}  # what was heard is not lost
+            raise erreur
+
+    def oter_ecoute(self, session):
+        self.sans_corps()
+        session.drop()
+        self.envoyer(200, {"deleted": session.id})
+
+    def ecoute(self, **actions):
+        """The route of an open session that this request names, for `traiter`."""
+        chemin = urlsplit(self.path).path.rstrip("/")
+        trouve = re.fullmatch(r"/moawee/v1/transcriptions/([^/]+)(?:/([a-z]+))?", chemin)
+        action = trouve and actions.get(trouve.group(2) or "session")
+        return {chemin: lambda moi: action(moi, SESSIONS.find(trouve.group(1)))} if action else {}
+
     def do_GET(self):
-        self.traiter({"/health": Handler.sante, "/v1/models": Handler.modeles,
+        self.traiter({**self.ecoute(events=Handler.suivre_ecoute), "/health": Handler.sante, "/v1/models": Handler.modeles,
                       "/v1/capabilities": Handler.capacites, "/moawee/v1/connections": Handler.lister_connexions})
 
     def do_POST(self):
@@ -1997,6 +2069,8 @@ class Handler(BaseHTTPRequestHandler):
         self.traiter({"/v1/audio/transcriptions": Handler.ecouter, "/v1/chat/completions": Handler.discuter,
                       "/v1/audio/speech": Handler.parler, "/v1/pipeline": Handler.pipeline,
                       "/moawee/v1/connections": Handler.ajouter_connexion, "/moawee/v1/benchmarks": Handler.mesurer,
+                      "/moawee/v1/transcriptions": Handler.ouvrir_ecoute,
+                      **self.ecoute(audio=Handler.recevoir_son, close=Handler.finir_ecoute),
                       **({essai.group(): lambda moi: moi.essayer_connexion(essai.group(1))} if essai else {})})
 
     def do_PUT(self):
@@ -2009,7 +2083,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_DELETE(self):
         nom = urlsplit(self.path).path.rstrip("/").rpartition("/")[2]
-        self.traiter({f"/moawee/v1/connections/{nom}": lambda moi: moi.oter_connexion(nom)})
+        self.traiter({f"/moawee/v1/connections/{nom}": lambda moi: moi.oter_connexion(nom),
+                      **self.ecoute(session=Handler.oter_ecoute)})
 
     def do_OPTIONS(self):  # question préalable d'un navigateur, pour les origines autorisées
         autorisee = self.headers.get("Origin") in ORIGINES

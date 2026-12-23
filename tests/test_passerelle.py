@@ -24,10 +24,11 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 RACINE = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(RACINE / "pipeline"))
+sys.path[:0] = [str(RACINE / "pipeline"), str(RACINE)]
 import connections  # noqa: E402
 os.environ.pop("MOAWEE_MEASURES", None)  # each test has its own file, next to its state
 import passerelle  # noqa: E402
+from tests.test_live import noise as silence, voice  # noqa: E402
 
 # What the tests expect is a machine that has its engines and the memory of the 4 GB board,
 # whatever machine runs them: Windows has no engine, and gives its real memory.
@@ -231,7 +232,7 @@ class Passerelle(unittest.TestCase):
         return self.demander("POST", chemin, corps, {"Content-Type": mime})
 
     def evenements(self, donnees):
-        lignes = [l[6:] for l in donnees.decode().split("\n\n") if l.startswith("data: ")]
+        lignes = [l[6:] for l in donnees.decode().split("\n") if l.startswith("data: ")]
         return [json.loads(l) for l in lignes if l != "[DONE]"]
 
     def erreur(self, resultat, http_attendu, code):
@@ -284,6 +285,82 @@ class Passerelle(unittest.TestCase):
         self.erreur(self.form("/v1/audio/transcriptions", file=b"x", response_format="srt"), 400, "unsupported_format")
         self.erreur(self.form("/v1/audio/transcriptions", file=b"x", model="gpt-9"), 404, "model_not_found")
         self.erreur(self.form("/v1/audio/transcriptions", file=b"x", model="voix"), 400, "model_not_supported")
+
+    # --- audio sent while the user speaks (live.py has its own tests)
+
+    ECOUTE = "/moawee/v1/transcriptions"
+
+    def ouvrir_ecoute(self, **donnees):
+        reponse, corps = self.json(self.ECOUTE, donnees)
+        self.assertEqual(reponse.status, 200, corps)
+        return f"{self.ECOUTE}/{json.loads(corps)['id']}"
+
+    def test_a_session_from_the_first_sound_to_the_whole_text(self):
+        session, son = self.ouvrir_ecoute(language="fr", clean=True), silence(1) + voice(6) + silence(1) + voice(2)
+        flux = http.client.HTTPConnection("127.0.0.1", self.passerelle.server_address[1], timeout=10)
+        self.addCleanup(flux.close)
+        flux.request("GET", session + "/events")
+        evenements = flux.getresponse()
+        self.assertEqual(evenements.getheader("Content-Type"), "text/event-stream")
+        for debut in range(0, 256_000, 32_000):
+            reponse, corps = self.demander("POST", f"{session}/audio?at={debut}", son[debut:debut + 32_000])
+            self.assertEqual((reponse.status, json.loads(corps)), (200, {"received": debut + 32_000}))
+        recu = b""
+        while b"delta" not in recu:  # the user is still speaking
+            recu += evenements.readline()
+        self.demander("POST", session + "/audio", son[256_000:])
+        reponse, corps = self.demander("POST", session + "/close")
+        texte = "Bonjour. Il fait beau. Bonjour. Il fait beau."
+        self.assertEqual((reponse.status, json.loads(corps)), (200, {"text": texte, "duration_s": 10.0}))
+        self.assertEqual(self.evenements(recu + evenements.read())[-1], {"type": "transcript.text.done", "text": texte, "duration_s": 10.0})
+        self.assertTrue(all(chemin == "/v1/audio/transcriptions?language=fr&clean=1" and corps[:4] == b"RIFF"
+                            for _, chemin, corps in RECU))
+        for reprise in ({"Last-Event-ID": "1"}, {}):  # a client that comes back is told what it missed
+            reponse, corps = self.demander("GET", session + "/events", entetes=reprise)
+            finaux = [e for e in self.evenements(corps) if not e["type"].endswith("partial")]
+            self.assertEqual(finaux[-1]["text"], texte)
+
+    def test_a_session_through_another_program(self):
+        self.relier(channels=["stt"])
+        session = self.ouvrir_ecoute(model="lm/whisper-large-v3", partials=False)
+        self.demander("POST", session + "/audio", silence(1) + voice(2))
+        self.assertEqual(json.loads(self.demander("POST", session + "/close")[1])["text"], "Heard elsewhere.")
+        self.assertEqual([recu[0] for recu in RECU], ["programme"])
+
+    def test_what_a_session_refuses(self):
+        self.erreur(self.json(self.ECOUTE, {"rate": 1}), 400, "invalid_body")
+        self.erreur(self.json(self.ECOUTE, {"model": "gpt-9"}), 404, "model_not_found")
+        self.erreur(self.json(self.ECOUTE, {"model": "voix"}), 400, "model_not_supported")
+        self.erreur(self.json(self.ECOUTE, {}, Origin="http://mal.test"), 403, "origin_refused")
+        self.erreur(self.demander("POST", self.ECOUTE + "/nobody/audio", b"xx"), 404, "session_not_found")
+        self.erreur(self.demander("POST", self.ECOUTE + "/nobody/other", b"xx"), 404, "not_found")
+        session = self.ouvrir_ecoute()
+        self.erreur(self.demander("POST", session + "/audio?at=10", b"xx"), 409, "audio_gap")
+        self.erreur(self.demander("POST", session + "/audio?at=-1", b"xx"), 400, "invalid_body")
+        self.assertEqual(self.demander("DELETE", session)[0].status, 200)
+        self.erreur(self.demander("GET", session + "/events"), 404, "session_not_found")
+        self.assertEqual(self.demander("POST", self.ECOUTE)[0].status, 200)  # no body: nothing is required
+
+    def test_a_session_that_fails_gives_what_it_heard(self):
+        session = self.ouvrir_ecoute(partials=False)
+        self.demander("POST", session + "/audio", silence(1) + voice(6) + silence(1))
+        with self.demander_flux(session + "/events") as flux:
+            self.assertIn(b"delta", flux.readline() + flux.readline())
+        PANNES.add("transcription")
+        self.demander("POST", session + "/audio", voice(2))
+        with mock.patch.object(passerelle.live, "TRIES", 1):
+            reponse, corps = self.demander("POST", session + "/close")
+        self.assertEqual((reponse.status, json.loads(corps)["text"], json.loads(corps)["error"]["code"]),
+                         (502, "Bonjour. Il fait beau.", "service_error"))
+
+    @contextlib.contextmanager
+    def demander_flux(self, chemin):
+        client = http.client.HTTPConnection("127.0.0.1", self.passerelle.server_address[1], timeout=10)
+        try:
+            client.request("GET", chemin)
+            yield client.getresponse()
+        finally:
+            client.close()
 
     # --- discussion et traduction
 
@@ -871,14 +948,14 @@ class Passerelle(unittest.TestCase):
         etat = {"loaded": False, "locked": False, "warm": False}
         self.assertEqual((reponse.status, corps), (200, {"server": "moawee", "version": "0.2.0", "spec": 2, "channels": {
             "stt": dict(etat, name="Speech to text", model="cohere-transcribe-2.0-nano",
-                        models=["cohere-transcribe-2.0-nano"], streaming="whole"),
+                        models=["cohere-transcribe-2.0-nano"], streaming="whole", sessions=True),
             "tts": dict(etat, name="Text to speech", model="piper", models=["piper", "kokoro"], streaming="sentences"),
             "translation": dict(etat, name="Translation", model="plamo-3-translate", models=["plamo-3-translate"],
                                 streaming="tokens"),
             "llm": dict(etat, name="Chat", model="lfm3-1.7b", streaming="tokens",
                         models=["lfm3-1.7b", "qwen3.5-2b", "ministral-3-3b", "gemma-4-e2b"])}}))
         self.assertEqual(list(corps["channels"]["stt"]),
-                         ["name", "model", "models", "streaming", "loaded", "locked", "warm"])  # as the spec writes it
+                         ["name", "model", "models", "streaming", "loaded", "sessions", "locked", "warm"])
         self.assertEqual(list(corps["channels"]), ["stt", "tts", "translation", "llm"])
         self.assertEqual(list(machine), ["os", "arch", "cores", "memory_mb", "memory_free_mb", "tier"])
         self.assertEqual((machine["os"], machine["memory_mb"]), (platform.system().lower(), passerelle.memoire_totale()))

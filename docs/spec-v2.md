@@ -31,6 +31,7 @@ refers to the other instead of saying it again.
 | `POST /v1/audio/speech` | `tts` | OpenAI format |
 | `POST /v1/chat/completions` | `llm`, `translation` | OpenAI format |
 | `GET /v1/models` | – | OpenAI list, with MoaWee fields |
+| `POST /moawee/v1/transcriptions` | `stt` | opens a session: audio sent while the user speaks (below) |
 | `POST /moawee/v1/pipeline` | all | several channels in one call, unchanged from v1 |
 | `GET /moawee/v1/capabilities` | – | what this machine serves |
 | `PUT /moawee/v1/channels/<channel>` | – | lock a channel, keep it warm, load or stop it, change its model; from the machine itself only |
@@ -53,12 +54,74 @@ server-sent events. `/moawee/v1/capabilities` gives each channel's grain in
 |---|---|---|
 | `llm`, `translation` | `tokens` | text as it is written |
 | `tts` | `sentences` | one audio file per sentence, playable at once |
-| `stt` | `whole` | the text in one piece: today's model does not give partial results |
+| `stt` | `whole` | a recording gives its text in one piece; a session gives it while the user speaks (below) |
 | `/v1/pipeline` | per step | the transcript, then text token by token, then speech sentence by sentence while the text is still being written |
 
 A model that can do better raises its channel's grain; nothing else changes
-for the client. Streaming audio in, while the user is still speaking, is the
-missing piece (see Still open).
+for the client.
+
+## Speech to text while speaking
+
+A **session** receives the audio as it is recorded. The server cuts it at the
+speaker's pauses, so every client gets the same quality without cutting
+anything itself, and any model of the `stt` channel can serve it, a connected
+one or a node's too. `"sessions": true` on the `stt` channel of
+`/moawee/v1/capabilities` says this machine has them.
+
+| Route | Does |
+|---|---|
+| `POST /moawee/v1/transcriptions` | opens a session: `{"id", "rate", "expires_in_s"}` |
+| `POST /moawee/v1/transcriptions/<id>/audio?at=<bytes>` | adds audio, answers `{"received": <bytes>}` |
+| `GET /moawee/v1/transcriptions/<id>/events` | what is heard, as it is heard (server-sent events) |
+| `POST /moawee/v1/transcriptions/<id>/close` | no more audio; answers when all is transcribed: `{"text", "duration_s"}` |
+| `DELETE /moawee/v1/transcriptions/<id>` | drops the session and what it holds |
+
+Opening takes a JSON object, every field optional:
+
+| Field | Meaning |
+|---|---|
+| `model` | as in `/v1/audio/transcriptions`; the channel's active model by default |
+| `language` | the language spoken, as in `/v1/audio/transcriptions` |
+| `clean` | true: the model leaves out fillers and false starts |
+| `rate` | samples per second, 8000 to 48000; 16000 by default |
+| `partials` | false: no preview, half the work for the machine |
+
+**Audio** is raw: 16-bit signed little-endian samples, one channel, no header,
+in pieces of any size (100 to 500 ms is sensible), one request after the other.
+`at` is the number of bytes sent before this piece. It is optional, and makes
+a piece safe to send again when its answer was lost: what was already received
+is skipped, and a gap is refused (`audio_gap`, 409, with `received`).
+
+**Events** each carry a growing `id`. A stream cut on the way is read again
+with `Last-Event-ID` (or `?after=<id>`): nothing final is lost, only previews
+that were replaced meanwhile are skipped.
+
+| `type` | Fields | Meaning |
+|---|---|---|
+| `transcript.text.partial` | `text` | the sentence being spoken, as heard so far. It replaces the previous partial and may still change |
+| `transcript.text.delta` | `delta`, `start`, `end` | a passage closed at a pause, final, with its place in seconds. It takes the place of the partial. The deltas put end to end are the whole text: each brings its own leading space |
+| `transcript.text.done` | `text`, `duration_s` | everything; the stream ends |
+| `error` | `error` | the session has failed; the stream ends |
+
+A client that ignores partials misses nothing. What to show at any moment is
+the deltas so far, then the last partial if no delta came after it.
+
+Rules:
+
+- **Finals come first.** A preview is only computed while nothing final waits,
+  and less often on a slow machine. The preview may lag, never the text.
+- **Nothing is made up from silence**: a passage with no voice in it is not
+  given to the model.
+- **60 seconds without audio** close a session as `close` does: its text is
+  kept for 60 seconds more, for a client that comes back.
+- **A failure is said, not hidden.** If a passage cannot be transcribed after
+  three tries, the session ends with the error, and `close` gives it with the
+  `text` heard until then. A client that keeps its recording can send it whole
+  to `/v1/audio/transcriptions`.
+- A session stays on the machine that opened it. Its id is random, and nobody
+  else can guess it. Errors: `session_not_found` (404), `session_closed` (409),
+  `too_many_sessions` (429, 8 at once), `audio_too_far_ahead` (413, more than
+  15 minutes not transcribed yet).
 
 ## Naming a model
 
@@ -419,22 +482,11 @@ it. See the steps in [standardisation.md](standardisation.md).
 - **Stable names.** `locked`, `warm`, `awake`, `measured`, `storage` and
   `acceleration` are what a node reports to its host: they keep their name
   and meaning once implemented.
-- **Speech to text while speaking.** Audio arrives in pieces and the server
-  cuts at pauses. Transport: a session made of ordinary requests (open,
-  add a piece of audio, close) with its events read as a stream that can
-  be resumed, so that a host relays it like anything else; OpenAI's
-  WebSocket `/v1/realtime` could then be offered on top, by the gateway
-  the client talks to. A session has a random id, stays on the machine
-  that opened it, and closes by itself after 60 seconds without audio. Three events, whatever the transport: `transcript.text.partial`
-  (`text`: the sentence being spoken, as heard so far; it replaces the
-  previous partial and may still change), `transcript.text.delta` (`delta`:
-  a sentence closed at a pause, final) and `transcript.text.done` (`text`:
-  everything). A client that ignores partials gets today's behaviour.
+- **`/v1/realtime`**: OpenAI's WebSocket, offered on top of the sessions of
+  "Speech to text while speaking", for programs that only speak it.
 
 ## Still open
 
-- Audio sent while speaking: `/v1/realtime` over WebSocket, with OpenAI's
-  events.
 - Whether a general model may be the active model of `translation`.
 - `active` for `llm` when the machine's chosen model only fits alone: a request
   that names no model never loads it, so the gateway and the panel disagree.
