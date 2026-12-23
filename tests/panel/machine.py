@@ -116,46 +116,46 @@ def ctl(cmd):
     e, action = ETATS[nom], cmd[1]
     if action == "on":
         allumer(nom)
-        return 0, f"{titre} : prêt"
+        return 0, f"{titre}: ready"
     if action == "off":
         e["actif"] = False
-        return 0, f"{titre} : éteint jusqu'au prochain démarrage"
+        return 0, f"{titre}: stopped until the machine starts again"
     if action == "redemarrer":
         allumer(nom)
-        return 0, f"{titre} : prêt"
+        return 0, f"{titre}: ready"
     if action == "activer":
         if e["fichier"] == "static":
-            return 1, f"{titre} se charge à la demande : il n'a pas de démarrage automatique à activer"
+            return 1, f"{titre} is loaded on demand: it has no start with the machine to enable"
         e["fichier"] = "enabled"
         allumer(nom)
-        return 0, f"{titre} : prêt"
+        return 0, f"{titre}: ready"
     if action == "desactiver":
         e["actif"] = False
         if e["fichier"] != "static":
             e["fichier"] = "disabled"
-        return 0, f"{titre} : éteint, il ne démarrera plus avec la machine tant que tu ne l'actives pas"
+        return 0, f"{titre}: stopped, and no longer started with the machine until it is enabled"
     if action == "demarrage":
         if e["fichier"] == "static":
-            return 1, f"{titre} se charge à la demande : ce service n'a pas de démarrage automatique"
+            return 1, f"{titre} is loaded on demand: it does not start with the machine"
         e["fichier"] = "enabled" if cmd[2] == "oui" else "disabled"
-        return 0, f"{titre} : démarrage réglé"
+        return 0, f"{titre}: start with the machine set"
     if action == "choisir" and nom == "chat":
         court = IDS.get(cmd[2], cmd[2])
         if court not in CHAT:
-            return 2, "Usage: chatctl choisir {lfm|qwen|ministral|gemma}"
+            return 2, "Usage: chatctl choose {lfm|qwen|ministral|gemma}"
         fichier, affiche, rss = CHAT[court]
         if not (MAISON / "chat" / "models" / fichier).is_file():
-            return 1, f"Modèle absent : {fichier}"
+            return 1, f"Model not on the machine: {fichier}"
         (MAISON / "chat" / "chat.env").write_text(f"MODELE={fichier}\n", encoding="utf-8")
         e["rss"] = rss
-        return 0, f"Modèle choisi : {affiche}\n" + ("Discussion : prêt" if e["actif"] else "(il servira au prochain allumage)")
+        return 0, f"Model chosen: {affiche}\n" + ("Chat: ready" if e["actif"] else "(used the next time it starts)")
     if action == "choisir" and nom == "voix":
         if cmd[2] not in ("jessica", "pierre", "siwis", "tom", "kokoro", "audio8"):
-            return 2, "Usage: voixctl choisir {jessica|pierre|siwis|tom|kokoro|audio8}"
+            return 2, "Usage: voixctl choose {jessica|pierre|siwis|tom|kokoro|audio8}"
         (MAISON / "voix" / "voix.env").write_text(f"VOIX={cmd[2]}\n", encoding="utf-8")
         affiche = "Kokoro" if cmd[2] == "kokoro" else f"Piper {cmd[2]}"
-        return 0, f"Voix choisie : {affiche}\n" + ("Voix : prêt" if e["actif"] else "(elle servira au prochain allumage)")
-    return 2, f"Usage: {Path(cmd[0]).name} {{on|off|redemarrer|activer|desactiver|status}}"
+        return 0, f"Voice chosen: {affiche}\n" + ("Voice: ready" if e["actif"] else "(used the next time it starts)")
+    return 2, f"Usage: {Path(cmd[0]).name} {{on|off|restart|enable|disable|startup|choose|status}}"
 
 
 def faux_run(cmd, **kw):
@@ -217,7 +217,7 @@ class Passerelle(BaseHTTPRequestHandler):
         if self.path == "/health":
             return self.envoyer(200, {"status": "ok", "version": "0.2.0"})
         if self.path != "/moawee/v1/capabilities" or mode == "ancienne":
-            return self.erreur(404, "not_found", "chemin inconnu")
+            return self.erreur(404, "not_found", "unknown path")
         PASSERELLE["appels"] += 1
         if mode == "lente":
             time.sleep(4)
@@ -235,7 +235,7 @@ class Passerelle(BaseHTTPRequestHandler):
             return self.erreur(403, "origin_refused", "origine refusée")
         c = self.path.rsplit("/", 1)[-1]
         if PASSERELLE["mode"] == "ancienne" or not self.path.startswith("/moawee/v1/channels/") or c not in TITRES:
-            return self.erreur(404, "not_found", "chemin inconnu")
+            return self.erreur(404, "not_found", "unknown path")
         etat, avis = PASSERELLE["canaux"][c], []
         if corps.get("locked") is True and not etat["locked"]:
             if c == "llm":  # does not fit: refused, with the figures

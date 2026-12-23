@@ -1141,8 +1141,9 @@ class Passerelle(unittest.TestCase):
                 self.assertEqual(self.demander("GET", "/v1/models")[0].status, 200)
             self.assertEqual(etats, {canal: {"locked": False, "warm": False} for canal in passerelle.CANAUX})
             lignes = journal.getvalue().splitlines()
-            self.assertEqual(len(lignes), 1, contenu)  # one line, not one for each request
-            self.assertIn("nothing is locked or warm", lignes[0])
+            # A new machine has no such file: nothing to say. A broken one: one line, not one for each request.
+            self.assertEqual(len(lignes), 0 if contenu is None else 1, contenu)
+            self.assertTrue(all("nothing is locked or warm" in ligne for ligne in lignes))
 
     def test_the_state_file_is_read_and_given(self):
         self.etats(stt={"locked": True, "warm": True}, llm={"warm": True, "locked": "yes"}, video={"locked": True})
@@ -1524,15 +1525,13 @@ class Passerelle(unittest.TestCase):
         with contextlib.redirect_stdout(io.StringIO()):
             passerelle.rechauffer()
             self.assertEqual(commandes, [])
-            # The two refusals of version 1, word for word.
+            # The two refusals of version 1, with their code.
             self.libre = 100
             self.assertEqual(self.refus(self.demander_modele("gemma-4-e2b")), (
-                503, "insufficient_memory", "MoaWee n'a pas assez de mémoire pour charger gemma-4-e2b : il lui faut "
-                                            "3500 Mo, il peut en libérer 1650. Choisis un modèle plus petit."))
+                503, "insufficient_memory", "gemma-4-e2b needs 3500 MB: 1650 MB can be freed. Choose a smaller model."))
             CHARGES.discard("voix")
             self.assertEqual(self.refus(self.json("/v1/audio/speech", {"input": "Bonjour."})), (
-                503, "insufficient_memory", "MoaWee n'a pas assez de mémoire libre pour charger la voix : "
-                                            "il lui faut 650 Mo, il en reste 100."))
+                503, "insufficient_memory", "Text to speech needs 650 MB to load: 100 MB are free."))
         self.assertEqual(commandes, ["stop plamo.service"])
         self.assertFalse(self.etat.exists())
 
@@ -2596,12 +2595,13 @@ class Catalogue(unittest.TestCase):
         self.assertEqual((list(canaux), modeles["pixel-1b"]["channels"]),
                          (["stt", "tts", "translation", "llm", "image"], ["image"]))
         # The gateway starts on it, and gives each channel the grain its entry declares.
+        (self.dossier / "state.json").write_text("{", encoding="utf-8")
         fin = self.lancer("-c", "import passerelle; print(passerelle.fiche_canal('image')['streaming'], "
                                 "passerelle.fiche_canal('tts')['streaming'], passerelle.ROLE['image'])",
                           catalogue=self.ecrire(self.depot))
         lignes = fin.stdout.decode().splitlines()
         self.assertEqual(lignes[1:], ["whole sentences image"], fin.stderr.decode(errors="replace"))
-        # MOAWEE_STATE names the state file, and none is there: one line says so.
+        # MOAWEE_STATE names the state file, and this one is broken: one line says so.
         self.assertIn(f"state file {self.dossier / 'state.json'} not read", lignes[0])
 
     def test_the_gateway_does_not_start_on_a_broken_catalogue(self):

@@ -1,171 +1,164 @@
-# Format d'échange de MoaWee
+# MoaWee's exchange format
 
-**Version 1.** Réalisée par `pipeline/passerelle.py`, installée sur la machine et utilisée
-par Handy.
+**Version 1.** Served by `pipeline/passerelle.py`, in service on the machine
+and used by Handy. Version 2 is in [docs/spec-v2.md](docs/spec-v2.md): it adds
+channels, live dictation, jobs and more, and changes nothing below. The French
+identifiers of this page (`traduction`, `memoire_mo`, `lourd`…) stay accepted
+and stay in the answers.
 
-## Principe
+## Principles
 
-1. **Une seule adresse** : `http://<machine>:8884/v1`. Le programme client ne
-   connaît ni les autres ports, ni les modèles.
-2. **Le format d'OpenAI quand il existe.** Beaucoup de programmes le parlent
-   déjà : il suffit d'y entrer l'adresse de MoaWee.
-3. **Une seule route en plus**, `/v1/pipeline`, pour ce que ce format ne
-   prévoit pas : enchaîner plusieurs modèles en un seul appel.
-4. **Deux modes partout** : en une fois (défaut), ou en flux.
+1. **One address**: `http://<machine>:8884/v1`. The client program knows
+   neither the other ports nor the models.
+2. **OpenAI's format where it exists.** Many programs speak it already: it is
+   enough to give them MoaWee's address.
+3. **One route more**, `/v1/pipeline`, for what that format does not provide:
+   chaining several models in one call.
+4. **Two modes everywhere**: at once (default), or streamed.
 
-## Les routes
+## Routes
 
-| Route | Rôle | En une fois | En flux |
+| Route | Does | At once | Streamed |
 |---|---|---|---|
-| `GET /v1/models` | lister les modèles | JSON | – |
-| `POST /v1/audio/transcriptions` | voix → texte | JSON `{"text"}`, ou texte brut avec `response_format=text` | `stream=true` |
-| `POST /v1/chat/completions` | discuter, traduire | JSON | `stream: true` |
-| `POST /v1/audio/speech` | texte → voix | fichier audio | `stream_format: "sse"` |
-| `POST /v1/pipeline` | tout enchaîner | JSON | `stream=true` |
+| `GET /v1/models` | lists the models | JSON | – |
+| `POST /v1/audio/transcriptions` | speech → text | JSON `{"text"}`, or plain text with `response_format=text` | `stream=true` |
+| `POST /v1/chat/completions` | chat, translate | JSON | `stream: true` |
+| `POST /v1/audio/speech` | text → speech | audio file | `stream_format: "sse"` |
+| `POST /v1/pipeline` | chains all of it | JSON | `stream=true` |
 
-Le modèle de transcription rend son texte d'un coup : son flux ne contient
-qu'un seul morceau. Sans `language`, il suppose du français.
+The speech to text model gives its text in one piece: its stream holds a
+single one. Without `language`, it assumes French.
 
-`POST /v1/speak/stream` (8880), le flux de voix actuel, est un format maison.
-Plus rien ne l'utilise dans ce dépôt : préférer `/v1/audio/speech` avec `stream_format: "sse"`.
+`POST /v1/speak/stream` (8880), the older speech stream, is a format of our
+own. Nothing in this repository uses it any more: prefer `/v1/audio/speech`
+with `stream_format: "sse"`.
 
-## Les modèles
+## Models
 
-Le client nomme soit un **modèle** de la liste `GET /v1/models`, soit un
-**rôle**, et la machine choisit alors le modèle qui le remplit.
+The client names either a **model** of the `GET /v1/models` list, or a
+**role**, and the machine then chooses the model that fills it.
 
-| Modèle | Usage |
+| Model | Use |
 |---|---|
-| `plamo-3-translate` | traduction seulement, avec une consigne à son format |
-| `lfm3-1.7b`, `qwen3.5-2b` | suivent une consigne libre : reformuler, résumer, discuter, traduire aussi |
-| `ministral-3-3b`, `gemma-4-e2b` | gros modèles de discussion, marqués `"lourd": true` dans la liste |
+| `plamo-3-translate` | translation only, with an instruction in its own format |
+| `lfm3-1.7b`, `qwen3.5-2b` | follow a free instruction: rephrase, summarise, chat, translate too |
+| `ministral-3-3b`, `gemma-4-e2b` | large chat models, marked `"lourd": true` (heavy) in the list |
 
-Chaque modèle de texte porte dans la liste son `role` (`traduction` ou
-`discussion`) et `memoire_mo`, la mémoire qu'il lui faut au chargement.
+In the list, each text model has its `role` (`traduction` or `discussion`)
+and `memoire_mo`, the memory it needs to load, in MB.
 
-Un modèle **lourd** ne tient pas avec la transcription et la voix : il se charge
-seul, et les arrête le temps de servir. La première demande de transcription ou
-de voix le décharge et les recharge (une vingtaine de secondes). Il convient à
-une discussion seule, pas au post-traitement d'une dictée : Handy ne les propose
-pas.
+A **heavy** model does not fit next to the transcription and the voice: it
+loads alone, and stops them while it serves. The first request for speech
+unloads it and loads them again (about twenty seconds). It suits a chat on its
+own, not the post-processing of a dictation: Handy does not offer them.
 
-**Un seul modèle de texte tient en mémoire**, et un modèle lourd n'y tient
-qu'avec le système. Demander l'autre le charge à la
-place du premier : la première réponse après un changement prend le temps du
-chargement (quelques secondes à quelques dizaines selon la taille), les
-suivantes sont immédiates. Les demandes de texte passent une par une.
+**What fits stays loaded.** Where the gateway starts the engines itself, it
+keeps as many models in memory as the machine takes. Where they are systemd
+services, one text model is in memory at a time: asking for the other loads it
+in place of the first. The first answer after a change takes the time of the
+loading (a few seconds to a few tens, by size), the next ones are immediate.
+Text requests go one by one.
 
-Les rôles :
+Roles:
 
-| `model` | Rôle |
+| `model` | Role |
 |---|---|
-| `transcription` | voix → texte |
-| `discussion` | petit LLM |
-| `traduction:en` | traduction vers l'anglais (`:fr`, `:de`, `:ja`…) |
-| `voix` | texte → voix |
+| `transcription` | speech → text |
+| `discussion` | small chat model |
+| `traduction:en` | translation into English (`:fr`, `:de`, `:ja`…) |
+| `voix` | text → speech |
 
-La langue dans le nom (`traduction:en`) permet de traduire depuis n'importe
-quel programme, même s'il n'a qu'une case « modèle ». Les noms que certains
-programmes envoient d'office (`whisper-1`, `tts-1`…) sont acceptés comme
-`transcription` et `voix`, et les voix d'OpenAI (`alloy`…) donnent la voix par
-défaut. Tout autre nom inconnu est refusé.
+The language in the name (`traduction:en`) makes it possible to translate from
+any program, even one that only has a "model" box. The names some programs
+always send (`whisper-1`, `tts-1`…) are accepted as `transcription` and `voix`,
+and OpenAI's voices (`alloy`…) give the default voice. Any other unknown name
+is refused.
 
-Avec `traduction:xx`, le texte traduit est le dernier message `user`. Les
-messages `system` sont ignorés : le modèle de traduction ne suit pas de
-consigne. Une langue qu'il ne connaît pas est refusée : sans ce contrôle, il
-rendrait le texte d'origine sans le dire.
+With `traduction:xx`, the text to translate is the last `user` message.
+`system` messages are ignored: the translation model follows no instruction. A
+language it does not know is refused: without that check, it would give the
+original text back and say nothing.
 
-Le modèle de traduction attend un format bien à lui (PFML3). Deux façons de
-lui parler, au choix :
+The translation model expects a format of its own (PFML3). Two ways to talk to
+it:
 
-- **Simple** : `traduction:en` et le texte seul ; le serveur écrit le format.
-- **À la main** : `traduction` (ou `plamo-3-translate`) et un seul message
-  `user` qui contient la consigne PFML3 complète, langue comprise. C'est ce
-  qu'envoie Handy avec un prompt PLaMo.
+- **Simple**: `traduction:en` and the text alone; the server writes the format.
+- **By hand**: `traduction` (or `plamo-3-translate`) and a single `user`
+  message holding the whole PFML3 instruction, language included. This is what
+  Handy sends with a PLaMo prompt.
 
-## Le flux
+## Streams
 
-Toujours le même support : `text/event-stream` (SSE), une ligne
-`data: {json}` par événement.
+Always the same carrier: `text/event-stream` (SSE), one `data: {json}` line per
+event.
 
-| Route | Événements |
+| Route | Events |
 |---|---|
-| `chat/completions` | morceaux OpenAI, puis `data: [DONE]` |
-| `audio/transcriptions` | `transcript.text.delta`, puis `transcript.text.done` |
-| `audio/speech` | `speech.audio.delta` (audio en base64), puis `speech.audio.done` |
+| `chat/completions` | OpenAI's chunks, then `data: [DONE]` |
+| `audio/transcriptions` | `transcript.text.delta`, then `transcript.text.done` |
+| `audio/speech` | `speech.audio.delta` (audio in base64), then `speech.audio.done` |
 
-## `/v1/pipeline` : tout en un appel
+## `/v1/pipeline`: everything in one call
 
-Entrée en `multipart/form-data`. Les champs actuels ne changent pas, donc
-Handy continue de fonctionner sans modification.
+Input in `multipart/form-data`.
 
-| Champ | Sens |
+| Field | Meaning |
 |---|---|
-| `file` | audio à transcrire |
-| `text` | texte de départ, à la place de `file` |
-| `language` | langue parlée (`fr`) |
-| `clean` | enlever hésitations et répétitions |
-| `prompt` | consigne pour le modèle de discussion |
-| `translate_to` | traduire le résultat, après `prompt` s'il est donné ; toujours avec le modèle de traduction |
-| `speak` | lire le résultat à voix haute (`true`, ou un nom de voix) ; sans nom, la voix suit la langue du résultat |
-| `stream` | recevoir chaque étape dès qu'elle est prête |
+| `file` | audio to transcribe |
+| `text` | text to start from, instead of `file` |
+| `language` | language spoken (`fr`) |
+| `clean` | remove hesitations and repetitions |
+| `prompt` | instruction for the chat model |
+| `translate_to` | translate the result, after `prompt` if given; always with the translation model |
+| `speak` | read the result aloud (`true`, or the name of a voice); without a name, the voice follows the language of the result |
+| `stream` | receive each step as soon as it is ready |
 
-**En une fois** : `{"text", "result", "timing"}`, plus
-`"audio": {"format", "data"}` (base64) si `speak` est demandé, et `"truncated": true` si
-un modèle a atteint sa longueur maximale. Si une étape échoue, la réponse
-contient `error`, mais aussi `text` et `result` s'ils étaient déjà prêts.
+**At once**: `{"text", "result", "timing"}`, plus `"audio": {"format", "data"}`
+(base64) if `speak` is asked for, and `"truncated": true` if a model reached its
+maximum length. If a step fails, the answer holds `error`, and also `text` and
+`result` if they were ready.
 
-**En flux**, dans l'ordre, seulement pour les étapes demandées :
+**Streamed**, in this order, only for the steps asked for:
 
-| Événement | Contenu |
+| Event | Content |
 |---|---|
-| `transcript.text.done` | `text` : la transcription |
-| `result.delta` | `delta` : un morceau du résultat |
-| `result.done` | `text` : le résultat complet |
-| `speech.audio.delta` | `audio` : une phrase lue, fichier Ogg/Opus complet en base64 |
+| `transcript.text.done` | `text`: the transcription |
+| `result.delta` | `delta`: a piece of the result |
+| `result.done` | `text`: the whole result |
+| `speech.audio.delta` | `audio`: one sentence read aloud, a complete Ogg/Opus file in base64 |
 | `pipeline.done` | `timing` |
-| `error` | `error` : étape en échec ; les étapes déjà reçues restent valables |
+| `error` | `error`: a step failed; the steps already received stay valid |
 
-Exemples :
+Examples:
 
-- **Dictée** : `file`, `language`
-- **Dictée traduite** : `file`, `translate_to=en`
-- **Traduction parlée** : `file`, `translate_to=en`, `speak=true`, `stream=true`
-- **Conversation vocale** : `file`, `prompt`, `speak=true`, `stream=true`
+- **Dictation**: `file`, `language`
+- **Translated dictation**: `file`, `translate_to=en`
+- **Spoken translation**: `file`, `translate_to=en`, `speak=true`, `stream=true`
+- **Voice conversation**: `file`, `prompt`, `speak=true`, `stream=true`
 
-## Envoyer la voix pendant qu'on parle
+## Sending the voice while speaking
 
-Pas encore tranché. Handy envoie des tranches de 2 s au plus, comme
-autant de dictées séparées. Chaque tranche perd son contexte : sur quatre
-enregistrements du 20/12/2026, trois avaient des phrases coupées ou des mots
-répétés, absents quand le même audio est envoyé en entier.
+See "Speech to text while speaking" in [docs/spec-v2.md](docs/spec-v2.md): the
+server cuts at the pauses, so every client gets the same quality. Cutting a
+recording anywhere, every two seconds for instance, loses words and sentences
+that the same audio sent whole keeps.
 
-Deux pistes :
+## Rules everywhere
 
-1. **Simple** : garder des envois séparés, mais plus longs et coupés
-   seulement aux vraies pauses. Rien à changer sur le serveur.
-2. **Standard** : une connexion WebSocket `/v1/realtime` avec les événements
-   d'OpenAI (`input_audio_buffer.append`, `input_audio_buffer.commit`,
-   `conversation.item.input_audio_transcription.completed`). C'est le serveur
-   qui coupe, donc tous les clients en profitent.
-
-Proposition : 1 tout de suite dans Handy, 2 ensuite dans la passerelle.
-
-## Règles communes
-
-- **Audio reçu** : wav, ogg/opus, flac ou mp3 ; 16 kHz mono évite une
+- **Audio received**: wav, ogg/opus, flac or mp3; 16 kHz mono saves a
   conversion.
-- **Audio rendu** : `mp3` (défaut, comme OpenAI), `wav` ou `opus`.
-- **Erreurs** : `{"error": {"message", "type", "code"}}` et un code HTTP juste.
-  Une étape qui échoue n'est jamais passée sous silence.
-- **Clé** : `Authorization: Bearer <clé>`, à choisir avec `MOAWEE_CLE`. Sans
-  elle, l'accès reste libre sur le réseau local. Handy n'envoie pas encore de
-  clé : en mettre une l'empêcherait de se connecter.
-- **Pages web** : les requêtes avec un en-tête `Origin` sont refusées, sauf
-  celles des adresses listées dans `MOAWEE_ORIGINES`.
-- **File d'attente** : un calcul à la fois par modèle ; les autres attendent.
-- **Mémoire** : un modèle qui ne tient pas dans la mémoire libre est refusé avec
-  le code `insufficient_memory` et une explication, au lieu de saturer la
-  machine. Les décisions suivent la mémoire réelle : sur une machine de plus de
-  4 Go, aucun modèle n'a besoin d'être chargé seul.
-- **Compatibilité** : on ajoute des champs, on n'en change pas le sens.
+- **Audio given**: `mp3` (default, as OpenAI), `wav` or `opus`.
+- **Errors**: `{"error": {"message", "type", "code"}}` and the right HTTP
+  status. A step that fails is never passed over in silence. Programs rely on
+  `code`, which does not change; `message` is for people and may.
+- **Key**: `Authorization: Bearer <key>`, chosen with `MOAWEE_CLE`. Without it,
+  access stays free on the local network. Handy does not send a key yet:
+  setting one would keep it from connecting.
+- **Web pages**: requests with an `Origin` header are refused, except those of
+  the addresses listed in `MOAWEE_ORIGINES`.
+- **Queue**: one computation at a time per model; the others wait.
+- **Memory**: a model that does not fit in the free memory is refused with the
+  code `insufficient_memory` and an explanation, instead of filling the
+  machine. Decisions follow the real memory: on a machine with more than 4 GB,
+  no model has to be loaded alone.
+- **Compatibility**: fields are added, never given another meaning.

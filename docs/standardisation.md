@@ -41,12 +41,12 @@ what is not in that column is not known to work there.
 | **3. Nothing loads until asked** | yes | Orange Pi | |
 | **3. Always ready (`awake`)** | yes, off everywhere | pinning memory, on Debian x86-64 with a small test program; no engine | the measure after 3 hours of silence, on the Orange Pi: it decides whether the page offers it |
 | **4. Audio sent while speaking** | yes; Handy's side too, not released | the cutting only, on one recording in three rooms, on the Orange Pi: no wrong word, 9 marks and capitals wrong in 183 against 7 for the whole recording | the delay after the last word and the quality with today's cutting, on the Orange Pi |
-| **5. Launcher without systemd** | yes | Orange Pi, Galaxy A70, Windows (text engine only) | Linux x86-64 |
+| **5. Launcher without systemd** | yes, with [the install guide](install.md) | Orange Pi, Galaxy A70, Windows (text engine only); on Debian x86-64 the gateway and the page, no engine | an engine on Linux x86-64 |
 | **5. Speech engines on Windows and Linux x86-64** | the commands | **no** | install and try them |
 | **5. Accelerators** | the plan | no | everything |
 | **6. Pictures, videos, music, sounds** | yes, as jobs, through connections | **no** | the same trials as the connections; jobs on another machine of the network |
 | **Network: a host and its nodes** | yes | Orange Pi and Galaxy A70, 22 December | what was added since: an address that changes, a host without models, a dictation whose node leaves |
-| **7. Everything in English** | the page, the new routes, the documents but `FORMAT.md` | | `FORMAT.md`, older error messages, the scripts |
+| **7. Everything in English** | the page, the routes, the documents, every message and script | the new texts are not installed on the Orange Pi | comments and names inside the older code; `spec-v2.md` in place of `FORMAT.md` |
 
 The Orange Pi runs the version of 22 December (`df058a7`). It has not
 answered since 7:11 on 23 December, cause unknown, so nothing written that

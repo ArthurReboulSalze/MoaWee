@@ -79,9 +79,8 @@ translation chain takes 22 s.
 
 ## Two interfaces
 
-Both are in French for now. The gateway (`pipeline`, port 8884) serves every
-model from one address; each model is its own service (`transcription` 8882,
-`plamo` 8881, `chat` 8883, `voix` 8880).
+The gateway (`pipeline`, port 8884) serves every model from one address, and
+starts and stops the engines behind it.
 
 - **Web panel** (`panneau`), at `https://orangepizero3w.local:8890`: the
   server's administration page, from any browser on the network. One page
@@ -109,51 +108,15 @@ Build and run it on the computer, not on the server (Windows; needs
     cargo build --release
     .\target\release\moawee-interface.exe
 
-## Without systemd
+## Installing
 
-On a phone under Termux, or any machine without services, the gateway starts
-and stops the engines itself. Put `pipeline/`, `panneau/`, `catalogue/`,
-`transcription/` and `voix/` side by side, the models under the home folder as
-on the Orange Pi, then:
+See [docs/install.md](docs/install.md): the gateway and the administration
+page need only Python 3.9, on Linux, Windows or a phone under Termux. It says
+what was really tried on each system. The shortest way, on a PC where LM Studio
+is installed, is to start the two programs and add a connection:
 
-    MOAWEE_PILOTE=1 python pipeline/passerelle.py
+    python pipeline/passerelle.py
     python panneau/serveur.py
-
-Where the engines are, and how many threads or which cores they get, can be
-said in `~/.config/moawee/machine.json` (see
-[the interface](docs/spec-v2.md#driving-an-engine)). A warm channel is loaded
-when the gateway starts; everything else when it is asked for.
-
-## On Windows
-
-The gateway and the administration page run on Windows and serve the models
-of programs already installed, through connections (Python 3.9 or later,
-nothing to install):
-
-    python pipeline\passerelle.py
-    python panneau\serveur.py
-
-Open `http://127.0.0.1:8890`, add a connection (LM Studio answers at
-`http://127.0.0.1:1234/v1` once its local server is on), and its models join
-the chat and translation channels at `http://127.0.0.1:8884/v1`.
-
-VoiceStudio, WanGP and FreeVideo can be connected the same way. They add
-channels for pictures, videos, music and sound effects, which work as jobs:
-start one, follow its progress, fetch the file. These three connections are
-tested against programs that imitate them, not yet with the real ones. See
-[docs/spec-v2.md](docs/spec-v2.md), "Jobs".
-
-MoaWee can also run its own text engine there, llama.cpp's `llama-server`
-(LM Studio comes with one, under `.lmstudio\extensions\backends`). Put the
-model in `plamo\models` or `chat\models` of your user folder, give the place
-of the program in `.config\moawee\machine.json`, and set `MOAWEE_PILOTE=1`:
-
-    {"llama_server": "C:/path/to/llama-server.exe"}
-
-Tried on 23 December 2026 with PLaMo 3 Translate 0.8B, on the processor
-alone, 4 threads: loaded in 2.8 s, a sentence translated in 0.2 to 0.5 s,
-708 MB of memory. MoaWee's own speech engines (dictation and voice) have not
-been tried on Windows yet, nor has a graphics card.
 
 ## Connecting a program
 
@@ -203,33 +166,13 @@ to `serviceictl`.
 
 ## Memory safety
 
-At startup, transcription and the translator are loaded; speech loads on its
-first request, then stays. Before each load, the gateway reads the machine's free memory and the model's
+Nothing loads until it is asked for, except the channels kept warm. Before each load, the gateway reads the machine's free memory and the model's
 entry (`catalogue/models.json`, memory measured at the loading peak). If the model doesn't fit alongside transcription and speech, it unloads
 them first; if it still doesn't fit, it refuses with an `insufficient_memory`
 error instead of freezing the machine. As a last resort, the model services
 have a memory cap (`MemoryMax`): the one that overflows is stopped on its own.
 `chat.service` doesn't start on its own, and starting the translator or the
 chat model by hand stops the other.
-
-## Installing on a machine
-
-The repository holds the code and the services, not the rest. Prepare first:
-
-- `llama.cpp` built in `~/llama.cpp`;
-- a Python environment in `~/transcription/venv` (`transcribe-cpp`, `numpy`,
-  `soundfile`, `soxr`) and another in `~/piper/venv` for speech (Piper,
-  `onnxruntime`, `numpy`, `soundfile`, `soxr`);
-- the models in `~/transcription/models`, `~/plamo/models`, `~/chat/models`
-  and `~/piper/voix`.
-
-Then copy the folders to their place (table above) and run:
-
-    systemctl --user daemon-reload
-    systemctl --user enable --now transcription plamo pipeline
-
-`voix` and `chat` stay disabled: the gateway loads them on demand.
-`systemd/panneau.service` needs adapting (see Known issues).
 
 ## Panel password
 
@@ -284,7 +227,6 @@ web panel in a real browser and needs Edge or Chrome, and Node 22 or later.
 ## Known issues
 
 - Until a password is set, any device on the network can use the panel.
-- `systemd/panneau.service` has the `/home/orangepi` path hard-coded.
 
 ## Logo
 

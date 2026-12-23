@@ -1,25 +1,28 @@
-# Consignes pour les agents
+# Instructions for agents
 
-MoaWee est un serveur autonome. Handy n'est qu'un de ses clients : ne rien
-mettre ici qui ne serve qu'à Handy.
+MoaWee is a server of its own. Handy is only one of its clients: put nothing
+here that serves Handy alone.
 
-- Lire `README.md`, puis `FORMAT.md`, qui fait foi pour tout échange. Le chantier en
-  cours est décrit dans `docs/standardisation.md` ; la cible, dans `docs/spec-v2.md`.
-- Un modèle se décrit à un seul endroit : `catalogue/models.json`.
-- Répondre en français, simplement.
-- La machine est en service. Lire son état est permis. Déployer, redémarrer ou
-  éteindre un service, changer de modèle : seulement sur demande.
-- Sur l'Orange Pi (4 Go), pas de cinquième modèle en mémoire. Ne rien écrire dans le
-  code qui suppose cette carte : MoaWee doit tourner sur d'autres machines.
-- Lancer `python -m unittest discover tests` après toute modification de la
-  passerelle.
-- Lancer `python tests/panel/run.py` après toute modification du panneau : la page
-  dans un vrai navigateur, devant de fausses machines (demande Edge ou Chrome, et Node 22).
-- Python : bibliothèque standard pour `pipeline` et `panneau` (Python 3.9 sur
-  la machine).
-- Jamais de mot de passe, clé, enregistrement vocal ni modèle dans le dépôt.
-- Le dépôt est la référence. Après un déploiement, vérifier que les fichiers
-  de la machine sont identiques.
-- La maintenance de la carte (système, réseau, matériel) reste dans
-  `K:\Projects\Maintenance_OrangePi_3W`, le client Handy dans
+- Read `README.md`, then `FORMAT.md` (version 1) and `docs/spec-v2.md`
+  (version 2), the reference for every exchange. `docs/standardisation.md`
+  says where the work stands.
+- A model is described in one place: `catalogue/models.json`.
+- Everything in the repository is in English. Answer Arthur in French, simply.
+- The machine is in service. Reading its state is allowed. Deploying,
+  restarting or stopping a service, changing the model: only on request.
+- On the Orange Pi (4 GB), no fifth model in memory. Write nothing in the code
+  that assumes that board: MoaWee has to run on other machines.
+- Run `python -m unittest discover tests` after any change to the gateway.
+- Run `python tests/panel/run.py` after any change to the administration page:
+  the page in a real browser, in front of pretend machines (needs Edge or
+  Chrome, and Node 22).
+- Python: the standard library only for `pipeline` and `panneau` (Python 3.9 on
+  the machine).
+- Error codes, routes and field names never change meaning; the French ones
+  (`lourd`, `memoire_mo`, `traduction`…) stay accepted.
+- Never a password, key, voice recording or model in the repository.
+- The repository is the reference. After a deployment, check that the files of
+  the machine are identical.
+- The care of the board (system, network, hardware) stays in
+  `K:\Projects\Maintenance_OrangePi_3W`, the Handy client in
   `K:\Projects\Handy Moawee`.

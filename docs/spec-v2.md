@@ -533,10 +533,10 @@ Read from the environment when the gateway starts.
 | `MOAWEE_HOME` | the folder that holds `chat/`, `plamo/`, `transcription/`, `piper/`… with their models (the home folder) |
 | `MOAWEE_LAUNCHER` | `systemd` or `own`: who holds the engines, when the presence of `systemctl` is not the answer |
 | `MOAWEE_MACHINE` | the machine file (`~/.config/moawee/machine.json`) |
-| `MOAWEE_PILOTE` | `1`: the gateway loads and unloads the engines. `0`: engines are assumed to answer at their addresses. Unset: only what is installed or connected is served |
+| `MOAWEE_PILOTE` | `1`: the gateway loads and unloads the engines. `0`: engines are assumed to answer at their addresses. Unset on Windows: only what is connected is served |
 
-On Windows no engine has been tried yet: without `MOAWEE_PILOTE=1`, the
-gateway serves what its connections offer.
+Unset on Linux or macOS, engines are assumed to answer, as with `0`. On
+Windows, only the text engine has been tried: see [install.md](install.md).
 
 ## Unchanged from version 1
 

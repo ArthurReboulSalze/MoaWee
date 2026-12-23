@@ -89,18 +89,18 @@ class Handler(BaseHTTPRequestHandler):
             self.reply(200, {"data": [{"id": nom, "object": "model", "owned_by": "transcription"}
                                       for nom in modeles]})
         else:
-            self.reply(404, {"error": "chemin inconnu"})
+            self.reply(404, {"error": "unknown path"})
 
     def do_POST(self):
         url = urlsplit(self.path)
         if url.path != "/v1/audio/transcriptions":
-            return self.reply(404, {"error": "chemin inconnu"})
+            return self.reply(404, {"error": "unknown path"})
         if self.headers.get("Origin"):  # refuser les envois venant d'une page web
-            return self.reply(403, {"error": "origine refusee"})
+            return self.reply(403, {"error": "web pages may not call this"})
         try:
             length = int(self.headers.get("Content-Length", "0"))
             if not 0 < length <= MAX_BODY:
-                return self.reply(413, {"error": "corps vide ou trop long"})
+                return self.reply(413, {"error": "empty or too large a body"})
             body = self.rfile.read(length)
             requete = parse_qs(url.query)
             language = requete.get("language", [LANGUAGE])[0]
@@ -118,13 +118,13 @@ class Handler(BaseHTTPRequestHandler):
                     clean = fields["clean"].decode().strip().lower() in ("1", "true", "oui")
             pcm = decode(body)
         except (ValueError, KeyError, RuntimeError) as error:
-            return self.reply(400, {"error": f"audio illisible : {error}"})
+            return self.reply(400, {"error": f"unreadable audio: {error}"})
         started = time.perf_counter()
         try:
             text = transcribe(pcm, language, clean)
         except Exception as error:  # le service doit survivre à un audio inattendu
-            print(f"echec : {type(error).__name__}: {error}", flush=True)
-            return self.reply(500, {"error": "transcription impossible"})
+            print(f"failed: {type(error).__name__}: {error}", flush=True)
+            return self.reply(500, {"error": "the transcription failed"})
         print(f"{len(pcm) / 16000:.1f}s d'audio en {time.perf_counter() - started:.1f}s", flush=True)
         self.reply(200, {"text": text})
 
@@ -152,5 +152,5 @@ if __name__ == "__main__":
     transcribe(np.zeros(16000 * 10, dtype=np.float32), LANGUAGE)  # échauffement sur 10 s : la 1re vraie demande sera aussi rapide
     pin()
     server = ThreadingHTTPServer((HOTE, PORT), Handler)
-    print(f"pret en {time.perf_counter() - started:.1f}s : {MODEL.name}, {HOTE}:{PORT}", flush=True)
+    print(f"ready in {time.perf_counter() - started:.1f}s: {MODEL.name}, {HOTE}:{PORT}", flush=True)
     server.serve_forever()

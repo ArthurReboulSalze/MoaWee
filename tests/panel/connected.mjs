@@ -122,7 +122,7 @@ await clic(`${carte("llm")} .ligne button`); await fini();
 e = await lire(); a = await banc("/__actions"); recu = await fausse("/__recues");
 rapport.retourAutre = { toast: await dernierToast(), ctl: a.ctl, recue: recu.recues.at(-1), carte: e.canaux.Chat };
 verifier("back to another of the machine's models: PUT model null, then the existing command", egal(recu.recues.at(-1), ["PUT", "/moawee/v1/channels/llm", { model: null }]) && egal(a.ctl, [["chatctl", "choisir", "qwen3.5-2b"]]) &&
-  rapport.retourAutre.toast.startsWith("Chat is back on Qwen3.5 2B, on this machine.\nModèle choisi : Qwen3.5 2B") && e.canaux.Chat.puce === "Qwen3.5 2B" && e.canaux.Chat.via === null, rapport.retourAutre);
+  rapport.retourAutre.toast.startsWith("Chat is back on Qwen3.5 2B, on this machine.\nModel chosen: Qwen3.5 2B") && e.canaux.Chat.puce === "Qwen3.5 2B" && e.canaux.Chat.via === null, rapport.retourAutre);
 await banc("/__vider"); await sansToasts();
 await choisirDans(`${carte("translation")} select`, "plamo-3-translate");   // a channel with no command to choose
 await clic(`${carte("translation")} .ligne button`); await fini();

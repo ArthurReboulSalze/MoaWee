@@ -1,13 +1,13 @@
-"""Certificats HTTPS du panneau MoaWee, signés par une autorité à toi seul.
+"""HTTPS certificates of MoaWee's administration page, signed by an authority of your own.
 
-    uv run --with cryptography python outils/certificats.py <dossier de sortie> <nom ou IP>...
+    uv run --with cryptography python outils/certificats.py <output folder> <name or IP>...
 
-- L'autorité (ca.crt, ca.key) est créée une seule fois dans ~/.moawee/ca. Sa clé ne
-  quitte jamais ce PC et ne va ni sur la machine ni dans le dépôt.
-- Elle ne peut signer que pour les noms et adresses donnés à sa création (contrainte
-  de noms) : même volée, elle ne permettrait pas d'imiter un autre site.
-- Le certificat du panneau (panneau.crt, panneau.key) est écrit dans le dossier de
-  sortie, à copier sur la machine. Relancer le script le renouvelle.
+- The authority (ca.crt, ca.key) is created once, in ~/.moawee/ca. Its key never leaves
+  this PC, and goes neither to the machine nor to the repository.
+- It can only sign for the names and addresses given when it was created (a name
+  constraint): even stolen, it could not imitate another site.
+- The page's certificate (panneau.crt, panneau.key) is written in the output folder, to
+  copy to the machine. Run the script again to renew it.
 """
 import datetime
 import ipaddress
@@ -64,7 +64,7 @@ def autorite(noms):
             .sign(cle, hashes.SHA256()))
     ecrire_cle(cle, cle_chemin)
     cert_chemin.write_bytes(cert.public_bytes(serialization.Encoding.PEM))
-    print("autorité créée :", cert_chemin)
+    print("authority created:", cert_chemin)
     return cle, cert
 
 
@@ -89,7 +89,7 @@ def main():
     ecrire_cle(cle, sortie / "panneau.key")
     (sortie / "panneau.crt").write_bytes(cert.public_bytes(serialization.Encoding.PEM)
                                          + cert_ca.public_bytes(serialization.Encoding.PEM))
-    print("certificat du panneau :", sortie / "panneau.crt", "valable jusqu'au", cert.not_valid_after_utc.date())
+    print("certificate of the page:", sortie / "panneau.crt", "valid until", cert.not_valid_after_utc.date())
 
 
 if __name__ == "__main__":

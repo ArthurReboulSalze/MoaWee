@@ -1,35 +1,35 @@
 #!/usr/bin/env bash
-# menu-pi : petit panneau des services de l'Orange Pi (flèches, Entrée, Échap).
-# Pour ajouter un service : une commande "xxxctl" (voir serviceictl) et son nom dans SERVICES.
+# menu-pi: a small menu for the services of the Orange Pi (arrows, Enter, Escape).
+# To add a service: a command "xxxctl" (see serviceictl) and its name in SERVICES.
 set -u
-export LANG=C.UTF-8 LC_ALL=C.UTF-8   # accents dans les boîtes
+export LANG=C.UTF-8 LC_ALL=C.UTF-8   # accents in the boxes
 export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
 BIN="$HOME/.local/bin"
 SERVICES=(voixctl transcriptionctl plamoctl chatctl panneauctl)
 
 if ! { [ -t 0 ] && [ -t 1 ]; }; then
-    echo "menu-pi demande un terminal (ssh -t). Sinon : voixctl|transcriptionctl|plamoctl|chatctl status"
+    echo "menu-pi needs a terminal (ssh -t). Without one: voixctl|transcriptionctl|plamoctl|chatctl status"
     exit 1
 fi
 
-taille() {   # hauteur et largeur disponibles
+taille() {   # height and width available
     read -r LIGNES COLONNES < <(stty size)
     LARGEUR=$((COLONNES - 2 < 76 ? COLONNES - 2 : 76))
 }
 
-liste() {    # liste BOUTON_RETOUR DEFAUT TEXTE [clé libellé]... ; écrit la clé choisie
+liste() {    # liste BACK_BUTTON DEFAULT TEXT [key label]...; prints the chosen key
     local retour=$1 defaut=$2 texte=$3
     shift 3
     taille
     local n=$(($# / 2)) max=$((LIGNES - 10))
     local h=$((n < max ? n : max))
-    whiptail --title "Orange Pi" --ok-button "Choisir" --cancel-button "$retour" --notags \
+    whiptail --title "Orange Pi" --ok-button "Choose" --cancel-button "$retour" --notags \
         --default-item "$defaut" --menu "$texte" $((h + 9)) "$LARGEUR" "$h" "$@" 3>&1 1>&2 2>&3
 }
 
-agir() {     # lance une commande et montre son résultat dans une boîte
+agir() {     # runs a command and shows its result in a box
     clear
-    echo "Patiente…"
+    echo "Please wait…"
     local sortie
     sortie=$("$@" 2>&1 | grep -vE '^(Created symlink|Removed )')
     taille
@@ -41,16 +41,16 @@ choisir_voix() {
     actuelle=$(sed -n 's/^VOIX=//p' "$HOME/voix/voix.env" 2>/dev/null)
     actuelle=${actuelle:-jessica}
     local cles=(jessica pierre siwis tom kokoro audio8)
-    local noms=("Piper - Jessica (femme)" "Piper - Pierre  (homme)" "Piper - Siwis   (femme)"
-                "Piper - Tom     (homme)" "Kokoro          (femme, plus lent)"
-                "Audio8 0.6B    (lent, clonage de voix)")
+    local noms=("Piper - Jessica (woman)" "Piper - Pierre  (man)" "Piper - Siwis   (woman)"
+                "Piper - Tom     (man)" "Kokoro          (woman, slower)"
+                "Audio8 0.6B    (slow, voice cloning)")
     local entrees=()
     for i in "${!cles[@]}"; do
-        [ "${cles[i]}" = "$actuelle" ] && noms[i]="${noms[i]}   <- actuelle"
+        [ "${cles[i]}" = "$actuelle" ] && noms[i]="${noms[i]}   <- current"
         entrees+=("${cles[i]}" "${noms[i]}")
     done
-    choix=$(liste "Retour" "$actuelle" "Quelle voix ?" "${entrees[@]}") || return
-    [ "$choix" = "$actuelle" ] || agir "$BIN/voixctl" choisir "$choix"
+    choix=$(liste "Back" "$actuelle" "Which voice?" "${entrees[@]}") || return
+    [ "$choix" = "$actuelle" ] || agir "$BIN/voixctl" choose "$choix"
 }
 
 choisir_modele() {
@@ -62,22 +62,22 @@ choisir_modele() {
     local entrees=() defaut=""
     for i in "${!cles[@]}"; do
         [ -f "$HOME/chat/models/${fichiers[i]}" ] || continue
-        [ "${fichiers[i]}" = "$actuel" ] && { noms[i]="${noms[i]}   <- actuel"; defaut=${cles[i]}; }
+        [ "${fichiers[i]}" = "$actuel" ] && { noms[i]="${noms[i]}   <- current"; defaut=${cles[i]}; }
         entrees+=("${cles[i]}" "${noms[i]}")
     done
-    choix=$(liste "Retour" "$defaut" "Quel modèle de discussion ?" "${entrees[@]}") || return
-    [ "$choix" = "$defaut" ] || agir "$BIN/chatctl" choisir "$choix"
+    choix=$(liste "Back" "$defaut" "Which chat model?" "${entrees[@]}") || return
+    [ "$choix" = "$defaut" ] || agir "$BIN/chatctl" choose "$choix"
 }
 
 gerer() {
     local ctl="$BIN/$1" action=""
     while true; do
-        action=$(liste "Retour" "$action" "$("$ctl" status)" \
-            on          "Allumer" \
-            off         "Éteindre     (jusqu'au prochain démarrage)" \
-            redemarrer  "Redémarrer" \
-            activer     "Activer      (maintenant et à chaque démarrage)" \
-            desactiver  "Désactiver   (éteint, et ne démarre plus avec la machine)") || return
+        action=$(liste "Back" "$action" "$("$ctl" status)" \
+            on          "Start" \
+            off         "Stop      (until the machine starts again)" \
+            restart     "Restart" \
+            enable      "Enable    (now and each time the machine starts)" \
+            disable     "Disable   (stopped, and no longer started with the machine)") || return
         agir "$ctl" "$action"
     done
 }
@@ -88,17 +88,17 @@ while true; do
     for s in "${SERVICES[@]}"; do
         entrees+=("$s" "$("$BIN/$s" status)")
     done
-    entrees+=(discuter "Discuter avec le modèle"
-              modele  "Choisir le modèle de discussion"
-              voix    "Choisir la voix (Piper, Kokoro ou Audio8)"
-              tout    "Tout éteindre (libère toute la mémoire)"
-              touton  "Tout allumer (recharge les modèles)"
-              mem     "Mémoire disponible (maintenant)")
+    entrees+=(discuter "Chat with the model"
+              modele  "Choose the chat model"
+              voix    "Choose the voice (Piper, Kokoro or Audio8)"
+              tout    "Stop everything (frees all the memory)"
+              touton  "Start everything (loads the models again)"
+              mem     "Memory available (now)")
     memoire=$(awk '/MemAvailable/{printf "%d", $2/1024}' /proc/meminfo)
-    principal=$(liste "Quitter" "$principal" "Mémoire disponible : $memoire Mo
-Flèches haut/bas : choisir. Entrée : valider. Échap : quitter." "${entrees[@]}") || break
+    principal=$(liste "Quit" "$principal" "Memory available: $memoire MB
+Up/down arrows: choose. Enter: confirm. Escape: quit." "${entrees[@]}") || break
     case "$principal" in
-        discuter) clear; "$BIN/discuter" || read -rp "Entrée pour revenir au menu " _ ;;
+        discuter) clear; "$BIN/discuter" || read -rp "Enter to go back to the menu " _ ;;
         modele) choisir_modele ;;
         voix) choisir_voix ;;
         tout) agir bash -c "\"$BIN/voixctl\" off; \"$BIN/plamoctl\" off; \"$BIN/chatctl\" off; \"$BIN/transcriptionctl\" off" ;;
