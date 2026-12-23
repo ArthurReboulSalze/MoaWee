@@ -960,6 +960,8 @@ class Passerelle(unittest.TestCase):
         self.assertEqual(list(corps["channels"]["stt"]),
                          ["name", "model", "models", "streaming", "loaded", "sessions", "locked", "warm"])
         self.assertEqual(list(corps["channels"]), ["stt", "tts", "translation", "llm"])
+        self.assertEqual("load" in machine, hasattr(os, "getloadavg"))  # Windows does not say it
+        machine.pop("load", None)
         self.assertEqual(list(machine), ["os", "arch", "cores", "memory_mb", "memory_free_mb", "tier"])
         self.assertEqual((machine["os"], machine["memory_mb"]), (platform.system().lower(), passerelle.memoire_totale()))
         if machine["os"] in ("linux", "windows"):  # MemAvailable, or what Windows gives for it
@@ -999,11 +1001,12 @@ class Passerelle(unittest.TestCase):
     # --- version 2: MoaWee's own routes under /moawee/v1/
 
     def test_own_routes_answer_the_same_under_moawee_v1_and_v1(self):
-        def sans_temps(resultat):  # all of an answer but its timing, and the free memory, read at each call
+        def sans_temps(resultat):  # all of an answer but its timing, the free memory and the load, read at each call
             reponse, corps = resultat
             corps = json.loads(corps)
             corps.pop("timing", None)
-            corps.get("machine", {}).pop("memory_free_mb", None)
+            for lu in ("memory_free_mb", "load"):
+                corps.get("machine", {}).pop(lu, None)
             return reponse.status, reponse.getheader("Content-Type"), corps
         reponses = []
         for prefixe in ("/moawee", ""):
