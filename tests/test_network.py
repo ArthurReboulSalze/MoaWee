@@ -1275,6 +1275,17 @@ class Adoption(Encrypted):
         self.refused("not_invited", host.invite, {"adoption": stolen[0], "nonce": "n" * 32})
         click.join(5)
 
+    def test_two_machines_cannot_use_one_invitation(self):
+        """The second one comes before the click has had the time to end."""
+        host, badge, nonce = self.host.network.host, "ab" * 16, "n" * 32
+        of = network.adopting(network.own_key("", "ab" * 16), host.fingerprint)
+        host.invited[network.heard_as(badge)] = {"of": of, "wrong": False, "node": None}
+        data = {"nonce": nonce, "name": "Other", "proof": network.proof(of, "node", nonce, "Other"), "adoption": badge,
+                "capabilities": {"spec": self.host.network.spec()}, "models": []}
+        self.assertEqual(host.join(data)[0], 200)
+        self.refused("pairing_refused", host.join, data)
+        self.assertEqual(len(host.nodes), 1)
+
     def test_a_machine_that_was_removed_can_be_taken_again(self):
         self.allow("open")
         first = self.take()[1]["node"]

@@ -380,6 +380,7 @@ class Host:
             self.asking.pop(nonce, None)
             if invited:
                 self.heard = {of: one for of, one in self.heard.items() if one["id"] != heard_as(data["adoption"])}
+                del self.invited[heard_as(data["adoption"])]  # once, even before the click has ended
                 invited["node"] = node.id
                 self.changed.notify_all()
         print(f"network: {node.name} is paired", flush=True)
