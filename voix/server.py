@@ -12,6 +12,7 @@ POST /v1/speak/stream   -> flux : phrases découpées côté serveur, une par ch
                            chaque chunk préfixé par son taille en 4 octets (grandes premières),
                            fin marquée par la fermeture du flux. Corps : JSON {"text": ...} ou texte brut.
 """
+import ctypes
 import io
 import json
 import os
@@ -244,10 +245,24 @@ class Handler(BaseHTTPRequestHandler):
         pass
 
 
+def pin():
+    """MOAWEE_PIN: what this engine holds now, its model above all, never goes to swap (Linux). The gateway
+    looks at the result: a refusal is only said here."""
+    if not os.environ.get("MOAWEE_PIN"):
+        return
+    try:
+        libc = ctypes.CDLL(None, use_errno=True)
+        if libc.mlockall(1 | 4):  # MCL_CURRENT | MCL_ONFAULT: no memory is taken for what is not used yet
+            raise OSError(ctypes.get_errno(), os.strerror(ctypes.get_errno()))
+    except (AttributeError, OSError, TypeError) as error:
+        print(f"memory not pinned: {error}", flush=True)
+
+
 if __name__ == "__main__":
     started = time.perf_counter()
     KOKORO = load_kokoro() if VOIX == "kokoro" else None
     synthesize("Prêt.", 1.0, "wav")  # échauffement : la première vraie demande sera aussi rapide
+    pin()
     server = ThreadingHTTPServer((HOTE, PORT), Handler)
     print(f"pret en {time.perf_counter() - started:.1f}s : voix {VOIX}, {HOTE}:{PORT}", flush=True)
     server.serve_forever()

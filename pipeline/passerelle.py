@@ -262,8 +262,11 @@ DELAI_CHARGEMENT = 180
 VEILLE = 30         # seconds between two looks at the warm channels
 PAUSE_ECHEC = 600   # after a warm reload that failed, before trying that channel again
 ECHECS = {}         # channel -> when it may be tried again
+REVEIL = 600        # seconds of silence after which an « awake » channel is given a little work
+SERVIS = {}         # role -> when its engine was last asked for something
+A_EPINGLER = set()  # channels whose engine is being started with its memory pinned, before the state says so
 ARRETES = set()     # warm channels stopped by hand: not loaded again by the watch until something loads them
-# « locked » and « warm » of each channel, kept across restarts (docs/spec-v2.md). The gateway
+# « locked », « warm » and « awake » of each channel, kept across restarts (docs/spec-v2.md). The gateway
 # is the only one to write this file, so it is read once.
 FICHIER_ETAT = Path(os.environ.get("MOAWEE_STATE") or Path.home() / ".config" / "moawee" / "state.json")
 ETATS = None
@@ -312,6 +315,9 @@ def etats():
             lus = json.loads(FICHIER_ETAT.read_text(encoding="utf-8"))["channels"]
             # « model »: the connected model made the channel's active model, when there is one.
             ETATS = {canal: dict({cle: lus.get(canal, {}).get(cle) is True for cle in ("locked", "warm")},
+                                 # « awake »: written only when it is on, and nothing without the lock.
+                                 **({"awake": True} if lus.get(canal, {}).get("awake") is True
+                                    and lus[canal].get("locked") is True else {}),
                                  **{cle: nom for cle, nom in lus.get(canal, {}).items()
                                     if cle == "model" and isinstance(nom, str)})
                      for canal in CANAUX}
@@ -428,6 +434,7 @@ def appeler(role, chemin, corps, mime="application/json"):
         corps = json.dumps(corps, ensure_ascii=False).encode()
     if isinstance(role, dict):
         return ailleurs().open(role, chemin[len("/v1"):], corps, mime, DELAI)
+    SERVIS[role] = time.monotonic()
     demande = urllib.request.Request(SERVICES[role] + chemin, data=corps, headers={"Content-Type": mime})
     try:
         return OUVREUR.open(demande, timeout=DELAI)
@@ -762,7 +769,8 @@ def commande(unite):
     if not installe(nom):
         print(f"{nom}: its files are not in {dossier(nom)}", flush=True)  # here only: a client gets no path
         raise launcher.EngineError(f"the files of {nom} are not on this machine")
-    return depart_de(nom, urlsplit(SERVICES[ROLE[canal]]).port, voix_reglee() if canal == "tts" else "")
+    return depart_de(nom, urlsplit(SERVICES[ROLE[canal]]).port, voix_reglee() if canal == "tts" else "",
+                     epingle=canal in A_EPINGLER or etats()[canal].get("awake", False))
 
 
 def machine_dite():
@@ -770,7 +778,7 @@ def machine_dite():
     return launcher.read_machine(os.environ.get("MOAWEE_MACHINE") or FICHIER_ETAT.parent / "machine.json")
 
 
-def depart_de(nom, port, voix="", essai=None):
+def depart_de(nom, port, voix="", essai=None, epingle=False):
     """What starts a model's engine on a port, with the settings of the machine file, else those the
     benchmark kept; `essai`: the setting it is trying now."""
     dite = machine_dite()
@@ -779,7 +787,8 @@ def depart_de(nom, port, voix="", essai=None):
     for cle, valeur in (("threads", fils), ("cores", trouve.get("cores"))):
         if essai or nom not in (dite.get(cle) or {}):
             dite[cle] = {**(dite.get(cle) or {}), nom: valeur}
-    return launcher.command(nom, MODELES[nom], MAISON, dossier(nom), port, dite, Path(__file__).resolve().parents[1], voix)
+    return launcher.command(nom, MODELES[nom], MAISON, dossier(nom), port, dite, Path(__file__).resolve().parents[1], voix,
+                            epingle)
 
 
 def voix_reglee():
@@ -1140,7 +1149,10 @@ def tenue(canal):
     memoire = LANCEUR.memory(unite) if LANCEUR and not SYSTEMD else None
     nom = modele_actif(canal)
     temps, mesure = mesures().load_s(nom, poids(nom)), mesures().of(nom)
-    return {"managed": True, "running": pret(ROLE[canal]), **({"load_s": temps} if temps else {}),
+    eveille = {}
+    if etats()[canal].get("awake"):
+        eveille = {"awake": True, "memory_pinned_mb": LANCEUR.pinned(unite) if LANCEUR and not SYSTEMD else 0}
+    return {"managed": True, "running": pret(ROLE[canal]), **eveille, **({"load_s": temps} if temps else {}),
             **({"measured": mesure} if mesure else {}), **({"memory_used_mb": memoire} if memoire else {}),
             **({"voice": voix_reglee() or next(iter(MODELES[modele_actif(canal)]["voices"]))} if canal == "tts" else {})}
 
@@ -1268,19 +1280,93 @@ def consequences(verrous, total):
     return avertis
 
 
+def peut_epingler(canal):
+    """Raises the reason, with its figures, why a channel cannot be « awake » on this machine."""
+    nom, titre = modele_actif(canal), CANAUX[canal]["name"]
+    if SYSTEMD or not PILOTE or ROLE[canal] not in UNITES:
+        raise Erreur(409, "not_managed", f"this gateway does not start the engine of {titre} itself, so it "
+                                         "cannot pin its memory")
+    besoin, limite = MODELES[nom]["memory_mb"], launcher.pin_limit_mb()
+    if limite is None:
+        raise Erreur(409, "cannot_pin", "this system does not say how much memory a program may pin: "
+                                        f"{titre} can be locked and kept warm, not awake")
+    if limite < besoin:
+        raise Erreur(409, "cannot_pin", f"{nom} needs {besoin} MB of pinned memory: this machine lets a program "
+                                        f"pin {limite} MB (its « memlock » limit). Raise that limit, or keep "
+                                        f"{titre} locked and warm.")
+
+
+def verifier_epingle(canal):
+    """Once the engine runs: its model must really be pinned, all of it."""
+    nom = modele_actif(canal)
+    tenus, attendus = lanceur().pinned(UNITES[ROLE[canal]]), poids(nom) // 1048576
+    if tenus < max(1, attendus * 0.9):  # a part of the files is not kept once read
+        raise Erreur(409, "cannot_pin", f"the system pinned {tenus} MB of {nom}, whose files take {attendus} MB: "
+                                        f"{CANAUX[canal]['name']} stays as it was")
+
+
+def relancer(canal):
+    """Stops then starts a channel's engine, once its requests are over. Under VERROU_TEXTE."""
+    try:
+        with sans_demande():
+            systemctl("restart", UNITES[ROLE[canal]])
+    except (subprocess.SubprocessError, OSError) as erreur:
+        raise panne_systeme(ROLE[canal], erreur) from None
+    attendre(ROLE[canal])
+
+
 def regler(canal, voulu):
-    """Sets « locked » and « warm » of a channel, and returns the warnings. Under VERROU_TEXTE.
+    """regler_etats(), with the engine started again when its channel becomes « awake »: memory is pinned as
+    a model loads. Whatever fails, the engine goes back to what it was."""
+    if voulu.get("awake") is not True or etats()[canal].get("awake"):
+        return regler_etats(canal, voulu)
+    if not dict(etats()[canal], **voulu)["locked"]:
+        raise Erreur(409, "not_locked", f"only a locked channel can be awake: lock {CANAUX[canal]['name']} too")
+    if not connecte(canal):  # else regler_etats() says why
+        peut_epingler(canal)
+    tournait, relance = pret(ROLE[canal]), []
+
+    def epingler():
+        if tournait:
+            relance.append(canal)
+            relancer(canal)
+        elif not charge(canal):  # locked already, but nothing had asked for it since the start
+            refuse = obstacle(canal)
+            if refuse:
+                raise refuse
+            charger(canal)
+        verifier_epingle(canal)
+
+    A_EPINGLER.add(canal)
+    try:
+        return regler_etats(canal, voulu, epingler)
+    except Erreur:
+        A_EPINGLER.discard(canal)
+        if relance:
+            relancer(canal)
+        elif not tournait and not connecte(canal) and pret(ROLE[canal]):
+            systemctl("stop", UNITES[ROLE[canal]])
+        raise
+    finally:
+        A_EPINGLER.discard(canal)
+
+
+def regler_etats(canal, voulu, avant=lambda: None):
+    """Sets « locked », « warm » and « awake » of a channel, and returns the warnings. Under VERROU_TEXTE.
     A lock that the memory cannot hold is refused with its figures, and nothing changes.
-    « model » in `voulu` makes a connected model the channel's active model; None, the machine's own."""
+    « model » in `voulu` makes a connected model the channel's active model; None, the machine's own.
+    `avant`: what must succeed before anything is written."""
     pilote, avertis = PILOTE and ROLE[canal] in UNITES, []  # elsewhere the states are only kept and given
     nouveau = {cle: valeur for cle, valeur in dict(etats()[canal], **voulu).items() if valeur is not None}
+    if not (nouveau["locked"] and nouveau.get("awake")):  # without its lock a channel is not awake either
+        nouveau.pop("awake", None)
     nouveaux = dict(etats(), **{canal: nouveau})
     lies = {c: connecte(c, nouveaux[c].get("model", "")) for c in CANAUX}
     if lies[canal]:
         if voulu.get("model") and etats()[canal]["locked"] and nouveau["locked"]:
             raise Erreur(409, "channel_locked",
                          f"{CANAUX[canal]['name']} is locked: unlock it before changing its model.")
-        if voulu.get("locked") or voulu.get("warm"):
+        if voulu.get("locked") or voulu.get("warm") or voulu.get("awake"):
             raise Erreur(409, "connected_model",
                          f"{CANAUX[canal]['name']} is served by {nom_relie(lies[canal])}, a model of "
                          f"{lies[canal][0]['name']}: MoaWee does not hold it, so it can neither lock it nor "
@@ -1301,6 +1387,7 @@ def regler(canal, voulu):
                 raise refuse
             charger(canal)
         avertis = consequences(verrous, total) if PILOTE else []
+    avant()
     try:
         ecrire_etats(nouveaux)
     except OSError as erreur:
@@ -1323,7 +1410,7 @@ def rechauffer():
         return
     with VERROU_TEXTE:
         for canal in CANAUX:
-            if not etats()[canal]["warm"] or connecte(canal) or ROLE[canal] not in UNITES:
+            if not (etats()[canal]["warm"] or etats()[canal].get("awake")) or connecte(canal) or ROLE[canal] not in UNITES:
                 continue
             if charge(canal):
                 ARRETES.discard(canal)
@@ -1337,6 +1424,31 @@ def rechauffer():
                 print(f"echec : warm reload of {canal}: {erreur.message}", flush=True)
 
 
+def reveiller():
+    """Gives a little work to each « awake » channel that nobody has used for REVEIL seconds, so that its first
+    answer after hours does not wait for a processor and a memory that rest. Never in the way of a request."""
+    for canal in CANAUX:
+        role = ROLE[canal]
+        if not (PILOTE and etats()[canal].get("awake")) or time.monotonic() - SERVIS.get(role, -REVEIL) < REVEIL:
+            continue
+        if not VERROU_TEXTE.acquire(blocking=False):
+            continue  # someone is served or a model is loading: at the next look
+        try:
+            if EN_COURS.get(role) or connecte(canal) or not charge(canal):
+                continue
+            if canal == "stt":
+                transcrire(live.Passage(0, bytes(32000), 0, 1, 0).wav(16000), "", False)
+            elif canal == "tts":
+                synthetiser("Hello.", "wav")
+            else:
+                ecrire(role, dict(demande_traduction("Hello.", "en") if canal == "translation" else
+                                  {"messages": [{"role": "user", "content": "Hello."}]}, max_tokens=1), None)
+        except Erreur as erreur:
+            print(f"echec : waking {canal}: {erreur.message}", flush=True)
+        finally:
+            VERROU_TEXTE.release()
+
+
 def veiller():
     """Daemon thread: the warm channels are loaded at start, then looked at every VEILLE seconds."""
     try:  # once in the life of the machine, and before any engine reads the same disk
@@ -1346,6 +1458,7 @@ def veiller():
     while True:
         try:
             rechauffer()
+            reveiller()
         except Exception as erreur:  # the watch outlives whatever a look runs into
             print(f"echec : warm reload: {type(erreur).__name__}: {erreur}", flush=True)
         time.sleep(VEILLE)
@@ -1918,7 +2031,7 @@ class Handler(BaseHTTPRequestHandler):
         if canal not in CANAUX or not fiche_canal(canal):
             raise Erreur(404, "channel_not_found", f"this machine has no channel « {canal} »")
         donnees = self.json()
-        voulu = {cle: donnees[cle] for cle in ("locked", "warm") if cle in donnees}
+        voulu = {cle: donnees[cle] for cle in ("locked", "warm", "awake") if cle in donnees}
         moteur = {cle: donnees[cle] for cle in ("loaded", "restart") if cle in donnees}
         # A model of the catalogue that only a node has is chosen like a connected one.
         propre = isinstance(donnees.get("model"), str) and donnees["model"] in MODELES and (
@@ -1927,8 +2040,8 @@ class Handler(BaseHTTPRequestHandler):
             raise Erreur(400, "model_not_supported", f"{donnees['model']} does not serve {CANAUX[canal]['name']}")
         if (not (voulu or moteur or "model" in donnees) or not isinstance(donnees.get("voice", ""), str)
                 or not all(type(valeur) is bool for valeur in (*voulu.values(), *moteur.values()))):
-            raise Erreur(400, "invalid_body", "expected: « locked », « warm », « loaded » or « restart », true or "
-                                              "false, and/or « model », a model of this channel or null")
+            raise Erreur(400, "invalid_body", "expected: « locked », « warm », « awake », « loaded » or « restart », "
+                                              "true or false, and/or « model », a model of this channel or null")
         if propre:  # one of the machine's own: the channel leaves the connected model it may have had
             moteur.update({cle: donnees[cle] for cle in ("model", "voice") if cle in donnees})
             if connecte(canal):

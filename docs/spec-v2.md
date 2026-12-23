@@ -267,6 +267,41 @@ sets them and returns the channel as in `/moawee/v1/capabilities`. It is accepte
 from the machine itself only: the administration page relays it. A node
 that has joined a host also accepts it from that host, over their link.
 
+### Awake: ready after hours of silence
+
+**Not measured yet.** Off everywhere by default, and not offered by the
+administration page: whether it gains anything over `locked` and `warm` has to
+be shown first, by the time of a first answer after 3 hours of silence, with
+and without it. With no swap, or on a machine that never uses it, pinning
+memory should change nothing.
+
+`{"awake": true}`, on a channel that is locked or in the same request as
+`"locked": true`, does two things:
+
+- **its memory is pinned**: the system may not send the model to swap. The
+  engine is started again for it, since memory is pinned as a model loads;
+- **it is woken**: after 10 minutes without a request, the gateway asks it
+  for a very small piece of work. Never while someone is served.
+
+The channel then says `"awake": true` and `memory_pinned_mb`, read from the
+system, not assumed. An awake channel is loaded when the server starts, as a
+warm one. Unlocking it ends the state; its engine keeps its memory pinned
+until it next starts.
+
+It is refused, and the channel stays as it was, when:
+
+| Situation | HTTP | `code` |
+|---|---|---|
+| The channel is not locked | 409 | `not_locked` |
+| The system lets a program pin less than the model needs (the « memlock » limit), or pinned less than asked, or does not say (Windows) | 409 | `cannot_pin` |
+| The gateway does not start the engine itself (systemd services) | 409 | `not_managed` |
+
+For instance: `plamo-3-translate needs 750 MB of pinned memory: this machine
+lets a program pin 64 MB (its « memlock » limit). Raise that limit, or keep
+Translation locked and warm.`
+
+### Refusals
+
 **Memory decides.** MoaWee refuses, and says why with the figures, instead
 of obeying and running out of memory:
 
@@ -520,15 +555,12 @@ it. See the steps in [standardisation.md](standardisation.md).
   among `cuda`, `vulkan`, `rocm`, `metal`. An empty list means the
   processor only. Graphics memory counts in the tier, and
   `memory_free_mb` is read at each call, like the machine's own.
-- **`awake`**, a third channel state, only on a locked channel: memory
-  pinned and the model woken at intervals, so it answers at once after any
-  silence.
 - **More about jobs**: `job.preview` events and `eta_s`; jobs passed on to a
   node; choosing a job channel's model as for the other channels; pictures
   and sounds given as input (`/v1/images/edits`, a video's first frame).
 - **Stable names.** `locked`, `warm`, `awake`, `measured`, `storage` and
   `acceleration` are what a node reports to its host: they keep their name
-  and meaning once implemented.
+  and meaning.
 - **`/v1/realtime`**: OpenAI's WebSocket, offered on top of the sessions of
   "Speech to text while speaking", for programs that only speak it.
 

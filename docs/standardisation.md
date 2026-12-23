@@ -39,7 +39,7 @@ what is not in that column is not known to work there.
 | **1. Connections: VoiceStudio, WanGP, FreeVideo** | yes | **no.** Only WanGP's protocol, against the library it uses | one trial with each program |
 | **2. Machine profile, benchmark, disk speed** | yes | Orange Pi, Galaxy A70 | graphics cards |
 | **3. Nothing loads until asked** | yes | Orange Pi | |
-| **3. Always ready (`awake`)** | no | no | code, then the measure after 3 hours of silence |
+| **3. Always ready (`awake`)** | yes, off everywhere | pinning memory, on Debian x86-64 with a small test program; no engine | the measure after 3 hours of silence, on the Orange Pi: it decides whether the page offers it |
 | **4. Audio sent while speaking** | yes; Handy's side too, not released | the cutting only, on one recording in three rooms, on the Orange Pi: no wrong word, 9 marks and capitals wrong in 183 against 7 for the whole recording | the delay after the last word and the quality with today's cutting, on the Orange Pi |
 | **5. Launcher without systemd** | yes | Orange Pi, Galaxy A70, Windows (text engine only) | Linux x86-64 |
 | **5. Speech engines on Windows and Linux x86-64** | the commands | **no** | install and try them |

@@ -16,6 +16,7 @@ Without figures for a model, the machine's fast cores write and all its cores re
 measured on known boards are in catalogue/machines/.
 """
 import json
+import math
 import os
 import platform
 import secrets
@@ -79,6 +80,19 @@ def read_machine(path):
     return {}
 
 
+def pin_limit_mb():
+    """MB one program may keep out of swap on this machine: None where this is not known (only Linux says
+    it), infinity without a limit."""
+    try:
+        import resource
+        status = Path("/proc/self/status").read_text()
+        rights = next(int(line.split()[1], 16) for line in status.splitlines() if line.startswith("CapEff"))
+        limit = resource.getrlimit(resource.RLIMIT_MEMLOCK)[0]
+    except (ImportError, AttributeError, OSError, ValueError, StopIteration):
+        return None
+    return math.inf if rights >> 14 & 1 or limit == resource.RLIM_INFINITY else limit // 1048576  # 14: CAP_IPC_LOCK
+
+
 # ---------------------------------------------------------------- the commands
 
 def executable(said, *places):
@@ -95,12 +109,14 @@ def python_of(said, home, folder):
     return executable(said, venv / "bin" / "python", venv / "Scripts" / "python.exe") or sys.executable
 
 
-def command(name, model, home, files, port, machine, code, voice=""):
+def command(name, model, home, files, port, machine, code, voice="", pin=False):
     """(arguments, environment, cores) that start a model of the catalogue.
-    `files`: the folder of its files. `code`: the folder that holds transcription/ and voix/."""
+    `files`: the folder of its files. `code`: the folder that holds transcription/ and voix/.
+    `pin`: the engine keeps its memory out of swap."""
     engine, settings = model["engine"], model.get("settings", {})
     cores, given = (machine.get("cores") or {}).get(name), (machine.get("threads") or {}).get(name) or {}
     allowed = cores or available_cores()
+    pinned = {"MOAWEE_PIN": "1"} if pin else {}
     if engine == "llama.cpp":
         exe = ".exe" if WINDOWS else ""
         server = executable(machine.get("llama_server"), home / "llama.cpp" / "build" / "bin" / f"llama-server{exe}",
@@ -108,22 +124,25 @@ def command(name, model, home, files, port, machine, code, voice=""):
         if not server:
             raise EngineError("llama-server was not found: give its place in the machine file, « llama_server »")
         chat = "llm" in model["channels"]
+        mode = settings.get("load_mode", "none")
+        if pin:
+            mode = "mmap+mlock" if "mmap" in mode else "mlock"
         return ([server, "-m", str(files / model["files"][0]), "--alias", "discussion" if chat else name,
                  "--host", "127.0.0.1", "--port", str(port), "-c", str(settings.get("context", 4096)), "--parallel", "1",
                  "-t", str(given.get("write") or writing_threads(allowed)), "-tb", str(given.get("read") or len(allowed)),
-                 "--poll", "0", "--jinja", "--cache-ram", "0", "--load-mode", settings.get("load_mode", "none"),
+                 "--poll", "0", "--jinja", "--cache-ram", "0", "--load-mode", mode,
                  # Fitting the model to a graphics card loads it twice: a small ARM board has none
                  # (PLaMo ready in 3.6 s instead of 5.7 on a Galaxy A70).
                  *(["-fit", "off"] if platform.machine().lower() in ("aarch64", "armv8l") and platform.system() != "Darwin" else []),
                  *(["--reasoning", "off"] if chat else []), *settings.get("args", [])], {}, cores)
     pythons = machine.get("python") or {}
     if engine == "transcribe.cpp":
-        env = {"TRANSCRIBE_MODEL": model["files"][0], "TRANSCRIBE_MODELS": str(files), "TRANSCRIBE_PORT": str(port)}
+        env = {"TRANSCRIBE_MODEL": model["files"][0], "TRANSCRIBE_MODELS": str(files), "TRANSCRIBE_PORT": str(port), **pinned}
         if given.get("read"):
             env["TRANSCRIBE_THREADS"] = str(given["read"])
         return [python_of(pythons.get("stt"), home, "transcription"), str(code / "transcription" / "server.py")], env, cores
     if engine in ("piper", "kokoro"):
-        env = {"VOIX": voice or next(iter(model["voices"])), "VOIX_PORT": str(port), "MOAWEE_HOME": str(home)}
+        env = {"VOIX": voice or next(iter(model["voices"])), "VOIX_PORT": str(port), "MOAWEE_HOME": str(home), **pinned}
         if given.get("read"):
             env["VOIX_THREADS"] = str(given["read"])
         return [python_of(pythons.get("tts"), home, engine), str(code / "voix" / "server.py")], env, cores
@@ -290,15 +309,29 @@ class Launcher:
                 return None
             if WINDOWS:
                 return self.running[unit][1].memory() // 1048576 or None
+        return self.held(unit, lambda said: said.get("VmRSS", 0)) // 1024 or None
+
+    def pinned(self, unit):
+        """MB of it that cannot go to swap (Linux)."""
+        if WINDOWS or not self.alive(unit):
+            return 0
+        # What is pinned counts whole areas, also the part no memory was given to yet.
+        return self.held(unit, lambda said: min(said.get("VmLck", 0), said.get("VmRSS", 0))) // 1024
+
+    def held(self, unit, count):
+        """The kB that `count` finds in /proc/<pid>/status, for an engine and what it started."""
+        with self.lock:
+            if not self.alive(unit):
+                return 0
             total, group = 0, self.running[unit][0].pid
         for folder in Path("/proc").glob("[0-9]*"):
             try:
                 if os.getpgid(int(folder.name)) == group:
-                    total += next((int(line.split()[1]) for line in (folder / "status").read_text().splitlines()
-                                   if line.startswith("VmRSS")), 0)
+                    lines = (line.split() for line in (folder / "status").read_text().splitlines())
+                    total += count({one[0][:-1]: int(one[1]) for one in lines if len(one) == 3 and one[2] == "kB"})
             except (OSError, ValueError):
                 continue
-        return total // 1024 or None
+        return total
 
     def log(self, unit):
         return self.folder / (unit.partition(".")[0] + ".log")

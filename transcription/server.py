@@ -132,11 +132,25 @@ class Handler(BaseHTTPRequestHandler):
         pass
 
 
+def pin():
+    """MOAWEE_PIN: what this engine holds now, its model above all, never goes to swap (Linux). The gateway
+    looks at the result: a refusal is only said here."""
+    if not os.environ.get("MOAWEE_PIN"):
+        return
+    try:
+        libc = ctypes.CDLL(None, use_errno=True)
+        if libc.mlockall(1 | 4):  # MCL_CURRENT | MCL_ONFAULT: no memory is taken for what is not used yet
+            raise OSError(ctypes.get_errno(), os.strerror(ctypes.get_errno()))
+    except (AttributeError, OSError, TypeError) as error:
+        print(f"memory not pinned: {error}", flush=True)
+
+
 if __name__ == "__main__":
     started = time.perf_counter()
     model = transcribe_cpp.Model(str(MODEL), no_mmap=True)  # tout le modele en memoire
     SESSION = model.session(n_threads=THREADS)
     transcribe(np.zeros(16000 * 10, dtype=np.float32), LANGUAGE)  # échauffement sur 10 s : la 1re vraie demande sera aussi rapide
+    pin()
     server = ThreadingHTTPServer((HOTE, PORT), Handler)
     print(f"pret en {time.perf_counter() - started:.1f}s : {MODEL.name}, {HOTE}:{PORT}", flush=True)
     server.serve_forever()
