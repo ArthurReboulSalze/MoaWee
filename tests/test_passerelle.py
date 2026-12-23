@@ -486,8 +486,12 @@ class Passerelle(unittest.TestCase):
         self.assertLess(time.monotonic() - debut, 5)
         # Its files are not there: the engine is not started, and the reason is given.
         shutil.rmtree(dossier.parent / "piper")
-        with self.assertRaisesRegex(passerelle.launcher.EngineError, "the files of piper are not in"):
+        with self.assertRaisesRegex(passerelle.launcher.EngineError, "the files of piper are not on this machine$"):
             passerelle.commande("voix.service")
+        listed = lambda: [m["id"] for m in passerelle.liste_modeles()]
+        self.assertIn("plamo-3-translate", listed())
+        shutil.rmtree(passerelle.dossier("plamo-3-translate"))
+        self.assertNotIn("plamo-3-translate", listed())
 
     def test_room_is_made_with_what_loads_again_the_fastest(self):
         lanceur, _ = self.sans_systemd("traduction")
@@ -914,11 +918,10 @@ class Passerelle(unittest.TestCase):
         self.installer(maison / "transcription" / "models" / "cohere-transcribe-2.0-nano-Q4_K_M.gguf")
         self.installer(maison / "piper" / "voix" / "fr_FR-upmc-medium.onnx")
         liste = self.liste()
-        self.assertEqual(list(liste), ["transcription", "voix", "plamo-3-translate", "lfm3-1.7b", "qwen3.5-2b",
+        self.assertEqual(list(liste), ["transcription", "voix", "lfm3-1.7b", "qwen3.5-2b",  # PLaMo is not there
                                        "ministral-3-3b", "gemma-4-e2b", "cohere-transcribe-2.0-nano", "piper"])
         etat = {nom: (m["installed"], m["active"], m["loaded"]) for nom, m in liste.items() if "channels" in m}
         self.assertEqual(etat, {
-            "plamo-3-translate": (False, ["translation"], False),  # listed all the same, as in version 1
             "lfm3-1.7b": (True, [], False),
             "qwen3.5-2b": (True, ["llm"], True),
             "ministral-3-3b": (True, [], False),

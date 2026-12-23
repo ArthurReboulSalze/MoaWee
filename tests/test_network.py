@@ -1232,6 +1232,46 @@ class Gateways(Encrypted):
         self.assertEqual(json.loads(self.ask("host", "POST", session + "/close", b" ")[1])["text"],
                          "Bonjour. Il fait beau. HOST")
 
+    def test_an_empty_host_says_that_its_node_is_away(self):
+        """It has no model at all, everything is on the node. Both stop, and the host starts first."""
+        self.ports, self.tls_port = {}, free_port()
+        empty = dict(MOAWEE_HOME=str(self.folder / "nothing"), MOAWEE_PILOTE="1", MOAWEE_LAUNCHER="own")
+        engines, host = self.engines(), self.gateway("host", **empty)
+        node = self.gateway("node", **engines)
+        code = self.command("host", "code", "Phone")[1].splitlines()[0]
+        self.assertEqual(self.command("node", "join", code, f"127.0.0.1:{self.tls_port}")[0], 0)
+        until(lambda: b'"stt"' in self.ask("host", "GET", "/moawee/v1/capabilities")[1])
+        put = {"assigned": [{"model": name, "node": "phone", "fallback": False}
+                            for name in ("cohere-transcribe-2.0-nano", "piper", "lfm3-1.7b", "plamo-3-translate")]}
+        self.assertEqual(self.ask("host", "PUT", "/moawee/v1/placement", put)[0], 200)
+        listen, chain = formulaire(file=b"sound", model="stt"), formulaire(file=b"sound", translate="en", speak="1")
+        words = [{"role": "user", "content": "x"}]
+        asked = [("/v1/audio/transcriptions", *listen), ("/v1/pipeline", *chain),
+                 *((path, body, "application/json") for path, body in (
+                     ("/v1/audio/speech", {"model": "tts", "input": "x"}),
+                     ("/v1/chat/completions", {"model": "llm", "messages": words}),
+                     ("/v1/chat/completions", {"model": "translation:en", "messages": words})))]
+        for path, body, mime in asked:
+            self.assertEqual(self.ask("host", "POST", path, body, mime)[0], 200, path)
+
+        for process in (node, host):
+            process.kill()
+            process.wait()
+        self.gateway("host", **empty)
+        for path, body, mime in asked:
+            status, said = self.ask("host", "POST", path, body, mime)
+            said = json.loads(said)["error"]
+            self.assertEqual((status, said["code"], said["message"]), (503, "node_offline", "Phone is not connected"))
+        body, mime = formulaire(file=b"sound", stream="1")
+        self.assertIn(b"Phone is not connected", self.ask("host", "POST", "/v1/pipeline", body, mime)[1])
+        self.assertEqual(json.loads(self.ask("host", "GET", "/moawee/v1/placement")[1])["assigned"], put["assigned"])
+        self.assertEqual(json.loads(self.ask("host", "GET", "/moawee/v1/capabilities")[1])["channels"], {})
+
+        self.gateway("node", **engines)  # nothing else to do for everything to work again
+        until(lambda: self.ask("host", "POST", "/v1/audio/speech", {"model": "tts", "input": "x"})[0] == 200, 30)
+        for path, body, mime in asked:
+            self.assertEqual(self.ask("host", "POST", path, body, mime)[0], 200, path)
+
     def test_a_host_and_its_node(self):
         self.ports, self.tls_port = {}, free_port()
         engines = self.engines()

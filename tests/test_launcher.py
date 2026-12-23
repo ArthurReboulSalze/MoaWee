@@ -79,6 +79,10 @@ class Processes(unittest.TestCase):
         self.launcher.run("start", "voix.service")
         until(lambda: self.launcher.failed("voix.service"))
         self.assertRegex(self.launcher.failed("voix.service"), r"it stopped with code 1: no such voice \(see .*voix\.log\)")
+        self.what["voix.service"] = [sys.executable, "-c", f"raise SystemExit({str(Path.home() / 'x.onnx')!r})"], {}, None
+        self.launcher.run("restart", "voix.service")
+        until(lambda: self.launcher.failed("voix.service"))
+        self.assertNotIn(str(Path.home()), self.launcher.failed("voix.service"))
         self.what["voix.service"] = [str(self.folder / "missing")], {}, None
         with self.assertRaises(OSError):
             self.launcher.run("restart", "voix.service")
