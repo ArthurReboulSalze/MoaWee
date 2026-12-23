@@ -137,6 +137,12 @@ Open `http://127.0.0.1:8890`, add a connection (LM Studio answers at
 `http://127.0.0.1:1234/v1` once its local server is on), and its models join
 the chat and translation channels at `http://127.0.0.1:8884/v1`.
 
+VoiceStudio, WanGP and FreeVideo can be connected the same way. They add
+channels for pictures, videos, music and sound effects, which work as jobs:
+start one, follow its progress, fetch the file. These three connections are
+tested against programs that imitate them, not yet with the real ones. See
+[docs/spec-v2.md](docs/spec-v2.md), "Jobs".
+
 ## Connecting a program
 
 MoaWee doesn't depend on any one program. In any program compatible with the

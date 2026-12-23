@@ -108,7 +108,7 @@ stay accepted.
      the administration page; refusals explained with the memory figures.
    - Channels declared by the catalogue, not fixed at four.
    - **Connections**: a channel can be served by another program's local API
-     (LM Studio first, then VoiceStudio and WanGP), added from the
+     (LM Studio first, then VoiceStudio, WanGP and FreeVideo), added from the
      administration page. This is also the first way MoaWee runs on Windows:
      the gateway and the page, with the models served by programs already
      installed there.

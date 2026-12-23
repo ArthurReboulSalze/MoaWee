@@ -89,7 +89,7 @@ TLS = HOME / "panneau" / "tls"
 DELAI_CONNEXIONS = 45  # listing, adding or testing one makes the gateway call the other program
 SANS_CONNEXIONS = {"ancienne": "Needs a newer gateway: this one cannot use another program's models.",
                    "absente": "The gateway is not answering: its connections cannot be read or changed."}
-GENRES = ("openai",)   # the kinds of connection the page offers
+GENRES = ("openai", "voicestudio", "wangp", "freevideo")   # the kinds of connection the page offers
 MAX_CHAMP = {"nom": 60, "adresse": 300, "cle": 500}
 SANS_SERVICE = {"actif": False, "auto": False, "demande": False, "rss": None}
 

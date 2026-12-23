@@ -324,7 +324,7 @@
     </div>
     <p class="doux intro">A channel can be served by another program's API, on this machine or the home network:
       LM Studio, Ollama, llama.cpp, another MoaWee. Its models join the channels above; their memory stays the
-      other program's.</p>
+      other program's. VoiceStudio, WanGP and FreeVideo can add channels of their own: pictures, videos, music and sounds.</p>
     <p class="doux intro" id="aidemodeles" hidden>The gateway guesses each model's channel from its name: move one that was
       put in the wrong channel, and hide those the channels should not offer.</p>
     <div class="note" id="sansconnexions" hidden></div>
@@ -355,10 +355,7 @@
     <header><h3 id="f-titre">Add a connection</h3></header>
     <label class="champ"><b>Name</b>
       <input type="text" id="f-nom" maxlength="60" required placeholder="LM Studio"></label>
-    <fieldset class="champ"><legend>Kind</legend>
-      <label class="option"><input type="radio" name="f-genre" value="openai" checked>
-        <span><b id="f-genre-nom">OpenAI-compatible</b><small id="f-genre-aide">LM Studio, Ollama, llama.cpp, another MoaWee</small></span></label>
-    </fieldset>
+    <fieldset class="champ" id="f-genres"><legend>Kind</legend></fieldset>
     <div class="champ">
       <label class="champ"><b>Address</b>
         <input type="text" id="f-adresse" maxlength="300" required inputmode="url" spellcheck="false"
@@ -373,8 +370,7 @@
     </div>
     <fieldset class="champ"><legend>Channels it may serve</legend>
       <div class="rangee" id="f-canaux"></div>
-      <small>The gateway puts a model whose name says it translates in Translation and the others in Chat. Each
-        model can be moved afterwards.</small>
+      <small id="f-canaux-aide"></small>
     </fieldset>
     <label class="case" id="f-distante-l" hidden><input type="checkbox" id="f-distante"><span>Use this address although
       it is outside the home network: what is said and written on these channels will be sent there.</span></label>
@@ -467,11 +463,23 @@ const TRAITS = {
   oeilbarre: '<path d="M4 4l16 16"/><path d="M9.9 5.8A8.6 8.6 0 0 1 12 5.5c6 0 9.5 6.5 9.5 6.5a17 17 0 0 1-2.9 3.7"/>' +
     '<path d="M6.3 7.4A16.5 16.5 0 0 0 2.5 12S6 18.5 12 18.5a8.7 8.7 0 0 0 4-1"/><path d="M10 10a2.8 2.8 0 0 0 4 4"/>',
   chevron: '<path d="M9 6l6 6-6 6"/>'};
-// The kinds of connection the page offers (docs/spec-v2.md): title, and the programs that speak it.
-const GENRES = {openai: ["OpenAI-compatible", "LM Studio, Ollama, llama.cpp, another MoaWee"]};
+// The kinds of connection the page offers (docs/spec-v2.md): title, the programs that speak it, the channels it may
+// serve (null: those of this machine), and what its key is.
+const GENRES = {
+  openai: ["OpenAI-compatible", "LM Studio, Ollama, llama.cpp, another MoaWee", null, ""],
+  voicestudio: ["VoiceStudio", "Its voices, its transcription and its sound effects", ["tts", "stt", "sound"], ""],
+  wangp: ["WanGP", "Pictures, videos, music and sounds. First, in WanGP: Configuration, Agents, “Enable MCP with Web UI”, then restart it",
+    ["image", "video", "music", "sound"], ""],
+  freevideo: ["FreeVideo", "Videos and pictures, with its token", ["video", "image"],
+    "FreeVideo asks for its token: it is in the file agent/token of its engine folder. "]};
+const A_FAIRE = {image:"Image", video:"Video", music:"Music", sound:"Sound"};  // the channels of what takes long to make
 // Where these programs answer when nothing was changed in them.
-const ADRESSES = [["LM Studio", "http://127.0.0.1:1234/v1"], ["Ollama", "http://127.0.0.1:11434/v1"],
-  ["llama.cpp", "http://127.0.0.1:8080/v1"]];
+const ADRESSES = {
+  openai: [["LM Studio", "http://127.0.0.1:1234/v1"], ["Ollama", "http://127.0.0.1:11434/v1"],
+    ["llama.cpp", "http://127.0.0.1:8080/v1"]],
+  voicestudio: [["VoiceStudio", "http://127.0.0.1:3900/v1"]],
+  wangp: [["WanGP", "http://127.0.0.1:8000/mcp"]],
+  freevideo: [["FreeVideo", "http://127.0.0.1:8188/freevideo/agent/v1"]]};
 const historique = [];  // memory used, in percent, one point per reading
 const cartes = {};      // channel id -> the nodes of its card
 const lignes = {};      // channel id -> its row in the legend of the memory card
@@ -1005,13 +1013,17 @@ $("proteger").onclick = () => ouvrirPorte("poser");
 $("acces").append(icone("ferme"), el("span", {text:"Password"}));
 $("acces").onclick = () => ouvrirPorte("changer");
 
+let demandes = 0, lue = 0;  // the state is asked for every few seconds and after each change: answers may cross
 async function rafraichir() {
+  const numero = ++demandes;
   let e;
   try {
     const reponse = await demander("/api/etat");
     if (!reponse) return;
     if (!reponse.ok) throw new Error(`HTTP ${reponse.status}`);
     e = await reponse.json();
+    if (numero < lue) return;  // a later question was answered first
+    lue = numero;
   } catch (erreur) {
     $("libre").textContent = "server unreachable";
     $("libre").classList.add("panne");
@@ -1053,9 +1065,10 @@ async function envoyer(corps, c) {
   } catch (erreur) {
     toast("Server unreachable: " + erreur.message, true);
   } finally {
+    // The controls come back with what the change did, not with what was there before it.
+    await rafraichir();
     if (c) c.racine.classList.remove("attente");
     geler(false);
-    rafraichir();
   }
 }
 
@@ -1126,10 +1139,8 @@ async function changerConnexion(methode, chemin, corps, apres) {
     r = {ok:false, sortie:"Server unreachable: " + erreur.message};
   }
   apres(r);
+  await Promise.all([rafraichirConnexions(), rafraichirMachines(), rafraichir()]);
   geler(false);
-  rafraichirConnexions();
-  rafraichirMachines();
-  rafraichir();
 }
 
 function tester(k) {
@@ -1169,29 +1180,56 @@ function ouvrirFiche(k) {
   $("f-titre").textContent = k ? `Edit ${k.nom}` : "Add a connection";
   $("f-valider").textContent = k ? "Save" : "Add";
   // The kind is chosen when adding, among those offered; an existing connection keeps its own.
-  const genre = GENRES[k ? k.genre : "openai"] || [k.genre, "A kind this page does not offer yet."];
-  $("f-genre-nom").textContent = genre[0];
-  $("f-genre-aide").textContent = genre[1];
+  $("f-genres").replaceChildren($("f-genres").querySelector("legend"), ...(k ? [k.genre] : Object.keys(GENRES)).map((id, i) => {
+    const [titre, aide] = GENRES[id] || [id, "A kind this page does not offer yet."];
+    const bouton = el("input", {type:"radio", name:"f-genre", value:id});
+    bouton.checked = !i;
+    bouton.onchange = () => selonGenre(id);
+    return el("label", {class:"option"}, bouton, el("span", {}, el("b", {text:titre}), el("small", {text:aide})));
+  }));
   $("f-nom").value = k ? k.nom : "";
   $("f-adresse").value = k ? k.adresse : "";
   $("f-cle").value = "";
   $("f-cle").placeholder = k && k.cle ? "A key is stored: leave empty to keep it" : "";
-  $("f-cle-aide").textContent = "The gateway keeps it on this machine. It is never shown again, here or anywhere.";
   $("f-sanscle").checked = false;
   $("f-sanscle-l").hidden = !(k && k.cle);
   $("f-distante").checked = !!(k && k.distante);
   $("f-distante-l").hidden = !(k && k.distante);
   $("f-erreur").hidden = true;
-  // A new connection is offered the two channels of text: what these programs serve first.
-  const coches = k ? k.canaux : ["llm", "translation"];
-  $("f-canaux").replaceChildren(...Object.entries({...titres(), ...Object.fromEntries((k ? k.canaux : []).map(c => [c, titres()[c] || c]))})
+  selonGenre(k ? k.genre : "openai");
+  $("fiche").showModal();
+  $("f-nom").focus();
+}
+
+// The channels a kind may serve, by name; those a connection already has stay offered.
+const canauxDuGenre = (genre, plus = []) => {
+  const noms = {...titres(), ...A_FAIRE}, siens = (GENRES[genre] || [])[2] || Object.keys(titres());
+  return Object.fromEntries([...new Set([...siens, ...plus])].map(c => [c, noms[c] || c]));
+};
+
+// What changes in the form with the kind: usual addresses, what the key is, and the channels.
+function selonGenre(genre) {
+  const k = enFiche, [, , siens, cle] = GENRES[genre] || ["", "", [], ""];
+  $("f-cle-aide").textContent = cle + "The gateway keeps it on this machine. It is never shown again, here or anywhere.";
+  $("f-adresses").replaceChildren($("f-adresses").querySelector("small"), ...(ADRESSES[genre] || []).map(([nom, adresse]) => {
+    const b = el("button", {type:"button", text:nom, title:adresse});
+    b.onclick = () => {
+      $("f-adresse").value = adresse;
+      if (!$("f-nom").value.trim()) $("f-nom").value = nom;
+    };
+    return b;
+  }));
+  $("f-adresse").placeholder = ((ADRESSES[genre] || [])[0] || [])[1] || "";
+  $("f-canaux-aide").textContent = siens ? "The program says itself what each of its models makes."
+    : "The gateway puts a model whose name says it translates in Translation and the others in Chat. Each model can be moved afterwards.";
+  // A new connection is offered all its kind serves, or the two channels of text: what these programs serve first.
+  const coches = k ? k.canaux : siens || ["llm", "translation"];
+  $("f-canaux").replaceChildren(...Object.entries(canauxDuGenre(genre, k ? k.canaux : []))
     .map(([id, nom]) => {
       const case_ = el("input", {type:"checkbox", value:id});
       case_.checked = coches.includes(id);
       return el("label", {class:"coche"}, case_, el("span", {text:nom}));
     }));
-  $("fiche").showModal();
-  $("f-nom").focus();
 }
 
 function refuserFiche(texte, code) {
@@ -1237,14 +1275,6 @@ function construireConnexions() {
   $("f-annuler").onclick = () => $("fiche").close();
   $("q-non").onclick = () => $("question").close();
   $("fiche").addEventListener("close", () => { $("f-cle").value = ""; });
-  for (const [nom, adresse] of ADRESSES) {
-    const b = el("button", {type:"button", text:nom, title:adresse});
-    b.onclick = () => {
-      $("f-adresse").value = adresse;
-      if (!$("f-nom").value.trim()) $("f-nom").value = nom;
-    };
-    $("f-adresses").append(b);
-  }
 }
 
 function carteConnexion(k, noms, pris) {
@@ -1290,7 +1320,7 @@ function carteConnexion(k, noms, pris) {
     const seul = m.canaux.length === 1 ? m.canaux[0] : "";
     if (!seul) choix.append(el("option", {value:"", disabled:"",
       text:m.canaux.map(c => noms[c] || c).join(" + ") || (m.cache ? "Hidden" : "No channel")}));
-    for (const c of new Set([...Object.keys(noms), ...m.canaux])) choix.append(el("option", {value:c, text:noms[c] || c}));
+    for (const c of Object.keys(canauxDuGenre(k.genre, m.canaux))) choix.append(el("option", {value:c, text:noms[c] || c}));
     choix.value = seul;
     choix.disabled = occupe || m.cache;
     choix.title = m.cache ? "Hidden: show it to give it a channel." : "Move this model to another channel";
@@ -1318,7 +1348,7 @@ function afficherConnexions(force) {
   const ok = liaisons.statut === "ok", liste = liaisons.connexions || [];
   $("ajouter").disabled = occupe || !ok;
   $("ajouter").title = ok ? "" : liaisons.message;
-  const noms = titres();
+  const noms = {...titres(), ...A_FAIRE};
   // Connected model -> the channels it is the active model of.
   const pris = {};
   for (const s of Object.values(dernier ? dernier.canaux : {}))

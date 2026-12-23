@@ -1,9 +1,10 @@
 """Connections: a channel's models served by another program's API (docs/spec-v2.md, "Connections").
 
-A connection points this machine at an OpenAI-compatible API on the machine itself or on the
-home network: LM Studio, Ollama, another MoaWee. Its models are named <connection id>/<model id>
-and join the channels next to the catalogue's. Their memory is the other program's: MoaWee
-neither counts nor unloads it.
+A connection points this machine at an API on the machine itself or on the home network: an
+OpenAI-compatible one, such as LM Studio, Ollama or another MoaWee, or that of a program with a
+kind of its own (studios.py). Its models are named <connection id>/<model id> and join the
+channels next to the catalogue's. Their memory is the other program's: MoaWee neither counts nor
+unloads it.
 
 This module keeps the connections, what their programs list, and talks to them. The routes are
 in passerelle.py. Standard library only, Python 3.9.
@@ -21,13 +22,11 @@ import urllib.request
 from pathlib import Path
 from urllib.parse import urlsplit
 
-KINDS = ("openai",)               # the APIs a connection speaks today
-PLANNED = ("voicestudio", "mcp")  # named by the spec, refused until they are served
 SHORT = 3    # seconds a program has to list its models: neither the lists nor "test" wait longer
 FRESH = 30   # seconds a list is given again without asking the program
 FIELDS = ("id", "name", "kind", "address", "channels", "remote", "key", "models")
 GIVEN = ("has_key", "program", "ok", "time_ms", "error", "found")  # what an answer adds: sent back, ignored
-PROGRAMS = ("moawee", "lmstudio", "openai")
+PROGRAMS = ("moawee", "lmstudio", "openai")  # what an « openai » connection may find
 ID = re.compile(r"[a-z0-9][a-z0-9_-]{0,31}")
 # What a model's name says of it, when its program says nothing.
 EMBEDS = re.compile(r"embed|rerank|(^|[-_/.])(bge|e5|gte)([-_/.]|$)", re.I)
@@ -162,8 +161,9 @@ class Answer:
 class Connections:
     """The connections of a machine, kept in a JSON file, and what their programs last listed."""
 
-    def __init__(self, path, channels):
-        self.path, self.channels = Path(path), tuple(channels)  # the channels the gateway's routes serve
+    def __init__(self, path, channels, kinds=None):
+        self.path, self.channels = Path(path), tuple(channels)  # the channels an « openai » one may serve
+        self.kinds = kinds or {}  # the other kinds, by name (studios.py)
         self.lock = threading.RLock()
         self.items = None    # id -> connection; the gateway alone writes the file, so it is read once
         self.seen = {}       # id -> what its program last answered
@@ -218,8 +218,7 @@ class Connections:
         unknown = sorted(set(data) - set(FIELDS) - set(GIVEN))
         if unknown:
             refuse(f"unknown field « {unknown[0]} »: a connection has {', '.join(FIELDS)}")
-        new = dict(old or {"kind": "openai", "remote": False, "models": {},
-                           "channels": [c for c in ("llm", "translation") if c in self.channels]})
+        new = dict(old or {"kind": data.get("kind", "openai"), "remote": False, "models": {}})
         if not old:
             new["id"] = data.get("id")
             if not isinstance(new["id"], str) or not ID.fullmatch(new["id"]):
@@ -234,13 +233,16 @@ class Connections:
         if not isinstance(new["name"], str) or not 0 < len(new["name"].strip()) <= 60:
             refuse("« name » is the display name, 60 characters at most")
         new["name"] = new["name"].strip()
-        new["kind"] = data.get("kind", new["kind"])
-        if new["kind"] not in KINDS:
-            refuse(f"kind « {new['kind']} » is planned, not served yet: use « openai »"
-                   if isinstance(new["kind"], str) and new["kind"] in PLANNED
-                   else f"« kind » is the API the program speaks: {', '.join(KINDS)}")
+        if new["kind"] not in ("openai", *self.kinds):
+            refuse(f"« kind » is the API the program speaks: {', '.join(('openai', *self.kinds))}")
+        if data.get("kind", new["kind"]) != new["kind"]:
+            refuse("the « kind » of a connection does not change: remove the connection and add another")
+        studio = self.kinds.get(new["kind"])
+        served = studio.channels if studio else self.channels
+        new.setdefault("channels", list(studio.channels) if studio else
+                       [c for c in ("llm", "translation") if c in self.channels])
         if "address" in data or not old:
-            new["address"] = self.address(data.get("address")) or refuse(
+            new["address"] = self.address(data.get("address"), studio.path if studio else "/v1") or refuse(
                 "« address » is where the program answers, such as http://127.0.0.1:1234/v1")
         new["remote"] = data.get("remote", new["remote"])
         if type(new["remote"]) is not bool:
@@ -255,8 +257,8 @@ class Connections:
         if "channels" in data:
             channels = data["channels"]
             if not (isinstance(channels, list) and channels and all(isinstance(c, str) for c in channels)
-                    and set(channels) <= set(self.channels)):
-                refuse(f"« channels » lists the channels it may serve, among {', '.join(self.channels)}")
+                    and set(channels) <= set(served)):
+                refuse(f"« channels » lists the channels it may serve, among {', '.join(served)}")
             new["channels"] = list(dict.fromkeys(channels))
         models = data.get("models", new["models"])
         if not isinstance(models, dict):
@@ -275,7 +277,7 @@ class Connections:
         new["models"] = {model: {field: value for field, value in change.items() if field != "hidden" or value}
                          for model, change in models.items() if change.get("hidden") or "channels" in change}
         if stored:
-            if data.get("program") in PROGRAMS:
+            if data.get("program") in (*PROGRAMS, *self.kinds):
                 new["program"] = data["program"]
         elif not old or (new["address"], new["remote"]) != (old["address"], old["remote"]):
             new.pop("program", None)  # what answers at another address is asked again
@@ -297,13 +299,13 @@ class Connections:
                      f"a connection « {ident} » exists already: change it, or choose another id")
 
     @staticmethod
-    def address(given):
-        """The address as it is kept: no final slash, and /v1 when no path is given. None: not an address."""
+    def address(given, path):
+        """The address as it is kept: no final slash, and `path` when it has none. None: not an address."""
         try:
             parts = urlsplit(given.strip())
             if (parts.scheme in ("http", "https") and parts.hostname and parts.port != 0
                     and not (parts.username or parts.password or parts.query or parts.fragment)):
-                return f"{parts.scheme}://{parts.netloc}{parts.path.rstrip('/') or '/v1'}"
+                return f"{parts.scheme}://{parts.netloc}{parts.path.rstrip('/') or path}"
         except (AttributeError, ValueError):
             pass
 
@@ -359,7 +361,7 @@ class Connections:
                  for model, entry in seen["models"].items()]
         card = {field: connection[field] for field in FIELDS if field not in ("key", "models")}
         return dict(card, has_key="key" in connection, models=connection["models"],
-                    program=connection.get("program"),  # moawee, lmstudio or openai; None until it has answered
+                    program=connection.get("program"),  # what answers there; None until it has answered
                     ok=seen["ok"], time_ms=seen["ms"], error=seen["error"].body() if seen["error"] else None,
                     found=found)
 
@@ -424,9 +426,9 @@ class Connections:
 
     # --- the programs
 
-    def open(self, connection, path, body=None, mime="application/json", timeout=SHORT, root=None):
+    def open(self, connection, path, body=None, mime="application/json", timeout=SHORT, root=None, headers=()):
         """Sends the program a request, a GET when there is no body, and returns its open answer."""
-        headers = {"Content-Type": mime} if body is not None else {}
+        headers = dict(headers, **({"Content-Type": mime} if body is not None else {}))
         if connection.get("key"):
             headers["Authorization"] = "Bearer " + connection["key"]
         request = urllib.request.Request((root or connection["address"]) + path, data=body, headers=headers)
@@ -449,9 +451,10 @@ class Connections:
     def ask_the_stale(self):
         """Asks again, in the background, each program whose list is old."""
         with self.lock:
-            for ident in self.all():
+            for ident, connection in self.all().items():
                 seen = self.seen.get(ident)
-                if (not seen or time.monotonic() - seen["at"] > FRESH) and ident not in self.asking:
+                fresh = getattr(self.kinds.get(connection["kind"]), "fresh", FRESH) if seen and seen["ok"] else FRESH
+                if (not seen or time.monotonic() - seen["at"] > fresh) and ident not in self.asking:
                     self.asking.add(ident)
                     threading.Thread(target=self.ask, args=(ident,), daemon=True).start()
 
@@ -463,15 +466,20 @@ class Connections:
                 return
             program, start = connection.get("program"), time.monotonic()
             try:
-                data = self.fetch(connection, "/models")
-                ms = round((time.monotonic() - start) * 1000)
-                data = data.get("data") if isinstance(data, dict) else None
-                if not isinstance(data, list):
-                    raise Error(502, "upstream_error", f"{connection['name']}: no model list at "
-                                f"{connection['address']}/models", "upstream_error")
-                if recognise or not program:
-                    program = self.recognise(connection)
-                seen = {"ok": True, "ms": ms, "error": None, "models": self.entries(connection, program, data)}
+                if connection["kind"] in self.kinds:
+                    program, models = connection["kind"], self.described(connection)
+                    ms = round((time.monotonic() - start) * 1000)
+                else:
+                    data = self.fetch(connection, "/models")
+                    ms = round((time.monotonic() - start) * 1000)
+                    data = data.get("data") if isinstance(data, dict) else None
+                    if not isinstance(data, list):
+                        raise Error(502, "upstream_error", f"{connection['name']}: no model list at "
+                                    f"{connection['address']}/models", "upstream_error")
+                    if recognise or not program:
+                        program = self.recognise(connection)
+                    models = self.entries(connection, program, data)
+                seen = {"ok": True, "ms": ms, "error": None, "models": models}
             except Error as error:
                 seen = {"ok": False, "ms": None, "error": error, "models": {}}
             seen["at"] = time.monotonic()
@@ -505,6 +513,15 @@ class Connections:
             except (Error, LookupError, TypeError):
                 pass
         return "openai"
+
+    def described(self, connection):
+        """The models of a program that has a kind of its own."""
+        try:
+            return self.kinds[connection["kind"]].models(self, connection)
+        except (LookupError, TypeError, AttributeError) as error:
+            print(f"connection {connection['id']}: {type(error).__name__}: {error}", flush=True)
+            raise Error(502, "upstream_error", f"{connection['name']}: an answer MoaWee does not understand, "
+                        "another version of the program perhaps", "upstream_error") from None
 
     def entries(self, connection, program, data):
         """The models of a program's list, by name, with what the program says of each."""
