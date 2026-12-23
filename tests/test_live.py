@@ -85,6 +85,36 @@ class Texts(unittest.TestCase):
             text += live.glue(text, part)
         self.assertEqual(text, "Hello. Good day. こんにちは。元気ですか。 Bye.")
 
+    def test_no_capital_in_the_middle_of_a_sentence(self):
+        for language, before, text, after in (
+                # Heard on the Orange Pi, 23 December 2026.
+                ("fr", "Le matin,", "Le jardin est calme", "le jardin est calme"),
+                ("fr", "autour de la grande table", "Pour partager un repas simple", "pour partager un repas simple"),
+                ("fr", "L'après-midi,", "Les enfants jouent", "les enfants jouent"),
+                ("fr-FR", "Je viendrai", "L’après-midi.", "l’après-midi."),
+                ("fr", "Je ne sais pas,", "Est-ce que tu viens ?", "est-ce que tu viens ?"),
+                ("fr", "Demain,", "Peut-être.", "peut-être."), ("fr", "Il va", "À la mer", "à la mer"),
+                ("fr", "Il a dit « oui »", "Et il est parti", "et il est parti"),
+                ("en", "Until then,", "It's fine", "it's fine"), ("en", "We bought", "A small house", "a small house"),
+                ("de", "Ich sehe", "Die Katze", "die Katze"), ("es", "Por la tarde,", "Los niños", "los niños"),
+                ("it", "La mattina", "Nell'orto", "nell'orto"), ("pt", "De manhã,", "O jardim", "o jardim"),
+                ("nl", "Ik zie", "Het huis", "het huis")):
+            self.assertEqual(live.glue(before, text, language), " " + after)
+
+    def test_a_capital_that_may_be_right_is_kept(self):
+        for language, before, text in (
+                ("fr", "Je viens.", "Le jardin"), ("fr", "Tu viens ?", "Oui"), ("fr", "Il a dit : « Non. »", "Et il est parti"),
+                ("fr", "Voici :", "Le jardin"), ("fr", "Bon…", "Le jardin"), ("fr", "J'habite à", "La Rochelle"),
+                ("fr", "Je lis", "L'Équipe"), ("fr", "Avec", "Marie"), ("fr", "Je vois", "Pierre et Paul"),
+                ("fr", "La carte", "SD"), ("fr", "Le code", "LA"), ("fr", "De", "A à Z"), ("fr", "la note", "Enfants"),
+                ("en", "Until then,", "I will wait"), ("en", "Tomorrow", "I'm away"), ("en", "Ask", "Will"),
+                ("en", "We live in", "The Hague"), ("en", "The vitamin", "A"), ("en", "Come on", "Monday"),
+                ("de", "Ich sehe", "Katzen"), ("de", "Kommen", "Sie mit"), ("de", "Ist das", "Ihr Hund"),
+                ("de", "Ich fahre nach", "Den Haag"), ("nl", "Ik ken", "De Vries"),
+                ("pl", "Rano,", "To jest"), ("auto", "Le matin,", "Le jardin"), ("ja", "はい", "OK")):
+            self.assertEqual(live.glue(before, text, language), " " + text)
+        self.assertEqual(live.glue("", "Le jardin", "fr"), "Le jardin")
+
     def test_dots_of_a_breath_are_left_out(self):
         self.assertEqual(live.tidy(" ... and then\n we left. "), "and then we left.")
 
@@ -131,6 +161,24 @@ class Speaking(unittest.TestCase):
         self.assertEqual("".join(e.get("delta", "") for e in events), "<1> <2>")
         self.assertEqual(events[-1], {"type": "transcript.text.done", "text": "<1> <2>", "duration_s": 14.0})
         self.assertEqual(session.follow(number, 0)[0][0][1]["delta"], " <2>")  # taken up where the client left
+
+    def test_a_sentence_goes_on_in_the_preview_the_pieces_and_the_whole(self):
+        for language in ("fr", ""):  # without a language, the model assumes French
+            self.answers = ["Le matin,", "Le jardin est calme", "Le jardin est calme."]
+            session = self.session(partials=True, language=language)
+            session.partials = False
+            session.add(noise(1) + voice(6) + noise(1))
+            self.assertEqual(session.follow(0, 5)[0][0][1]["delta"], "Le matin,")
+            with session.changed:
+                session.partials = True
+            session.add(voice(1.5))
+            (_, event), = session.follow(1, 5)[0]
+            self.assertEqual((event["type"], event["text"]), ("transcript.text.partial", "le jardin est calme"))
+            session.partials = False
+            session.add(voice(4.5) + noise(1))
+            session.close()
+            self.assertEqual(session.result()["text"], "Le matin, le jardin est calme.")
+            self.assertEqual("".join(e.get("delta", "") for e in self.events(session)), "Le matin, le jardin est calme.")
 
     def test_a_preview_comes_first_and_becomes_the_text_when_nothing_more_was_said(self):
         session = self.session(partials=True)

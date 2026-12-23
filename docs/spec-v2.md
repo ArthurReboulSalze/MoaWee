@@ -105,6 +105,11 @@ that were replaced meanwhile are skipped.
 | `transcript.text.done` | `text`, `duration_s` | everything; the stream ends |
 | `error` | `error` | the session has failed; the stream ends |
 
+A model starts each passage with a capital. Where the sentence goes on, the
+server takes it back from small words it knows (in French, English, Spanish,
+Italian, Portuguese, German and Dutch), and leaves any other, which may be a
+name.
+
 A client that ignores partials misses nothing. What to show at any moment is
 the deltas so far, then the last partial if no delta came after it.
 

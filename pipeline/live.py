@@ -173,14 +173,69 @@ def tidy(text):
     return re.sub(r"\s+", " ", re.sub(r"^\s*(\.{3}|…)\s*", "", text)).strip()
 
 
-def glue(before, text):
-    """The text of a passage as it follows what comes before: no space between two Chinese or Japanese ones."""
+# A model starts every passage as a sentence, with a capital. Where the sentence was not over, the capital is
+# taken back from these small words alone: whatever is not here may be a name, and keeps it. So English « I » and
+# « Will », German nouns, « Sie » and « Ihr », « Den » as in Den Haag, and French « A » as in « de A à Z » are left out.
+SMALL = {language: frozenset(words.split()) for language, words in {
+    "fr": "le la les l un une des du de d au aux à ce cet cette ces mon ma mes ton ta tes son sa ses notre nos votre vos "
+          "leur leurs je j tu il elle on nous vous ils elles c s n m t qu me te se lui y en et ou mais donc car ni or que "
+          "qui quand si comme où dont lorsque lorsqu puisque puisqu quoique jusqu jusque parce pour par avec sans sous sur "
+          "dans chez vers entre contre pendant depuis avant après dès malgré selon puis ensuite alors aussi ainsi "
+          "afin est sont était étaient ont avait avaient sera seront ne pas plus moins très bien tout tous toute toutes "
+          "chaque quelque quelques plusieurs aucun aucune peut-être",
+    "en": "the a an this that these those my your his her its our their you he she it we they me him them us and or but so "
+          "because if when while where which who whose whom what how than then as at by for from in into of off on onto "
+          "out over to toward towards under until up upon with without within through between before after during "
+          "since about against is are was were be been has have had does did not no also just only even very there here",
+    "es": "el la los las un una unos unas de del al a mi mis tu tus su sus nuestro nuestra nuestros nuestras este esta "
+          "estos estas ese esa esos esas yo él ella nosotros ellos ellas me te se nos le les lo y e o u pero porque que "
+          "quien cuando si como donde para por con sin sobre entre hasta desde hacia durante antes después es son era "
+          "eran está están ha han no más menos muy también entonces luego pues aunque mientras cada todo toda todos todas",
+    "it": "il lo la i gli le l un uno una del dello della dei degli delle dell di d a al allo alla ai agli alle all da dal "
+          "dalla dai dalle dall in nel nella nei nelle nell su sul sulla sui sulle sull con per tra fra mio mia miei mie "
+          "tuo tua questo questa questi queste quest quello quella quell io tu lui noi voi loro mi ti si ci vi e ed o ma "
+          "perché che chi quando se come dove cui senza sopra sotto durante prima dopo è sono era erano ha hanno non più "
+          "meno molto anche poi quindi mentre ogni tutto tutta tutti tutte c s",
+    "pt": "o a os as um uma uns umas de do da dos das d em no na nos nas ao à aos às por pelo pela pelos pelas para com sem "
+          "sobre entre até desde meu minha meus minhas teu tua seu sua seus suas nosso nossa este esta estes estas esse "
+          "essa esses essas eu ele ela nós eles elas me te se e ou mas porque que quem quando como onde durante antes "
+          "depois é são era eram está estão foi há não mais menos muito também então enquanto cada todo toda todos todas",
+    "de": "der die das des dem ein eine einen einem einer eines mein meine meinen meinem meiner dein deine sein seine "
+          "seinen seinem seiner unser unsere kein keine keinen dieser diese dieses diesen diesem ich du er es wir mich "
+          "mir dich dir ihn ihm uns und oder aber denn sondern weil dass ob wenn als wie wo wer was für mit ohne auf aus "
+          "bei nach von vom zu zum zur im in ins an am um durch gegen über unter vor zwischen seit bis während ist sind "
+          "war waren hat haben hatte wird werden nicht auch noch nur schon sehr so dann doch damit danach bevor nachdem",
+    "nl": "de het een mijn jouw zijn haar ons onze hun dit dat deze die ik je jij hij ze zij wij we jullie me mij hem en of "
+          "maar want dus omdat als toen terwijl wie wat waar hoe dan met zonder voor na naar van uit op aan in om door "
+          "over onder tussen tegen bij tot sinds tijdens is was waren heeft hebben had wordt niet geen ook nog al zeer "
+          "heel daarna",
+}.items()}
+# Those a name may begin with (« La Rochelle », « The Hague », « De Vries »): before another capital they keep theirs.
+OF_NAMES = frozenset("le la les l un une du de des d notre au aux the el los las il lo i gli del della dell di da dal o a os "
+                     "as do dos das het van".split())
+
+
+def glue(before, text, language=""):
+    """The text of a passage as it follows what comes before: no space between two Chinese or Japanese ones, and
+    no capital in the middle of a sentence, where it is sure to be only the passage's own."""
     tight = r"[\u3000-\u30ff\u3400-\u9fff\uff00-\uffef]"
-    return text if not before or re.match(tight, text) and re.search(tight + "$", before) else " " + text
+    if not before or re.match(tight, text) and re.search(tight + "$", before):
+        return text
+    spoken = re.split("[-_]", language.lower())[0]
+    # The sentence goes on: a word, a comma or a semicolon last, inside or outside a quotation.
+    if re.search(r"[\w,;][\s»”\"')\]]*$", before[-20:]):
+        first = re.match(r"((?:Peut-être)|[^\W\d_]+)(['’-]?)(\s*)(.?)", text)
+        word, joined, space, following = first.groups() if first else ("", "", "", "")
+        small = word.lower()
+        if (small in SMALL.get(spoken, ()) and word[1:] == small[1:]
+                and not (following.isupper() and (joined or space and small in OF_NAMES and spoken != "de"))
+                and not (len(word) == 1 and not joined and not following.islower())):
+            text = small[0] + text[1:]
+    return " " + text
 
 
 class Session:
-    def __init__(self, hear, rate=16000, partials=True, gone=lambda session: None, idle=IDLE, paces=None, model=""):
+    def __init__(self, hear, rate=16000, partials=True, gone=lambda session: None, idle=IDLE, paces=None, model="", language=""):
         self.id = secrets.token_urlsafe(18)
         self.hear, self.rate, self.partials, self.gone, self.idle = hear, rate, partials, gone, idle
         self.changed = threading.Condition()
@@ -195,6 +250,7 @@ class Session:
         self.preview = None         # (passage, its text): the last one computed
         self.breath = None          # the same, the last one that ended at a breath
         self.paces, self.model = {} if paces is None else paces, model
+        self.language = language or "fr"  # what the model assumes too
         self.pace = self.paces.get(model, 0.3)  # seconds of work for a second of audio, as last seen
         if model in self.paces:
             self.cutter.hurry(self.pace)
@@ -322,7 +378,7 @@ class Session:
                 if self.waiting[0] is passage:
                     self.waiting.popleft()
                 if text:
-                    piece = glue(self.text, text)
+                    piece = glue(self.text, text, self.language)
                     self.text += piece
                     self.tell("transcript.text.delta", delta=piece, start=passage.start, end=passage.end)
             elif text is not None:
@@ -331,7 +387,7 @@ class Session:
                 if quiet >= BREATH:
                     self.breath = self.preview
                 if changed and self.cutter.number == passage.number:  # else its final text comes next
-                    self.tell("transcript.text.partial", text=text)
+                    self.tell("transcript.text.partial", text=glue(self.text, text, self.language).strip())
         return True
 
     def shorter(self, passage):
@@ -346,7 +402,7 @@ class Session:
             if not self.waiting:  # dropped meanwhile
                 return passage
             self.waiting[0] = rest
-            piece = glue(self.text, text)
+            piece = glue(self.text, text, self.language)
             self.text += piece
             self.breath = None
             self.tell("transcript.text.delta", delta=piece, start=known.start, end=known.end)
@@ -413,7 +469,7 @@ class Sessions:
         with self.lock:
             if sum(not session.over for session in self.open.values()) >= OPEN:
                 raise Error(429, "too_many_sessions", f"{OPEN} sessions are open already: close one")
-            session = Session(hear, rate, partials, self.forget, paces=self.paces, model=model)
+            session = Session(hear, rate, partials, self.forget, paces=self.paces, model=model, language=language)
             self.open[session.id] = session
         return {"id": session.id, "rate": rate, "expires_in_s": session.idle}
 
