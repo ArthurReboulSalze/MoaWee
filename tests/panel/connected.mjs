@@ -146,6 +146,9 @@ verifier("a locked channel does not take a connected model", egal(rapport.verrou
 // A state that is on when a connected model takes the channel can still be switched off
 await poster("PUT", "/api/connexions/lmstudio", { canaux: ["translation", "llm", "tts"], modeles: { "qwen3.5-9b-instruct": { canaux: ["tts"] } } });
 await rafraichir();
+// On a busy machine the state takes a while to come: the controls wait for it, and an answer that comes late is not shown.
+await js(`window.vite = window.fetch; window.fetch = async (u, ...r) => { const lu = await vite(u, ...r);
+  if (String(u).endsWith("/api/etat")) await new Promise(ok => setTimeout(ok, 1200)); return lu; }; rafraichir(); 0`);
 await choisirDans(`${carte("tts")} select`, "@lmstudio/qwen3.5-9b-instruct");
 await clic(`${carte("tts")} .ligne button`); await fini();
 e = await lire();
@@ -156,6 +159,7 @@ await banc("/__vider"); await sansToasts();
 await choisirDans(`${carte("tts")} select`, "piper|pierre");   // back, to another voice than the machine's
 await clic(`${carte("tts")} .ligne button`); await fini();
 e = await lire(); a = await banc("/__actions");
+await js("window.fetch = window.vite; 0");
 verifier("speech back to another voice: null, then the voice command", egal(a.ctl, [["voixctl", "choisir", "pierre"]]) && e.canaux["Text to speech"].puce === "Pierre" && e.canaux["Text to speech"].moteur === "Piper engine" && e.canaux["Text to speech"].via === null, [a.ctl, e.canaux["Text to speech"]]);
 
 // --- 390 px

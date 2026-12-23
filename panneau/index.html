@@ -1005,13 +1005,17 @@ $("proteger").onclick = () => ouvrirPorte("poser");
 $("acces").append(icone("ferme"), el("span", {text:"Password"}));
 $("acces").onclick = () => ouvrirPorte("changer");
 
+let demandes = 0, lue = 0;  // the state is asked for every few seconds and after each change: answers may cross
 async function rafraichir() {
+  const numero = ++demandes;
   let e;
   try {
     const reponse = await demander("/api/etat");
     if (!reponse) return;
     if (!reponse.ok) throw new Error(`HTTP ${reponse.status}`);
     e = await reponse.json();
+    if (numero < lue) return;  // a later question was answered first
+    lue = numero;
   } catch (erreur) {
     $("libre").textContent = "server unreachable";
     $("libre").classList.add("panne");
@@ -1053,9 +1057,10 @@ async function envoyer(corps, c) {
   } catch (erreur) {
     toast("Server unreachable: " + erreur.message, true);
   } finally {
+    // The controls come back with what the change did, not with what was there before it.
+    await rafraichir();
     if (c) c.racine.classList.remove("attente");
     geler(false);
-    rafraichir();
   }
 }
 
@@ -1126,10 +1131,8 @@ async function changerConnexion(methode, chemin, corps, apres) {
     r = {ok:false, sortie:"Server unreachable: " + erreur.message};
   }
   apres(r);
+  await Promise.all([rafraichirConnexions(), rafraichirMachines(), rafraichir()]);
   geler(false);
-  rafraichirConnexions();
-  rafraichirMachines();
-  rafraichir();
 }
 
 function tester(k) {
