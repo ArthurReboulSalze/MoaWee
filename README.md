@@ -126,9 +126,9 @@ when the gateway starts; everything else when it is asked for.
 
 ## On Windows
 
-No engine has been tried on Windows yet, but the gateway and the
-administration page run there and serve the models of programs already
-installed, through connections (Python 3.9 or later, nothing to install):
+The gateway and the administration page run on Windows and serve the models
+of programs already installed, through connections (Python 3.9 or later,
+nothing to install):
 
     python pipeline\passerelle.py
     python panneau\serveur.py
@@ -142,6 +142,18 @@ channels for pictures, videos, music and sound effects, which work as jobs:
 start one, follow its progress, fetch the file. These three connections are
 tested against programs that imitate them, not yet with the real ones. See
 [docs/spec-v2.md](docs/spec-v2.md), "Jobs".
+
+MoaWee can also run its own text engine there, llama.cpp's `llama-server`
+(LM Studio comes with one, under `.lmstudio\extensions\backends`). Put the
+model in `plamo\models` or `chat\models` of your user folder, give the place
+of the program in `.config\moawee\machine.json`, and set `MOAWEE_PILOTE=1`:
+
+    {"llama_server": "C:/path/to/llama-server.exe"}
+
+Tried on 23 December 2026 with PLaMo 3 Translate 0.8B, on the processor
+alone, 4 threads: loaded in 2.8 s, a sentence translated in 0.2 to 0.5 s,
+708 MB of memory. MoaWee's own speech engines (dictation and voice) have not
+been tried on Windows yet, nor has a graphics card.
 
 ## Connecting a program
 

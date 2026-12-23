@@ -182,7 +182,7 @@ class Password(unittest.TestCase):
         return status, answer, (cookie or "").split(";")[0]
 
     def test_without_a_password_nothing_changes(self):
-        self.assertEqual(self.ask("GET", "/api/access")[1], {"password": False, "open": True})
+        self.assertEqual(self.ask("GET", "/api/access")[1], {"password": False, "open": True, "network": False})
         self.assertEqual(self.ask("GET", "/api/etat")[:2], (200, {"etat": "vu"}))
         self.assertEqual(self.ask("POST", "/api/action", {"service": "chat", "action": "on"})[0], 200)
         self.assertEqual(self.ask("POST", "/api/access/login", {"password": "whatever"})[1]["code"], "no_password")
@@ -199,7 +199,7 @@ class Password(unittest.TestCase):
         self.assertEqual(self.ask("GET", "/api/etat", Cookie=cookie)[0], 200)
         self.assertEqual(self.ask("GET", "/api/etat", Cookie=cookie + "x")[0], 401)
         self.assertEqual(self.ask("GET", "/health")[0], 200)
-        self.assertEqual(self.ask("GET", "/api/access")[1], {"password": True, "open": False})
+        self.assertEqual(self.ask("GET", "/api/access")[1], {"password": True, "open": False, "network": False})
         kept = self.file.read_text(encoding="utf-8")
         self.assertNotIn("correct horse", kept)
         self.assertNotIn(cookie.partition("=")[2], kept)

@@ -90,7 +90,10 @@ class Processes(unittest.TestCase):
         self.launcher.run("start", "voix.service")
         self.ask("voix.service")
         port = self.launcher.log("voix.service").read_text().split()[1]
+        if launcher.WINDOWS or Path("/proc/self/status").exists():  # two interpreters, more than 5 MB each
+            self.assertGreater(self.launcher.memory("voix.service"), 10)
         self.launcher.run("stop", "voix.service")
+        self.assertIsNone(self.launcher.memory("voix.service"))
         until(lambda: self.gone(port))
 
     def test_a_killed_gateway_leaves_no_engine(self):

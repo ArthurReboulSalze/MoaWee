@@ -280,7 +280,7 @@
 </header>
 
 <main class="large">
-  <p class="note" id="sansmotdepasse" hidden>No password is set: anyone on your network can use this page.
+  <p class="note" id="sansmotdepasse" hidden><span></span>
     <button type="button" id="proteger">Set a password</button></p>
   <section aria-labelledby="t-machine">
     <div class="entete"><h2 id="t-machine">Machine</h2><span class="doux" id="maj"></span></div>
@@ -917,6 +917,7 @@ function afficher(e) {
 // then stops asking, and shows the form. The session is a cookie this script cannot read.
 
 let ferme = false;       // a session is needed, and there is none
+let surReseau = true;   // does the page answer other machines too?
 let protege = null;      // is a password set? null until the server has said
 let mode = "entrer";     // what the form does: "entrer", "poser" or "changer"
 
@@ -950,6 +951,7 @@ function ouvrirPorte(quoi) {
 
 function afficherAcces() {
   $("sansmotdepasse").hidden = protege !== false;
+  $("sansmotdepasse").firstChild.textContent = `No password is set: anyone ${surReseau ? "on your network" : "who uses this computer"} can use this page. `;
   $("acces").hidden = ferme || !protege;
   document.querySelector("main").inert = ferme;
 }
@@ -958,6 +960,7 @@ async function lireAcces() {
   try {
     const a = await (await fetch("/api/access")).json();
     protege = a.password;
+    surReseau = a.network !== false;
     ferme = !a.open;
   } catch { return; }   // the server is unreachable: rafraichir says so
   afficherAcces();
