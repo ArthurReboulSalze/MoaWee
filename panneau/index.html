@@ -119,7 +119,8 @@
   .badge { display:flex; color:var(--rose); }
   .badge .icone { width:17px; height:17px; }
   /* The controls of a channel: power, restart, lock, keep warm */
-  .commandes { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:8px; }
+  .commandes { display:grid; grid-template-columns:repeat(5,minmax(0,1fr)); gap:8px; }
+  .commandes.quatre { grid-template-columns:repeat(4,minmax(0,1fr)); }
   .cmd { display:flex; flex-direction:column; align-items:center; justify-content:center; gap:5px;
          min-height:60px; padding:8px 4px; font-size:12.5px; line-height:1.2; }
   .cmd.marche .icone { color:var(--vert); }
@@ -154,6 +155,10 @@
   .confies .nom { flex:1; min-width:200px; overflow-wrap:anywhere; }
   .confies .nom small { display:block; color:var(--doux); }
   .confies .puce { white-space:nowrap; }
+  .confies .reglages { flex-basis:100%; display:flex; flex-direction:column; gap:10px; border-top:1px solid var(--bord);
+                       padding-top:12px; margin-top:2px; }
+  .confies .badge .icone { width:15px; height:15px; }
+  .trouvees { display:flex; flex-direction:column; gap:10px; }
   .code { font:700 26px/1.3 ui-monospace, Consolas, monospace; letter-spacing:.06em; text-align:center; user-select:all;
           background:var(--creux); border:1px solid var(--bord); border-radius:10px; padding:14px 8px; overflow-wrap:anywhere; }
   .muet .etat { color:var(--ambre); border-color:rgba(210,153,34,.5); }
@@ -402,7 +407,12 @@
 <dialog id="d-code" aria-labelledby="c-titre">
   <div class="fiche">
     <header><h3 id="c-titre">Add a machine</h3></header>
-    <p>On the other machine, open MoaWee's administration page, choose <b>Join another machine</b>, and give this code:</p>
+    <div class="trouvees"><b>Found on your network</b>
+      <ul class="confies" id="c-trouvees"></ul>
+      <p class="doux" id="c-aucune">None yet. A machine shows up here within seconds once its own page says that another
+        machine may manage it.</p></div>
+    <p class="alerte" id="c-ouverte" hidden>This page has no password: anybody on your network can add a machine too, and a machine that is added hears what it is given to do.</p>
+    <p><b>Or with a code.</b> On the other machine, open MoaWee's administration page, choose <b>Join another machine</b>, and give this code:</p>
     <p class="code" id="c-code"></p>
     <p class="doux" id="c-aide"></p>
     <footer><button type="button" id="c-fermer">Close</button></footer>
@@ -425,6 +435,16 @@
       <label class="option"><input type="radio" name="m-repli" value="non"><span><b>The request is refused</b>
         <small>This machine never loads the model.</small></span></label>
     </fieldset>
+    <fieldset class="champ" id="m-accueil-l"><legend>Another MoaWee on your network may manage this machine</legend>
+      <label class="option"><input type="radio" name="m-accueil" value="off"><span><b>Only with a code</b>
+        <small>Somebody comes here and gives the code of the other machine.</small></span></label>
+      <label class="option"><input type="radio" name="m-accueil" value="open"><span><b>Yes, without a password</b>
+        <small>One click there is enough, for anybody on your network.</small></span></label>
+      <label class="option"><input type="radio" name="m-accueil" value="password"><span><b>Yes, with a password</b>
+        <small>It is asked once, on the other machine.</small></span></label>
+    </fieldset>
+    <label class="champ" id="m-passe-l"><b id="m-passe-titre">Password</b>
+      <input type="password" id="m-passe" maxlength="200" autocomplete="off"></label>
     <p class="alerte" id="m-erreur" role="alert" hidden></p>
     <footer><button type="button" id="m-annuler">Cancel</button>
       <button class="primaire" type="submit" id="m-valider"></button></footer>
@@ -454,6 +474,10 @@ const TRAITS = {
     '<path class="trou" d="M12 15v2"/>',
   flamme: '<path class="plein" d="M12 3c1 3.5 5.5 6 5.5 11a5.5 5.5 0 0 1-11 0c0-2 1-3.5 2-4.5.3 1.5 1 2.3 1.8 2.5C10 9 10.5 5.5 12 3z"/>' +
     '<path class="trou" d="M12 19.3a2.2 2.2 0 0 0 2.2-2.2c0-1.2-1-2.2-2.2-3.6-1.2 1.4-2.2 2.4-2.2 3.6a2.2 2.2 0 0 0 2.2 2.2z"/>',
+  porte: '<path d="M6 21V4h12v17"/><path d="M3 21h18"/><path d="M14.5 12v1.5"/>',
+  sens: '<circle cx="12" cy="12" r="8.5"/><path d="M5.5 12h13" stroke-width="3"/>',
+  curseurs: '<path d="M4 7h9"/><path d="M17 7h3"/><path d="M4 17h3"/><path d="M11 17h9"/><circle cx="15" cy="7" r="2"/>' +
+    '<circle cx="9" cy="17" r="2"/>',
   prise: '<path d="M9 3v5"/><path d="M15 3v5"/><path d="M6.5 8h11v3.5a5.5 5.5 0 0 1-11 0z"/><path d="M12 17v4"/>',
   plus: '<path d="M12 5v14"/><path d="M5 12h14"/>',
   pouls: '<path d="M3 12h4l2.5-7 5 14 2.5-7h4"/>',
@@ -602,11 +626,12 @@ function carte(id, s) {
   c.relance = commande(() => agir(c, "redemarrer"));
   c.verrou = commande(() => basculer(c, "verrou"));
   c.arme = commande(() => basculer(c, "arme"));
+  c.ferme = commande(() => basculer(c, "ferme"));
   c.racine = el("article", {class:"carte canal"}, tete,
     el("dl", {class:"faits"},
       el("div", {}, el("dt", {text:"Memory"}), c.memoire),
       el("div", {}, el("dt", {text:"Loaded"}), c.demarrage)),
-    c.modele, el("div", {class:"commandes", role:"group", "aria-label":"Controls"}, c.marche, c.relance, c.verrou, c.arme));
+    c.modele, el("div", {class:"commandes", role:"group", "aria-label":"Controls"}, c.marche, c.relance, c.verrou, c.arme, c.ferme));
   return c;
 }
 
@@ -785,7 +810,7 @@ function afficherCanal(c, s, e) {
   if (service) {
     c.racine.classList.add("connu");
     c.racine.classList.toggle("marche", s.actif);
-    c.etat.textContent = attente ? "working…" : via ? "connected" : s.actif ? "running" : "stopped";
+    c.etat.textContent = attente ? "working…" : s.ferme ? "closed" : via ? "connected" : s.actif ? "running" : "stopped";
     c.verrouille.hidden = !s.verrou;
     c.garde.hidden = !s.arme;
     c.memoire.textContent = s.rss ? mb(s.rss) : "—";
@@ -799,9 +824,14 @@ function afficherCanal(c, s, e) {
     const sans = e.etats ? "" : e.passerelle === "absente" ? "The gateway is not answering" : "Needs a newer gateway";
     // Served by another program: the machine's own engine is not what answers, so starting, restarting,
     // locking or keeping it warm would do nothing for the channel. What is on can still be switched off.
-    const ailleurs = via ? `${s.nom} is served by ${via.titre}, ${autre(via)}: this machine's own engine is not in use.` : "";
-    const rienATenir = via ? `${s.nom} is served by ${via.titre}, ${autre(via)}: ${aQui(via)} does not hold its model, ` +
-      "so there is nothing to lock or keep warm." : "";
+    const clos = s.ferme ? `${s.nom} is closed: open it first.` : "";
+    const ailleurs = clos || !via ? clos : `${s.nom} is served by ${via.titre}, ${autre(via)}: this machine's own engine is not in use.`;
+    const rienATenir = clos || !via ? clos : `${s.nom} is served by ${via.titre}, ${autre(via)}: ${aQui(via)} does not hold its model, ` +
+      "so there is nothing to lock or keep warm.";
+    regler(c.ferme, {icone:s.ferme ? "sens" : "porte", texte:s.ferme ? "Open" : "Close", nom:`${s.ferme ? "Open" : "Close"} ${s.nom}`,
+      presse:s.ferme, raison:sans || (!s.ferme && s.verrou ? `${s.nom} is locked: unlock it before closing it.` : ""),
+      bulle:s.ferme ? "Closed: its requests are refused and it holds no memory. Click to open it."
+        : "Close: unload it and refuse its requests, until you open it again."});
     regler(c.marche, {icone:"marche", texte:s.actif ? "Stop" : "Start", nom:`${s.actif ? "Stop" : "Start"} ${s.nom}`,
       classe:s.actif ? "marche" : "arret",
       bulle:!s.actif ? "Stopped. Start it now." : via ? `Running, though ${via.titre} serves the channel. Stop it to free its memory.`
@@ -1048,7 +1078,7 @@ function geler(oui) {
 }
 
 // Every action on a channel goes through here: {service, action}, {service:"tout", action},
-// {canal, modele[, voix]}, {canal, verrou} or {canal, arme}. "modele" is one of the machine's own or a
+// {canal, modele[, voix]}, {canal, verrou}, {canal, arme} or {canal, ferme}. "modele" is one of the machine's own or a
 // connected model ("<connection>/<model>"); choosing one of the machine's own takes the channel back
 // from a connected one. The answer's sentence is shown as it is: a refusal of the gateway comes in
 // its own words, with its memory figures.
@@ -1431,8 +1461,20 @@ function ouvrirMachine(o, faire) {
   $("m-titre").textContent = o.titre;
   $("m-aide").textContent = o.aide || "";
   $("m-aide").hidden = !o.aide;
-  for (const champ of ["code", "adresse", "nom", "repli"]) $(`m-${champ}-l`).hidden = !(champ in o);
+  for (const champ of ["code", "adresse", "nom", "repli", "passe", "accueil"]) $(`m-${champ}-l`).hidden = !(champ in o);
+  for (const champ of ["code", "adresse", "nom", "passe"]) $(`m-${champ}`).value = "";
   for (const champ of ["code", "adresse", "nom"]) $(`m-${champ}`).value = o[champ] || "";
+  $("m-passe-titre").textContent = o.passe || "";
+  $("m-passe").required = "passe" in o;
+  document.querySelectorAll("[name=m-accueil]").forEach(r => {
+    r.checked = r.value === o.accueil;
+    r.onchange = () => {  // its own password is asked for with the choice that needs one
+      const avec = $("m-form").elements["m-accueil"].value === "password";
+      $("m-passe-l").hidden = !avec;
+      $("m-passe").required = avec;
+    };
+  });
+  if ("accueil" in o) document.querySelector("[name=m-accueil]").onchange();
   $("m-code").required = "code" in o;
   $("m-nom").required = "nom" in o && !("code" in o);
   $("m-nom-aide").textContent = "code" in o ? "optional: how the other one shows this machine" : "";
@@ -1444,7 +1486,7 @@ function ouvrirMachine(o, faire) {
     ev.preventDefault();
     const repli = document.querySelector("[name=m-repli]:checked");
     faire({code:$("m-code").value.trim(), adresse:$("m-adresse").value.trim(), nom:$("m-nom").value.trim(),
-      repli:repli && repli.value === "oui"});
+      repli:repli && repli.value === "oui", passe:$("m-passe").value, accueil:$("m-form").elements["m-accueil"].value});
   };
   $("d-machine").showModal();
 }
@@ -1462,11 +1504,42 @@ function envoyerMachine(methode, chemin, corps) {
   });
 }
 
-// A machine is let in only once the page has a password.
-function avecMotDePasse(faire) {
-  if (reseau && reseau.protected) return faire();
-  toast("Set a password for this page first: without one, anybody on your network could let a machine in.", true);
-  ouvrirPorte("poser");
+// The machines at home that allow another one to manage them, each with its button.
+const trouvees = () => (reseau.detected || []).filter(d => d.id && d.adoption);
+
+function prendre(d) {
+  const nom = d.name || "that machine", chemin = `/api/machines/${encodeURIComponent(d.id)}/accept`;
+  $("d-code").close();
+  if (d.adoption !== "password") {
+    toast(`Asking ${nom}…`);
+    return changerConnexion("POST", chemin, {}, r => toast(r.sortie, !r.ok));
+  }
+  ouvrirMachine({titre:`Add ${nom}`, valider:"Add", passe:`Password of ${nom}`,
+    aide:"The one chosen on that machine, to let another one manage it."}, donne => envoyerMachine("POST", chemin, {password:donne.passe}));
+}
+
+const boutonPrendre = (d, ou) => outil("plus", "Add", {"data-cle":`prendre:${ou}:${d.id}`, "aria-label":`Add ${d.name || "this machine"}`}, () => prendre(d));
+
+function listerTrouvees() {
+  const la = trouvees();
+  $("c-aucune").hidden = la.length > 0;
+  $("c-ouverte").hidden = reseau.protected;
+  const vues = JSON.stringify(la);
+  if ($("c-trouvees").vues === vues) return;
+  $("c-trouvees").vues = vues;
+  $("c-trouvees").replaceChildren(...la.map(d => el("li", {}, el("span", {class:"nom"}, el("b", {text:d.name || "A machine"}),
+    el("small", {text:[d.address, d.adoption === "password" ? "asks for its password" : ""].filter(Boolean).join(" · ")})), boutonPrendre(d, "code"))));
+}
+
+// May another machine manage this one? Kept by the gateway; the password itself is never kept.
+const ACCUEILS = {off:"Another machine needs a code to manage this one.",
+  open:"Any MoaWee on your network may manage this machine, without a password.",
+  password:"A MoaWee on your network that knows this machine's password may manage it."};
+
+function reglerAccueil() {
+  ouvrirMachine({titre:"Managing this machine", valider:"Save", accueil:reseau.adoption, passe:"Password for the other machine",
+    aide:"The machine that manages this one sends it work, and may load, change or close its channels."}, donne =>
+    envoyerMachine("POST", "/api/machines/adoption", {mode:donne.accueil, ...(donne.accueil === "password" ? {password:donne.passe} : {})}));
 }
 
 function donnerUnCode() {
@@ -1475,6 +1548,7 @@ function donnerUnCode() {
     $("c-code").textContent = r.code;
     $("c-aide").textContent = `It works once, for ${n(Math.round(r.expires_in_s / 60))} minutes. If the other machine does not find this ` +
       `one, give it this address too: ${location.hostname}. This window closes when it has joined.`;
+    listerTrouvees();
     $("d-code").showModal();
   });
 }
@@ -1488,25 +1562,80 @@ function confier(m, canal) {
     ...(ici ? {repli:`When ${m.name} is away`} : {})}, donne => envoi(ici ? donne.repli : false));
 }
 
+// The settings of a channel on another machine: the same as here, sent through this one. Which are unfolded.
+const deplies = new Set();
+
+function reglagesCanal(m, canal, un) {
+  const envoyer = corps => changerConnexion("PUT", `${adresseMachine(m)}/channels/${encodeURIComponent(canal.id)}`, corps, r => {
+    toast(r.sortie, !r.ok);
+    rafraichirMachines();
+  });
+  const loin = m.online ? "" : `${m.name} is away.`, clos = canal.off ? `${canal.name} is closed there: open it first.` : "";
+  const relie = canal.connected ? `Another program serves ${canal.name} on ${m.name}: there is nothing to load or lock.` : "";
+  const bouton = (quoi, o) => {
+    const b = commande(() => envoyer(o.corps));
+    regler(b, {...o, raison:loin || o.raison});
+    b.dataset.cle = `${quoi}:${m.id}:${canal.id}`;
+    return b;
+  };
+  const boite = el("div", {class:"reglages"});
+  if (canal.own.length > 1 && !loin) {
+    const choix = el("select", {"aria-label":`Model of ${canal.name} on ${m.name}`, "data-cle":`modele:${m.id}:${canal.id}`},
+      ...canal.own.map(id => el("option", {value:id, text:nomDuModele(id)})));
+    if (canal.own.includes(canal.model)) choix.value = canal.model;
+    const valider = el("button", {class:"primaire", text:"Choose", type:"button", "data-cle":`choisir:${m.id}:${canal.id}`});
+    valider.onclick = () => choix.value === canal.model ? toast(`${nomDuModele(canal.model)} is already the model of ${canal.name} there.`)
+      : envoyer({model:choix.value});
+    boite.append(el("div", {class:"ligne"}, choix, valider));
+  }
+  const verrou = canal.locked ? `${canal.name} is locked there: unlock it first.` : "";
+  boite.append(el("div", {class:"commandes quatre", role:"group", "aria-label":`${canal.name} on ${m.name}`},
+    bouton("charger", {icone:"marche", texte:canal.loaded ? "Unload" : "Load", nom:`${canal.loaded ? "Unload" : "Load"} ${canal.name} on ${m.name}`,
+      classe:canal.loaded ? "marche" : "arret", corps:{loaded:!canal.loaded},
+      raison:relie || clos || (!canal.managed ? `${m.name} does not start this engine itself.` : "") || (canal.loaded ? verrou : ""),
+      bulle:canal.loaded ? "Free its memory. The next request loads it again." : "Load it now."}),
+    bouton("verrouiller", {icone:canal.locked ? "ferme" : "ouvert", texte:"Lock", nom:`Lock ${canal.name} on ${m.name}`, presse:canal.locked,
+      corps:{locked:!canal.locked}, raison:canal.locked ? "" : relie || clos, bulle:canal.locked ? "Locked. Click to unlock."
+        : "Never unload it to make room for another."}),
+    bouton("garder", {icone:"flamme", texte:"Keep warm", nom:`Keep ${canal.name} warm on ${m.name}`, presse:canal.warm,
+      corps:{warm:!canal.warm}, raison:canal.warm ? "" : relie || clos, bulle:canal.warm ? "Kept warm. Click to switch off."
+        : "Load it when that machine starts, and again whenever it fits."}),
+    bouton("fermer", {icone:canal.off ? "sens" : "porte", texte:canal.off ? "Open" : "Close", nom:`${canal.off ? "Open" : "Close"} ${canal.name} on ${m.name}`,
+      presse:canal.off, corps:{off:!canal.off}, raison:canal.off ? "" : verrou,
+      bulle:canal.off ? "Closed: it holds no memory and serves nothing. Click to open it." : "Unload it, and send it nothing until you open it again."})));
+  if (canal.off && un) boite.append(el("p", {class:"doux", text:un.fallback ? `This machine does the work of ${canal.name} meanwhile.`
+    : `Requests for ${nomDuModele(canal.model)} are refused meanwhile: open it, or take it back.`}));
+  return boite;
+}
+
 function carteMachine(m) {
   const etat = m.online ? "online" + (m.rtt_ms === null ? "" : ` · ${n(Math.max(1, Math.round(m.rtt_ms)))} ms`)
     : m.last_seen_s === null ? "away" : `away for ${depuis(m.last_seen_s)}`;
   const quoi = [SYSTEMES[m.os] || m.os, m.cores ? pluriel(m.cores, "core") : ""].filter(Boolean).join(" · ");
+  // The load says how many cores are asked for: above their number, work waits.
+  const charge = m.load === null || !m.cores ? [] : [`${n(Math.round(100 * m.load / m.cores))}%` + (m.load > m.cores ? " · overloaded" : "")];
   const fait = (titre, valeur) => el("div", {}, el("dt", {text:titre}), el("dd", {text:valeur}));
   const lignes = m.channels.map(canal => {
     const un = reseau.assigned.find(a => a.node === m.id && a.model === canal.model);
     const nom = nomDuModele(canal.model), mesures = mesureDite(canal.measured).replace(" here", "");
     const texte = el("span", {class:"nom"}, el("b", {text:canal.name}), document.createTextNode(` · ${nom}`),
       // Its machine says what it holds every 10 s: just after the choice, nothing is claimed.
-      el("small", {text:[canal.loaded ? "in memory" : un ? "" : "not loaded", mesures,
+      el("small", {text:[canal.off ? "closed" : canal.loaded ? "in memory" : un ? "" : "not loaded", canal.locked ? "locked" : "", mesures,
         un ? (un.fallback ? "this machine takes over while it is away" : "refused while it is away") : ""].filter(Boolean).join(" · ")}));
     const bouton = un
       ? outil("relance", "Take it back", {"data-cle":`rendre:${m.id}:${canal.id}`, "aria-label":`Take ${nom} back from ${m.name}`},
           () => changerConnexion("PUT", "/api/placement", {model:canal.model, node:null}, r => toast(r.sortie, !r.ok)))
       : outil("prise", "Use it there", {"data-cle":`confier:${m.id}:${canal.id}`, "aria-label":`Use ${nom} on ${m.name}`,
           title:m.online ? `Requests for ${canal.name} go to ${m.name}` : `${m.name} is away`}, () => confier(m, canal));
-    bouton.absente = !un && !m.online;
-    return el("li", {}, texte, ...(un ? [el("span", {class:"puce", text:"in use"})] : []), bouton);
+    bouton.absente = !un && (!m.online || canal.off);
+    const cle = `${m.id}:${canal.id}`, ouvert = deplies.has(cle);
+    const plus = outil("curseurs", "Settings", {"data-cle":`regler:${cle}`, "aria-expanded":String(ouvert),
+      "aria-label":`Settings of ${canal.name} on ${m.name}`}, () => {
+      if (!deplies.delete(cle)) deplies.add(cle);
+      afficherMachines(true);
+    });
+    return el("li", {}, texte, ...(un ? [el("span", {class:"puce", text:"in use"})] : []), plus, bouton,
+      ...(ouvert ? [reglagesCanal(m, canal, un)] : []));
   });
   return el("article", {class:"carte connexion" + (m.online ? " repond" : " muet"), "data-id":m.id},
     el("header", {}, el("span", {class:"point"}), el("h3", {text:m.name}), ...(quoi ? [el("span", {class:"moteur", text:quoi})] : []),
@@ -1517,11 +1646,11 @@ function carteMachine(m) {
             envoyerMachine("PUT", adresseMachine(m), {name:donne.nom}))),
         outil("corbeille", "Remove", {"data-cle":`oter:${m.id}`, "aria-label":`Remove ${m.name}`}, () =>
           poserQuestion(`Remove ${m.name}?`, "Its key stops working at once, and this machine serves its own models again. " +
-            "It can join again with a new code.", "Remove", () =>
+            "It can be added again.", "Remove", () =>
             changerConnexion("DELETE", adresseMachine(m), undefined, r => toast(r.sortie, !r.ok)))))),
     el("dl", {class:"faits k"},
       fait("Memory free", m.memory_mb ? `${n(m.memory_free_mb || 0)} of ${mb(m.memory_mb)}` : "—"),
-      fait("Requests now", n(m.requests || 0)), fait("Joined", m.joined || "—")),
+      ...charge.map(texte => fait("Processor load", texte)), fait("Requests now", n(m.requests || 0)), fait("Joined", m.joined || "—")),
     lignes.length ? el("ul", {class:"confies"}, ...lignes) : el("p", {class:"doux", text:"It serves no channel."}));
 }
 
@@ -1541,8 +1670,18 @@ function autresMachines() {
   for (const a of reseau.asking)
     cartes.push(el("article", {class:"carte connexion muet"},
       el("header", {}, el("span", {class:"point"}), el("h3", {text:a.name || "A machine"}), el("span", {class:"etat", text:"asks to join"}),
-        el("div", {class:"outils"}, outil("plus", "Let it in", {"data-cle":`accepter:${a.id}`}, () => avecMotDePasse(() =>
-          changerConnexion("POST", `/api/machines/${encodeURIComponent(a.id)}/accept`, {}, r => toast(r.sortie, !r.ok))))))));
+        el("div", {class:"outils"}, outil("plus", "Let it in", {"data-cle":`accepter:${a.id}`}, () =>
+          changerConnexion("POST", `/api/machines/${encodeURIComponent(a.id)}/accept`, {}, r => toast(r.sortie, !r.ok)))))));
+  for (const d of trouvees())
+    cartes.push(el("article", {class:"carte connexion muet"},
+      el("header", {}, el("span", {class:"point"}), el("h3", {text:d.name || "A machine"}), el("span", {class:"etat", text:"found on your network"}),
+        el("div", {class:"outils"}, boutonPrendre(d, "carte"))),
+      el("p", {class:"doux", text:"It lets another machine manage it" + (d.adoption === "password" ? ", with its password." : ".")})));
+  if (reseau.adoption && reseau.role !== "host")
+    cartes.push(el("article", {class:"carte connexion"},
+      el("header", {}, el("h3", {text:"Managing this machine"}),
+        el("div", {class:"outils"}, outil("crayon", "Change", {"data-cle":"accueil", "aria-label":"Change who may manage this machine"}, reglerAccueil))),
+      el("p", {class:"doux", text:ACCUEILS[reseau.adoption] || ""})));
   return cartes;
 }
 
@@ -1560,10 +1699,11 @@ function afficherMachines(force) {
   $("m-ajouter").hidden = !ok || !!reseau.host;
   $("m-rejoindre").hidden = !ok || reseau.role !== "standalone";
   $("m-ajouter").disabled = $("m-rejoindre").disabled = occupe;
+  if ($("d-code").open) listerTrouvees();
   const la = reseau.machines.filter(m => m.online).length;
   $("reliees").textContent = reseau.machines.length ? `${n(la)} of ${n(reseau.machines.length)} online` : "";
   const cartes = ok ? [...autresMachines(), ...reseau.machines.map(carteMachine)] : [];
-  if (ok && !cartes.length) cartes.push(el("div", {class:"carte sansrien"}, el("p", {text:"This machine works alone."})));
+  if (ok && !reseau.host && !reseau.machines.length) cartes.unshift(el("div", {class:"carte sansrien"}, el("p", {text:"This machine works alone."})));
   $("machines").replaceChildren(...cartes);
   $("machines").querySelectorAll("button").forEach(b => b.disabled = occupe || b.absente === true);
   if (cle) {
@@ -1575,10 +1715,10 @@ function afficherMachines(force) {
 function construireMachines() {
   $("m-ajouter").prepend(icone("plus"));
   $("m-rejoindre").prepend(icone("prise"));
-  $("m-ajouter").onclick = () => avecMotDePasse(donnerUnCode);
-  $("m-rejoindre").onclick = () => avecMotDePasse(() => ouvrirMachine({titre:"Join another machine", valider:"Join", code:"", adresse:"", nom:"",
+  $("m-ajouter").onclick = donnerUnCode;
+  $("m-rejoindre").onclick = () => ouvrirMachine({titre:"Join another machine", valider:"Join", code:"", adresse:"", nom:"",
     aide:"This machine will do part of the other one's work. On the other one, choose Add a machine to get a code."}, donne =>
-    envoyerMachine("POST", "/api/machines/join", {code:donne.code, address:donne.adresse, name:donne.nom})));
+    envoyerMachine("POST", "/api/machines/join", {code:donne.code, address:donne.adresse, name:donne.nom}));
   $("m-annuler").onclick = () => $("d-machine").close();
   $("c-fermer").onclick = () => $("d-code").close();
   $("d-code").addEventListener("close", () => { $("c-code").textContent = ""; });

@@ -113,13 +113,36 @@ class MachinesOfTheNetwork(unittest.TestCase):
             with self.assertRaises(ValueError):  # what happens when it is away is never guessed
                 self.machines.change("PUT", ["placement"], lambda: wrong)
 
-    def test_nobody_is_let_in_without_a_password(self):
-        self.password = False
-        for path in (["code"], ["join"], ["a70", "accept"]):
-            self.assertEqual(self.machines.change("POST", ["machines", *path], dict)["code"], "password_first")
-        self.assertEqual(self.sent, [])
-        self.password = True
+    def test_the_owner_decides_whether_a_password_is_needed(self):
+        self.password = False  # said by the page, not imposed
+        self.host([])
+        self.assertFalse(self.machines.read()["protected"])
         self.assertEqual(self.machines.change("POST", ["machines", "code"], dict)["code"], "AAAA-BBBB-CCCC")
+        change = lambda data: self.machines.change("POST", ["machines", "adoption"], lambda: data)  # noqa: E731
+        self.assertTrue(change({"mode": "open", "password": "left over"})["ok"])
+        self.assertEqual(self.sent[-1], ("PUT", "/network", {"adoption": "open"}))
+        change({"mode": "password", "password": "blue garden"})
+        self.assertEqual(self.sent[-1][2], {"adoption": "password", "adoption_password": "blue garden"})
+        with self.assertRaises(ValueError):
+            change({"mode": "yes"})
+        self.machines.change("POST", ["machines", "a1b2", "accept"], lambda: {"password": "blue garden"})
+        self.assertEqual(self.sent[-1], ("POST", "/nodes/a1b2/accept", {"password": "blue garden"}))
+
+    def test_a_channel_of_another_machine_is_set_from_here(self):
+        change = lambda **data: self.machines.change("PUT", ["machines", "a70", "channels", "llm"], lambda: data)  # noqa: E731
+        self.host([])
+        self.assertEqual(change(off=True)["sortie"], "llm is closed on Galaxy.")
+        self.assertEqual(self.sent[-1], ("PUT", "/nodes/a70/channels/llm", {"off": True}))
+        self.assertTrue(change(model="big")["ok"])
+        for wrong in ({}, {"off": 1}, {"off": True, "warm": True}, {"restart": True}, {"model": None}):
+            with self.assertRaises(ValueError):
+                change(**wrong)
+        # The model this machine counts on there is not changed behind its back.
+        self.host([{"model": "small", "node": "a70", "fallback": True}])
+        count = len(self.sent)
+        self.assertFalse(change(model="big")["ok"])
+        self.assertEqual(len(self.sent), count)
+        self.assertTrue(change(loaded=False)["ok"])
 
     def test_names_stay_inside_their_route(self):
         self.machines.change("DELETE", ["machines", "../keys/1"], dict)

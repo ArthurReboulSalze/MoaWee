@@ -148,6 +148,8 @@ Windows PC that joins needs no opening in its firewall.
 - **Detected is not accepted.** Any device on the network can announce
   anything. The host sends no request to a detected node, and a node obeys no
   host it merely hears. Only pairing creates trust.
+- A machine whose owner allows it to be taken asks again every 5 s, and says
+  so in its question: see [Adoption](#adoption-taking-a-machine-from-the-host).
 - Outside the local network there is no discovery: address and port. They
   also remain the fallback at home, since some Wi-Fi networks block these
   packets.
@@ -179,6 +181,44 @@ Windows PC that joins needs no opening in its firewall.
 
 Pairing and the link always use the TLS port, at home too: the code, the
 password and the node key never travel in clear.
+
+### Adoption: taking a machine from the host
+
+With a code, somebody types on the node. A machine can also say once that
+another one at home may manage it; from then on everything is done from the
+host's panel. Its owner chooses, on that machine:
+
+| `adoption` | Who can take it |
+|---|---|
+| `off` (default) | nobody: it needs a code |
+| `open` | any MoaWee on the local network, in one click |
+| `password` | one whose administrator types this machine's own password |
+
+    python3 network.py adoption off|open|password    # or the panel, under Machines
+
+1. While it is free, the machine asks the local network who is a host, with
+   an id, its choice, a salt and a nonce. The host lists it in `detected`.
+2. The administrator clicks **Add** (`python3 network.py add <machine>`),
+   and types its password if it has one.
+3. The host puts an invitation in its next answer: a proof made with the
+   password over the machine's nonce and the host's own fingerprint. **The host
+   proves first**: a machine that poses as a host gets nothing to try
+   passwords on.
+4. The machine checks it, connects to that fingerprint and no other, and pairs
+   as with a code. The host hears a wrong password at the next question.
+
+- An invitation is for one machine, once, for 15 seconds. After 10 wrong ones
+  in 10 minutes a machine hears no more of them for a while.
+- Only a scrypt hash of the password is kept, on the machine it protects; the
+  host keeps nothing of it.
+- A machine that has a host, or is one, is not free: nobody takes it. When its
+  host removes it, it can be taken again.
+- `open` is a real choice at home, and means what it says: any program on
+  the network can take the machine, use its models, and close its channels.
+  It opens neither its files nor its other settings.
+- With `password`, somebody who records the network while the machine is
+  being taken can try passwords at leisure on what was said, slowly
+  (`hashlib.scrypt`). A long one is worth it.
 
 ### What a node tells its host
 
@@ -289,8 +329,8 @@ itself, relayed by the panel, never reachable from the network.
 |---|---|---|
 | `GET /moawee/v1/nodes` | every node, detected ones included | each node's profile and last heartbeat, plus `status`, `last_seen_s`, `rtt_ms` |
 | `POST /moawee/v1/nodes/codes` | a pairing code; the first one makes the machine a host and opens its encrypted port | `{"name": "phone"}` → `{"code": "J7KQ-2M9X-TR4C", "expires_in_s": 600}` |
-| `POST /moawee/v1/nodes/<id>/accept` | the click for a node that proved the network password | → `{"accepted": "phone"}` |
-| `GET`, `PUT /moawee/v1/network` | this machine's role, name, network password (never given back) | `{"password": "…"}` → the machine |
+| `POST /moawee/v1/nodes/<id>/accept` | the click for a node that proved the network password, or that takes a detected machine | `{"password": "…"}`, that machine's own if it has one → `{"accepted": "phone"}`, and `node` once it is taken |
+| `GET`, `PUT /moawee/v1/network` | this machine's role, name, network password, and `adoption` (no password is ever given back) | `{"password": "…"}`, or `{"adoption": "password", "adoption_password": "…"}` → the machine |
 | `GET /moawee/v1/network/hosts` | the hosts heard at home | → `{"hosts": [{"name": "pi", "address": "192.168.1.40", "port": 8885}]}` |
 | `POST /moawee/v1/network/join`, `/leave` | on the node: pair with a host, or leave it | `{"code": "J7KQ-2M9X-TR4C", "address": "192.168.1.40"}` → the machine |
 | `PATCH /moawee/v1/nodes/<id>` | rename, drain | `{"draining": true}` → the node |
@@ -304,10 +344,20 @@ itself, relayed by the panel, never reachable from the network.
 carry the body of spec v2's `PUT /moawee/v1/channels/<channel>` and
 `POST /moawee/v1/benchmarks` to the node, untouched, and bring back the
 node's answer, refusals included (`insufficient_memory`, `lock_too_large`,
-`model_locked`, `channel_not_found`). Spec v2 makes a node accept them from
+`model_locked`, `channel_off`, `channel_not_found`). Spec v2 makes a node accept them from
 its host, over their link. The host adds
 only `node_not_found` (404) and `node_offline` (503), and sends a node no
 request while it is being measured.
+
+**Relieving a node that is slow.** The panel shows each node's processor load
+and free memory. From there a channel is unloaded, set to a lighter model, or
+closed (`{"off": true}`): a closed channel's model leaves what the node serves,
+so requests for it go elsewhere when `fallback` says so, and are refused
+otherwise.
+
+Taking a machine adds three refusals: `password_needed` (400),
+`wrong_password` (403), and `node_offline` (504) when it does not join within
+15 s.
 
 `GET /moawee/v1/placement` (`PUT` sends `assigned`):
 
@@ -523,7 +573,7 @@ end of each branch.
 | Requests in progress, running jobs with their progress | heartbeat |
 | The branch: solid when online, grey when offline, moving when a request passes; the delay written on it | `status`, `rtt_ms` |
 | Plugged in or on battery | heartbeat |
-| Detected, unpaired nodes: dashed outline, a **Pair** button | `status: "detected"`, from discovery |
+| Detected, unpaired nodes: dashed outline, an **Add** button on those that allow it | `status: "detected"` and `adoption`, from discovery |
 
 Clicking a node opens its actions: assign a model, set a channel's states,
 measure, drain, download, revoke. The page reads `nodes` and `placement`
@@ -547,10 +597,11 @@ MoaWee's own is how keys are made, scoped, stored and revoked.
 | Secret | Held by | Opens | Needed by |
 |---|---|---|---|
 | client key `mwc_…` | one per program or device | the OpenAI routes, the chain, capabilities | one machine too |
-| panel password | the admin | the panel, the only way to the admin routes | one machine too |
+| panel password (option) | the admin | the panel, the only way to the admin routes | one machine too |
 | node key `mwn_…` | one per node | `/moawee/v1/link/*` only | the network |
 | pairing code | typed once | `link/join`, 10 minutes, one use | the network |
 | network password (option) | the host and each node | required with the code to join | the network |
+| a machine's own password (option) | whoever takes it | taking that machine, from a host at home | the network |
 
 - Client keys are managed from the machine itself: `GET`, `POST`, `DELETE
   /moawee/v1/keys`; `{"name": "handy-desktop"}` → `{"id": "k_3", "key":
@@ -576,6 +627,7 @@ test in `tests/test_network.py`.
 | tries codes or network passwords | after 10 wrong ones in 10 minutes, `429 too_many_tries` for that address; the others are still heard |
 | sits between a node and its host while they pair, or poses as the host | nothing: the proofs name the host's key |
 | repeats the host's fingerprint to a node that looks for it | nothing: the node checks the key before it keeps the address |
+| poses as a host to take a machine that has a password | nothing: it must prove the password first, and 10 wrong proofs close the door for a while |
 | pairs under the name of another node | another id; and a name that a revoked node had comes without its models |
 | has the key of a revoked node, or a client key | 401 everywhere on this port; a node's key opens nothing on the plain port |
 | opens many connections, or speaks very slowly | 24 connections at most for one address out of 64; 20 s to say who it is, then it is cut |
@@ -716,8 +768,9 @@ other way round, the PC's MoaWee can borrow every model of the board.
 | b. **TLS port and keys** | Port 8885 answers a node with a valid key, and nothing else: no client route on it yet. Client keys for the plain port. | done |
 | c. **Pairing** | A code made on the host by a command, `network.py join` on the node, a node listed and revoked. | done |
 | d. **Lines and heartbeat** | The node's models are in the host's list and serve its channels, streaming included; a node that sleeps is seen. | done |
-| e. **Panel** | Add, list, revoke a node. The panel's password came first: without it, whoever is on the Wi-Fi could add a node that hears the voice. | to do |
+| e. **Panel** | Add, list, rename, revoke a node; give it a model; set its channels. Without a password on the panel, whoever is on the Wi-Fi can do the same, and could add a node that hears the voice: the panel says so, the owner decides. | done |
 | f. **Discovery** | No address to type. | done |
+| g. **Adoption** | A machine that allows it is taken from the host's panel, with or without a password of its own. | done |
 
 **The smallest useful network is a to d**: the board as host, the PC as
 node, its models usable by every client of the board, LM Studio answering

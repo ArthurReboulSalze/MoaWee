@@ -1,5 +1,6 @@
-// Two real gateways, each with its panel: the first lets the second in with a code, gives it a model to
-// serve, takes it back, removes it. What is claimed is asked of the gateways and of the engines' ports.
+// Two real gateways, each with its panel: the second allows another machine to manage it, the first takes it
+// with its password, sets its channels, gives it a model to serve, takes it back, removes it; then lets it in
+// with a code. What is claimed is asked of the gateways and of the engines' ports.
 import { writeFileSync } from "node:fs";
 import { ouvrirOnglet } from "./browser.mjs";
 const BENCH = process.env.MOAWEE_BENCH, FIRST = Number(process.env.BENCH_BROWSER);
@@ -20,14 +21,75 @@ const section = tab => tab.js("$('machines').innerText");
 await host.ecran(1280, 900, false); await phone.ecran(390, 844, true);
 await open(host, HOST);
 check("a machine alone says so, and offers both ways", /works alone/.test(await section(host)) && await shown(host, "m-ajouter") && await shown(host, "m-rejoindre"), await section(host));
-await host.clic("#m-ajouter");
-check("no machine is let in before the page has a password", (await host.js("$('porte').open")) && /password/.test(await toast(host)), await toast(host));
-let r = await host.js("await fetch('/api/machines/code', {method:'POST', headers:{'Content-Type':'application/json'}, body:'{}'}).then(r => r.json())");
-check("nor by asking the server", r.ok === false && r.code === "password_first" && (await get("/network")).role === "standalone", r);
+
+// The second machine allows it, with a password of its own.
+await open(phone, PHONE);
+check("nobody may manage a machine that did not say so", /needs a code to manage this one/.test(await section(phone)), await section(phone));
+await phone.clic("[data-cle=accueil]"); await phone.pause(200);
+check("its password is asked for only with the choice that needs one", await phone.js("$('m-passe-l').hidden && document.querySelector('[name=m-accueil]:checked').value === 'off'"), null);
+await phone.clic("[name=m-accueil][value=password]"); await phone.pause(100);
+await type(phone, "m-passe", "short"); await phone.clic("#m-valider"); await over(phone);
+check("a short one is refused in the form", await phone.js("$('d-machine').open && !$('m-erreur').hidden"), await phone.js("$('m-erreur').textContent"));
+await phone.capture(`${BENCH}/allow-390.png`, false);
+await type(phone, "m-passe", "blue garden"); await phone.clic("#m-valider"); await over(phone);
+check("the choice is kept and said", !(await phone.js("$('d-machine').open")) && /knows this machine's password may manage it/.test(await section(phone)), await section(phone));
+
+// The first one finds it and takes it.
+await host.clic("#m-ajouter"); await host.jusqua("$('d-code').open", "the dialog is open");
+await host.jusqua("document.querySelector('#c-trouvees button')", "the machine is found");
+check("it says that this page has no password", await shown(host, "c-ouverte"), null);
+await host.capture(`${BENCH}/found.png`, false);
+await host.clic("#c-trouvees button"); await host.pause(200);
+check("its password is asked for", await host.js("$('d-machine').open && !$('d-code').open && !$('m-passe-l').hidden"), null);
+await type(host, "m-passe", "red garden"); await host.clic("#m-valider"); await over(host);
+check("a wrong one is refused in the form", (await host.js("$('d-machine').open")) && /password/i.test(await host.js("$('m-erreur').textContent")) && (await get("/nodes")).nodes.length === 0, await host.js("$('m-erreur').textContent"));
+await type(host, "m-passe", "blue garden"); await host.clic("#m-valider"); await over(host);
+check("the right one takes it", !(await host.js("$('d-machine').open")) && (await get("/nodes")).nodes.length === 1, await toast(host));
+await host.jusqua("reseau.machines[0]?.channels.length === 4", "its profile arrived");
+const taken = await host.js("reseau.machines[0].id"), of = (what, channel) => `[data-cle='${what}:${taken}:${channel}']`;
+const there = channel => get("/nodes").then(n => n.nodes[0].capabilities.channels[channel]);
+const channelOf = async channel => { await over(host); return there(channel); };
+
+// Its channels, set from the first.
+await host.clic(of("regler", "stt")); await host.pause(200);
+await host.clic(of("charger", "stt")); await over(host); await host.jusqua(`reseau.machines[0].channels.find(c => c.id === "stt").loaded`, "loaded there");
+check("a channel is loaded there", await answers(STT_THERE) && !(await answers(STT_HERE)), await toast(host));
+await host.clic(of("verrouiller", "stt"));
+check("locked", (await channelOf("stt")).locked === true, await toast(host));
+check("and then neither unloaded nor closed", await host.js(`['charger', 'fermer'].every(q => document.querySelector("[data-cle='" + q + ":${taken}:stt']").getAttribute('aria-disabled') === 'true')`), null);
+await host.clic(of("verrouiller", "stt")); await over(host);
+await host.clic(of("fermer", "stt"));
+let state = await channelOf("stt");
+check("closed: nothing in memory, nothing served", state.off === true && !(await answers(STT_THERE)), [state, await toast(host)]);
+check("no model is put on a closed channel", await host.js(`document.querySelector("[data-cle='confier:${taken}:stt']").disabled`), null);
+await phone.jusqua("await rafraichir(), document.querySelector('#canaux .canal .etat').textContent === 'closed'", "its own page says it");
+check("the machine's own page says it", /closed/.test(await phone.js("document.querySelector('#canaux .canal .etat').textContent")), await phone.js("document.querySelector('#canaux .canal').innerText"));
+await host.capture(`${BENCH}/settings.png`);
+await host.clic(of("fermer", "stt")); state = await channelOf("stt");
+check("open again", !state.off, state);
+await host.clic(of("regler", "llm")); await host.pause(200);
+await host.js(`document.querySelector("${of("modele", "llm")}").value = "qwen3.5-2b"`);
+await host.pause(3500);  // the page has been read again meanwhile
+check("a choice being made is not lost", (await host.js(`document.querySelector("${of("modele", "llm")}").value`)) === "qwen3.5-2b", null);
+await host.clic(of("choisir", "llm")); state = await channelOf("llm");
+check("its model is changed from here", state.model === "qwen3.5-2b", [state, await toast(host)]);
+await host.ecran(390, 844, true); await host.pause(300);
+check("no sideways scrolling with the settings open", await host.js("document.documentElement.scrollWidth <= innerWidth"), await host.js("[document.documentElement.scrollWidth, innerWidth]"));
+await host.capture(`${BENCH}/settings-390.png`); await host.ecran(1280, 900, false);
+
+// Removed, and allowed no more: from here on, with a code.
+await host.clic("[data-cle^='oter:']"); await host.pause(200); await host.clic("#q-oui"); await over(host);
+await phone.jusqua("await rafraichirMachines(), reseau.host?.status === 'revoked'", "the machine hears it");
+await phone.clic("[data-cle=accueil]"); await phone.pause(200); await phone.clic("[name=m-accueil][value=off]"); await phone.clic("#m-valider"); await over(phone);
+await phone.clic("[data-cle='quitter']"); await phone.pause(200); await phone.clic("#q-oui"); await over(phone);
+
+// The page may have a password too.
+await host.js("ouvrirPorte('poser')");
 for (const field of ["p-nouveau", "p-encore"]) await type(host, field, "a password");
 await host.clic("#p-valider"); await host.jusqua("!$('porte').open", "password set"); await over(host);
-
 await host.clic("#m-ajouter"); await host.jusqua("$('d-code').open", "the code is shown");
+await host.jusqua("$('c-trouvees').childElementCount === 0", "nothing is found any more");
+check("with a password on the page, no warning; and nothing is found any more", !(await shown(host, "c-ouverte")) && await shown(host, "c-aucune"), null);
 const code = await host.js("$('c-code').textContent");
 check("a code is given", /^[A-Z0-9]{4}(-[A-Z0-9]{4}){2}$/.test(code), code);
 await host.capture(`${BENCH}/code.png`);

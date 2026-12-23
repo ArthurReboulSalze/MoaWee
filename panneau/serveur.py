@@ -274,7 +274,7 @@ def etats_lus(code, reponse):
     fiches = {str(canal): c for canal, c in declares.items() if isinstance(c, dict)}
     if declares and not any("locked" in c and "warm" in c for c in fiches.values()):
         return None
-    return {canal: {"locked": bool(c.get("locked")), "warm": bool(c.get("warm")),
+    return {canal: {"locked": bool(c.get("locked")), "warm": bool(c.get("warm")), "off": c.get("off") is True,
                     "model": c["model"] if isinstance(c.get("model"), str) else None,
                     "models": [m for m in c["models"] if isinstance(m, str)] if isinstance(c.get("models"), list) else [],
                     "name": c["name"] if isinstance(c.get("name"), str) and c["name"] else None,
@@ -774,6 +774,7 @@ def canaux(services, voix, fichier_chat, cat, etats):
         nom = titre_du(canal, declares) if canal in declares else etats[canal].get("name") or TITRES.get(canal, canal)
         c = dict(base, service=service if place else None, nom=nom, en_place=place,
                  verrou=bool(etats.get(canal, {}).get("locked")), arme=bool(etats.get(canal, {}).get("warm")),
+                 ferme=bool(etats.get(canal, {}).get("off")),
                  modele=None, modeles=[], choix=place and canal in ("tts", "llm"),
                  connecte=connecte, connectes=connectes)
         # What this machine takes: seconds to load the model, and what its benchmark found.
@@ -990,13 +991,13 @@ def majuscule(mot):
 
 
 def regler(canal, donnees, cat):
-    """{canal, verrou and/or arme}: the gateway decides, the panel relays. Returns (ok, sortie):
+    """{canal, verrou, arme and/or ferme}: the gateway decides, the panel relays. Returns (ok, sortie):
     a refusal is the gateway's own sentence, with its memory figures.
     Keep warm also sets the service's start at boot (ctl "demarrage oui|non", which neither starts
     nor stops it), where the service has one; a service loaded on demand relies on the gateway
     alone."""
     corps = {}
-    for cle, champ in (("verrou", "locked"), ("arme", "warm")):
+    for cle, champ in (("verrou", "locked"), ("arme", "warm"), ("ferme", "off")):
         if cle in donnees:
             if not isinstance(donnees[cle], bool):
                 raise ValueError(f"{cle}: true or false expected")
@@ -1027,6 +1028,9 @@ def regler(canal, donnees, cat):
                        else f"{titre} is unlocked.")
     if "warm" in corps:
         phrases.append(f"{titre} is kept warm." if corps["warm"] else f"{titre} is no longer kept warm.")
+    if "off" in corps:
+        phrases.append(f"{titre} is closed: its requests are refused, and it holds no memory." if corps["off"]
+                       else f"{titre} is open again.")
     avis = reponse.get("warnings") if isinstance(reponse, dict) else None
     phrases += [str(a) for a in avis] if isinstance(avis, list) else []
     ok = True
@@ -1062,7 +1066,7 @@ def agir(donnees):
     cat = catalogue()
     if donnees.get("service") == "tout":
         return tout(str(donnees["action"]), cat)
-    if "canal" in donnees and ("verrou" in donnees or "arme" in donnees):
+    if "canal" in donnees and ("verrou" in donnees or "arme" in donnees or "ferme" in donnees):
         canal = str(donnees["canal"])
         if canal not in canaux_declares(cat):
             raise ValueError(f"unknown channel: {canal}")

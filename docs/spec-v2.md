@@ -256,6 +256,9 @@ when GPUs are supported):
 | `medium` | up to 16 GB | a laptop |
 | `large` | more | a workstation |
 
+`machine` also gives `load`, the average number of cores asked for over the last
+minute, where the system says it (not on Windows). Above `cores`, work waits.
+
 ## Keeping a model in memory
 
 Two states, set per channel on each machine, and kept across restarts:
@@ -271,6 +274,21 @@ The two combine: `warm` and `locked` together is "always there".
 sets them and returns the channel as in `/moawee/v1/capabilities`. It is accepted
 from the machine itself only: the administration page relays it. A node
 that has joined a host also accepts it from that host, over their link.
+
+### Closing a channel
+
+`{"off": true}` on the same route closes a channel, across restarts too, until
+`{"off": false}` opens it again:
+
+- its engine is stopped, once its requests are over, and nothing loads it,
+  not even `warm`, which applies again when it opens;
+- its requests are refused with `channel_off` (503), alone or as a step of the
+  chain;
+- it stays in `/moawee/v1/capabilities`, with `"off": true`, and leaves the
+  `channels` of its models in `/v1/models`. A client should not offer it.
+
+A locked channel is unlocked first (`channel_locked`, 409). On a closed one,
+loading, locking and keeping warm are refused with `channel_off` (409).
 
 ### Awake: ready after hours of silence
 
@@ -563,7 +581,7 @@ it. See the steps in [standardisation.md](standardisation.md).
 - **More about jobs**: `job.preview` events and `eta_s`; jobs passed on to a
   node; choosing a job channel's model as for the other channels; pictures
   and sounds given as input (`/v1/images/edits`, a video's first frame).
-- **Stable names.** `locked`, `warm`, `awake`, `measured`, `storage` and
+- **Stable names.** `locked`, `warm`, `off`, `awake`, `measured`, `storage` and
   `acceleration` are what a node reports to its host: they keep their name
   and meaning.
 - **`/v1/realtime`**: OpenAI's WebSocket, offered on top of the sessions of

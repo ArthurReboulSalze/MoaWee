@@ -104,7 +104,7 @@ await ouvrir(4);
 rapport.depart = await lire();
 verifier("four cards, in catalogue order", egal(Object.keys(rapport.depart.canaux), ["Speech to text", "Text to speech", "Translation", "Chat"]), Object.keys(rapport.depart.canaux));
 verifier("static unit shown on demand", rapport.depart.canaux.Chat.faits[1] === "on demand" && rapport.depart.canaux.Translation.faits[1] === "at boot", rapport.depart.canaux.Chat.faits);
-verifier("no boot buttons left", Object.values(rapport.depart.canaux).every(c => c.cmds.length === 4 && !c.cmds.some(t => /at boot/i.test(t.split(" {")[0]))), rapport.depart.canaux.Chat.cmds);
+verifier("no boot buttons left", Object.values(rapport.depart.canaux).every(c => c.cmds.length === 5 && !c.cmds.some(t => /at boot/i.test(t.split(" {")[0]))), rapport.depart.canaux.Chat.cmds);
 
 // 2. Lock, by real clicks
 await clic(cmd("stt", "verrou")); await fini();
@@ -245,7 +245,7 @@ await capture("services-fifth-channel.png");
 // The same channel once the machine has its command: a card like the others, without a reload
 await banc("/__imagectl?1");
 await rafraichir();
-await jusqua("document.querySelectorAll('.canal:nth-child(5) .cmd').length === 4", "carte image refaite");
+await jusqua("document.querySelectorAll('.canal:nth-child(5) .cmd').length === 5", "carte image refaite");
 await banc("/__vider");
 await clic(cmd("image", "marche")); await fini();
 a = await banc("/__actions"); e = await lire();
@@ -298,7 +298,7 @@ await banc("/__catalogue?absent");
 await ouvrir(4);
 e = await lire();
 rapport.sansCatalogue = { note: e.note, titres: Object.keys(e.canaux), cmds: e.canaux.Chat.cmds.length };
-verifier("without the catalogue: four cards and the note", e.note && egal(Object.keys(e.canaux), ["Speech to text", "Text to speech", "Translation", "Chat"]) && e.canaux.Chat.cmds.length === 4, rapport.sansCatalogue);
+verifier("without the catalogue: four cards and the note", e.note && egal(Object.keys(e.canaux), ["Speech to text", "Text to speech", "Translation", "Chat"]) && e.canaux.Chat.cmds.length === 5, rapport.sansCatalogue);
 await banc("/__catalogue?vrai");
 
 // 12. The request shapes of before, as the desktop app sends them
