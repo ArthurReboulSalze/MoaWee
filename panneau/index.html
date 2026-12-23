@@ -1676,7 +1676,7 @@ function autresMachines() {
     cartes.push(el("article", {class:"carte connexion muet"},
       el("header", {}, el("span", {class:"point"}), el("h3", {text:d.name || "A machine"}), el("span", {class:"etat", text:"found on your network"}),
         el("div", {class:"outils"}, boutonPrendre(d, "carte"))),
-      el("p", {class:"doux", text:"It lets another machine manage it" + (d.adoption === "password" ? ", with its password." : ".")})));
+      el("p", {class:"doux", text:`${d.address}. It lets another machine manage it` + (d.adoption === "password" ? ", with its password." : ".")})));
   if (reseau.adoption && reseau.role !== "host")
     cartes.push(el("article", {class:"carte connexion"},
       el("header", {}, el("h3", {text:"Managing this machine"}),

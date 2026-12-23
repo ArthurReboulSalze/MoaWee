@@ -197,15 +197,17 @@ host's panel. Its owner chooses, on that machine:
     python3 network.py adoption off|open|password    # or the panel, under Machines
 
 1. While it is free, the machine asks the local network who is a host, with
-   an id, its choice, a salt and a nonce. The host lists it in `detected`.
+   its name, an id, its choice and a salt. The host lists it in `detected`.
 2. The administrator clicks **Add** (`python3 network.py add <machine>`),
    and types its password if it has one.
-3. The host puts an invitation in its next answer: a proof made with the
-   password over the machine's nonce and the host's own fingerprint. **The host
-   proves first**: a machine that poses as a host gets nothing to try
-   passwords on.
-4. The machine checks it, connects to that fingerprint and no other, and pairs
-   as with a code. The host hears a wrong password at the next question.
+3. The host's next answer says that it wants the machine, and proves nothing:
+   anybody may hear it. The machine calls it on the TLS port, and no other
+   fingerprint than the one announced.
+4. There, the machine shows the secret its id was made from (the id is its
+   SHA-256), so nobody who only heard the id can come in its place. Then **the
+   host proves first** that it knows the password, over the machine's nonce and
+   its own fingerprint; then the machine proves it too, and gets its key, as
+   with a code. A host that is wrong is told so, and learns nothing.
 
 - An invitation is for one machine, once, for 15 seconds. After 10 wrong ones
   in 10 minutes a machine hears no more of them for a while.
@@ -216,9 +218,11 @@ host's panel. Its owner chooses, on that machine:
 - `open` is a real choice at home, and means what it says: any program on
   the network can take the machine, use its models, and close its channels.
   It opens neither its files nor its other settings.
-- With `password`, somebody who records the network while the machine is
-  being taken can try passwords at leisure on what was said, slowly
-  (`hashlib.scrypt`). A long one is worth it.
+- A name proves nothing: any device can announce itself under the name of the
+  phone. The panel shows the address beside it. Whoever clicks on such an
+  impostor and types the phone's password gives it something to try passwords
+  on, slowly (`hashlib.scrypt`): a long one is worth it. Listening to the
+  network gives nothing.
 
 ### What a node tells its host
 
@@ -302,6 +306,7 @@ added to capabilities, `"role": "host"` and `"nodes": 3`. Answers carry an
 | Route | Purpose | Example |
 |---|---|---|
 | `POST /moawee/v1/link/join` | code → node key | below |
+| `POST /moawee/v1/link/adopt` | the machine being taken shows who it is, the host proves that it may take it | `{"adoption": "5d0e…", "nonce": "b27a…"}` → `{"proof": "77ab…"}` |
 | `POST /moawee/v1/link/heartbeat` | what moves, every 10 s | below |
 | `POST /moawee/v1/link/leave` | the node goes, its key stops working | |
 | `POST /moawee/v1/link/line` | open a line: `101`, then the host sends requests on it | `Upgrade: moawee-line` |
@@ -625,6 +630,7 @@ test in `tests/test_network.py`.
 | tries codes or network passwords | after 10 wrong ones in 10 minutes, `429 too_many_tries` for that address; the others are still heard |
 | sits between a node and its host while they pair, or poses as the host | nothing: the proofs name the host's key |
 | repeats the host's fingerprint to a node that looks for it | nothing: the node checks the key before it keeps the address |
+| heard the id of a machine being taken, and comes in its place | `403`: it does not have the secret behind that id |
 | poses as a host to take a machine that has a password | nothing: it must prove the password first, and 10 wrong proofs close the door for a while |
 | pairs under the name of another node | another id; and a name that a revoked node had comes without its models |
 | has the key of a revoked node, or a client key | 401 everywhere on this port; a node's key opens nothing on the plain port |
