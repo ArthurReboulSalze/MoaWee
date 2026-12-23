@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Fichier audio à partir d'un texte, par le service de voix. Usage : say.py SORTIE.(wav|ogg) [TEXTE]
-Sans TEXTE, lit l'entrée standard. Le service doit être allumé (voixctl on)."""
+"""An audio file from a text, through the voice service. Usage: say.py OUTPUT.(wav|ogg) [TEXT]
+Without TEXT, reads the standard input. The service has to be running (voixctl on)."""
 import json
 import os
 import sys
@@ -27,9 +27,9 @@ def main():
         with opener.open(request, timeout=600) as response:
             out.write_bytes(response.read())
     except urllib.error.HTTPError as error:
-        sys.exit(f"le service a refuse : {error.code} {error.read().decode(errors='replace')}")
+        sys.exit(f"the service refused: {error.code} {error.read().decode(errors='replace')}")
     except urllib.error.URLError as error:
-        sys.exit(f"service de voix injoignable ({error.reason}). Allume-le : voixctl on")
+        sys.exit(f"the voice service does not answer ({error.reason}). Start it: voixctl on")
     print(f"{out} ({time.perf_counter() - started:.1f}s)", file=sys.stderr)
 
 

@@ -1,7 +1,7 @@
 [Unit]
-Description=Discussion (petit LLM, llama.cpp), 127.0.0.1:8883
-# Un seul modèle de texte en mémoire : allumer celui-ci éteint la traduction, et inversement.
-# Pas de démarrage automatique : la passerelle le charge à la demande.
+Description=MoaWee chat (small LLM, llama.cpp), 127.0.0.1:8883
+# One text model in memory: starting this one stops the translation, and the other way round.
+# Not started with the machine: the gateway loads it on demand.
 Conflicts=plamo.service
 
 [Service]
@@ -9,8 +9,8 @@ EnvironmentFile=-%h/chat/chat.env
 ExecStart=%h/chat/demarrer.sh
 Restart=on-failure
 RestartSec=10
-# Si la memoire manque, c'est ce service que le noyau coupe en premier, pas Hermes.
+# When memory runs out, the kernel ends this service first.
 OOMScoreAdjust=500
-# Plafond : un modèle qui déborde est arrêté seul, au lieu de figer la machine
-# (le plus gros, Ministral, monte à environ 2,9 Go en se chargeant).
+# Limit: a model that overflows is stopped alone, instead of freezing the machine
+# (the largest, Ministral, reaches about 2.9 GB while it loads).
 MemoryMax=3300M

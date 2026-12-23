@@ -1141,8 +1141,9 @@ class Passerelle(unittest.TestCase):
                 self.assertEqual(self.demander("GET", "/v1/models")[0].status, 200)
             self.assertEqual(etats, {canal: {"locked": False, "warm": False} for canal in passerelle.CANAUX})
             lignes = journal.getvalue().splitlines()
-            self.assertEqual(len(lignes), 1, contenu)  # one line, not one for each request
-            self.assertIn("nothing is locked or warm", lignes[0])
+            # A new machine has no such file: nothing to say. A broken one: one line, not one for each request.
+            self.assertEqual(len(lignes), 0 if contenu is None else 1, contenu)
+            self.assertTrue(all("nothing is locked or warm" in ligne for ligne in lignes))
 
     def test_the_state_file_is_read_and_given(self):
         self.etats(stt={"locked": True, "warm": True}, llm={"warm": True, "locked": "yes"}, video={"locked": True})
@@ -1372,6 +1373,89 @@ class Passerelle(unittest.TestCase):
         self.assertEqual(self.demander_modele("translation:en")[0].status, 200)
         self.assertEqual(commandes, ["stop chat.service", "start transcription.service", "start plamo.service"])
 
+    def eveillable(self, *charges, limite=4000, tenus=lambda unite: 5000, **options):
+        """sans_systemd(), on a machine that lets a program pin `limite` MB, where `tenus` really are."""
+        lanceur, dossier = self.sans_systemd(*charges, **options)
+        lanceur.pinned = tenus
+        for objet, nom, valeur in ((passerelle.launcher, "pin_limit_mb", lambda: limite), (passerelle, "SERVIS", {})):
+            self.addCleanup(setattr, objet, nom, getattr(objet, nom))
+            setattr(objet, nom, valeur)
+        return lanceur, dossier
+
+    def test_an_awake_channel_has_its_memory_pinned(self):
+        modes, depart = [], passerelle.launcher.command
+        self.addCleanup(setattr, passerelle.launcher, "command", depart)
+        passerelle.launcher.command = lambda *a, **k: modes.append(a[-1]) or depart(*a, **k)
+        lanceur, _ = self.eveillable("traduction", dictee=False)
+        statut, corps = self.regler("translation", locked=True, awake=True)
+        self.assertEqual((statut, corps["locked"], corps["awake"], corps["memory_pinned_mb"]), (200, True, True, 5000))
+        self.assertEqual((lanceur.vus, modes), (["restart traduction"], [True]))  # pinned as it loads
+        self.assertEqual(json.loads(self.etat.read_text(encoding="utf-8"))["channels"]["translation"],
+                         {"locked": True, "warm": False, "awake": True})
+        self.regler("translation", awake=True)  # nothing new
+        self.assertEqual(len(lanceur.vus), 1)
+        CHARGES.discard("traduction")  # fallen: loaded again without being asked, pinned
+        passerelle.rechauffer()
+        self.assertEqual((lanceur.vus[1:], modes), (["start traduction"], [True, True]))
+        # Not loaded yet: loaded once, not twice.
+        self.assertEqual(self.regler("stt", locked=True, awake=True)[0], 200)
+        self.assertEqual((lanceur.vus[2:], modes[2:]), (["start transcription"], [True]))
+        # Without its lock it is not awake, and starts as before.
+        corps = self.regler("stt", locked=False)[1]
+        self.assertNotIn("awake", corps)
+        self.regler("stt", restart=True)
+        self.assertEqual(modes[3:], [False])
+        self.assertNotIn("awake", self.canaux()["llm"])
+
+    def test_what_cannot_be_pinned_is_refused_with_its_figures(self):
+        lanceur, _ = self.eveillable("traduction", dictee=False, limite=64)
+        avant = self.canaux()
+        self.assertEqual(self.refus(self.regler("translation", awake=True)), (
+            409, "not_locked", "only a locked channel can be awake: lock Translation too"))
+        self.assertEqual(self.refus(self.regler("translation", locked=True, awake=True)), (
+            409, "cannot_pin", "plamo-3-translate needs 750 MB of pinned memory: this machine lets a program pin 64 MB "
+            "(its « memlock » limit). Raise that limit, or keep Translation locked and warm."))
+        passerelle.launcher.pin_limit_mb = lambda: None  # Windows
+        self.assertEqual(self.refus(self.regler("translation", locked=True, awake=True))[:2], (409, "cannot_pin"))
+        self.assertEqual((lanceur.vus, self.canaux()), ([], avant))
+
+        # The limit allowed it, the system did not do it: the engine goes back to what it was.
+        passerelle.launcher.pin_limit_mb = lambda: 4000
+        lanceur.pinned = lambda unite: 0
+        self.assertEqual(self.refus(self.regler("translation", locked=True, awake=True))[:2], (409, "cannot_pin"))
+        self.assertEqual((lanceur.vus, self.canaux()["translation"]["locked"]), (["restart traduction"] * 2, False))
+        self.assertEqual(self.refus(self.regler("stt", locked=True, awake=True))[:2], (409, "cannot_pin"))
+        self.assertEqual((lanceur.vus[2:], CHARGES), (["start transcription", "stop transcription"], {"traduction"}))
+        self.assertEqual((passerelle.A_EPINGLER, passerelle.etats()["translation"]), (set(), {"locked": False, "warm": False}))
+        self.libre = 100  # no room to load it: refused as any lock, nothing is started again
+        self.assertEqual(self.refus(self.regler("stt", locked=True, awake=True))[:2], (503, "insufficient_memory"))
+        self.assertEqual(len(lanceur.vus), 4)
+
+    def test_systemd_services_are_not_pinned(self):
+        self.machine("traduction")
+        self.assertEqual(self.refus(self.regler("translation", locked=True, awake=True))[:2], (409, "not_managed"))
+
+    def test_an_awake_channel_is_woken_after_a_silence(self):
+        self.eveillable("traduction", "discussion")
+        self.etats(**{canal: {"locked": True, "awake": True} for canal in ("stt", "tts", "translation", "llm")})
+        RECU.clear()
+        passerelle.reveiller()
+        self.assertEqual({recu[0] for recu in RECU}, {"transcription", "voix", "traduction", "discussion"})
+        passerelle.reveiller()  # just used
+        self.assertEqual(len(RECU), 4)
+        passerelle.SERVIS["voix"] -= passerelle.REVEIL + 1
+        with passerelle.VERROU_TEXTE:  # someone is served: from another thread, nothing waits and nothing is asked
+            veille = threading.Thread(target=passerelle.reveiller)
+            veille.start()
+            veille.join(5)
+        self.assertEqual(len(RECU), 4)
+        passerelle.reveiller()
+        self.assertEqual([recu[0] for recu in RECU[4:]], ["voix"])
+        self.etats(stt={"locked": True}, tts={"awake": True})  # a lock alone, and a state nobody can have
+        passerelle.SERVIS.clear()
+        passerelle.reveiller()
+        self.assertEqual(len(RECU), 5)
+
     def test_warm_channels_are_loaded_again_on_the_timer(self):
         commandes, _ = self.machine(dictee=False)
         self.etats(stt={"warm": True}, translation={"warm": True})
@@ -1441,15 +1525,13 @@ class Passerelle(unittest.TestCase):
         with contextlib.redirect_stdout(io.StringIO()):
             passerelle.rechauffer()
             self.assertEqual(commandes, [])
-            # The two refusals of version 1, word for word.
+            # The two refusals of version 1, with their code.
             self.libre = 100
             self.assertEqual(self.refus(self.demander_modele("gemma-4-e2b")), (
-                503, "insufficient_memory", "MoaWee n'a pas assez de mémoire pour charger gemma-4-e2b : il lui faut "
-                                            "3500 Mo, il peut en libérer 1650. Choisis un modèle plus petit."))
+                503, "insufficient_memory", "gemma-4-e2b needs 3500 MB: 1650 MB can be freed. Choose a smaller model."))
             CHARGES.discard("voix")
             self.assertEqual(self.refus(self.json("/v1/audio/speech", {"input": "Bonjour."})), (
-                503, "insufficient_memory", "MoaWee n'a pas assez de mémoire libre pour charger la voix : "
-                                            "il lui faut 650 Mo, il en reste 100."))
+                503, "insufficient_memory", "Text to speech needs 650 MB to load: 100 MB are free."))
         self.assertEqual(commandes, ["stop plamo.service"])
         self.assertFalse(self.etat.exists())
 
@@ -2513,12 +2595,13 @@ class Catalogue(unittest.TestCase):
         self.assertEqual((list(canaux), modeles["pixel-1b"]["channels"]),
                          (["stt", "tts", "translation", "llm", "image"], ["image"]))
         # The gateway starts on it, and gives each channel the grain its entry declares.
+        (self.dossier / "state.json").write_text("{", encoding="utf-8")
         fin = self.lancer("-c", "import passerelle; print(passerelle.fiche_canal('image')['streaming'], "
                                 "passerelle.fiche_canal('tts')['streaming'], passerelle.ROLE['image'])",
                           catalogue=self.ecrire(self.depot))
         lignes = fin.stdout.decode().splitlines()
         self.assertEqual(lignes[1:], ["whole sentences image"], fin.stderr.decode(errors="replace"))
-        # MOAWEE_STATE names the state file, and none is there: one line says so.
+        # MOAWEE_STATE names the state file, and this one is broken: one line says so.
         self.assertIn(f"state file {self.dossier / 'state.json'} not read", lignes[0])
 
     def test_the_gateway_does_not_start_on_a_broken_catalogue(self):

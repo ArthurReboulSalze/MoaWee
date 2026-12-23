@@ -1,5 +1,5 @@
 [Unit]
-Description=Voix (Piper ou Kokoro) gardee en memoire, 127.0.0.1:8880
+Description=MoaWee text to speech (Piper or Kokoro), 127.0.0.1:8880
 
 [Service]
 Environment=VOIX=jessica

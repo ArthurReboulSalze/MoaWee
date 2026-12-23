@@ -1,12 +1,12 @@
 [Unit]
-Description=Transcription Cohere Transcribe 2.0 Nano gardee en memoire, 127.0.0.1:8882
+Description=MoaWee speech to text (Cohere Transcribe 2.0 Nano), 127.0.0.1:8882
 
 [Service]
 EnvironmentFile=-%h/transcription/modele.env
 ExecStart=%h/transcription/venv/bin/python %h/transcription/server.py
 Restart=on-failure
 RestartSec=10
-# Plafond : la transcription occupe environ 420 Mo ; au-delà, elle est arrêtée seule.
+# Limit: the transcription takes about 420 MB; beyond, it is stopped alone.
 MemoryMax=1000M
 
 [Install]

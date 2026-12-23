@@ -237,7 +237,7 @@ def handler(monde):
                 if methode == "GET" and chemin == "/health":
                     return self.envoyer(200, {"status": "ok", "version": "0.3.0"})
                 if morceaux[:2] != ["moawee", "v1"]:
-                    raise Refus(404, "not_found", "chemin inconnu")
+                    raise Refus(404, "not_found", "unknown path")
                 reste = morceaux[2:]
                 donnees = self.corps() if methode in ("POST", "PUT") else None
                 if methode != "GET":
@@ -253,7 +253,7 @@ def handler(monde):
                             raise Refus(400, "invalid_body", "expected: « locked » and/or « warm », true or false")
                         return self.envoyer(200, monde.regler(reste[1], donnees))
                     if reste[:1] != ["connections"] or monde.mode == "ancienne":
-                        raise Refus(404, "not_found", "chemin inconnu")
+                        raise Refus(404, "not_found", "unknown path")
                     if monde.mode == "ailleurs":
                         raise Refus(403, "local_only", "connections are set from the machine itself only: "
                                                        "use its administration page")
@@ -267,7 +267,7 @@ def handler(monde):
                         return self.envoyer(200, monde.retirer(reste[1]))
                     if methode == "POST" and len(reste) == 3 and reste[2] == "test":
                         return self.envoyer(200, monde.essayer(reste[1]))
-                    raise Refus(404, "not_found", "chemin inconnu")
+                    raise Refus(404, "not_found", "unknown path")
             except Refus as refus:
                 self.refuser(refus)
 

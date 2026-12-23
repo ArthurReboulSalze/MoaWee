@@ -5,7 +5,7 @@
     python outils/live_quality.py --delays    # from the last word to the text, for 5, 15 and 30 seconds of speech
 
 Every line gives the free memory and the temperature, where the machine tells them. The measure stops by
-itself below 400 MB or above 80 degrees, and rests between two recordings (--rest, seconds).
+itself below 500 MB or above 75 degrees, and rests between two recordings (--rest, seconds).
 
 The sentences below are ours, spoken by the gateway's own voices, with pauses between and inside sentences,
 in silence, in a noisy room and from far away. Each recording is transcribed whole, then cut by live.Cutter,
@@ -50,7 +50,7 @@ SPOKEN = {
         ("Petit à petit,", 0.4), ("les gens ont commencé à parler entre eux,", 0.4),
         ("à raconter où ils allaient et pourquoi.", 0.8),
         ("Quand le train est enfin arrivé, personne n'était plus vraiment pressé de monter.", 0.5)]),
-    "en-work": ("en", "lessac", [
+    "en-work": ("en", "en-us", [
         ("Hello everyone.", 0.8), ("Here is what we decided this morning.", 0.9), ("The new version goes out on Monday,", 1.0),
         ("but only if the tests pass on both machines.", 0.8), ("Until then,", 0.9), ("please do not change the settings,", 0.6),
         ("even if something looks wrong.", 1.0), ("Write it down and send it to me instead.", 0.8),
@@ -184,11 +184,11 @@ def health():
     except (OSError, ValueError, StopIteration):
         return "", True
     hot = max(zones, default=0)
-    return f"[{free} MB free, {hot:.0f} C]", free >= 400 and hot <= 80
+    return f"[{free} MB free, {hot:.0f} C]", free >= 500 and hot <= 75
 
 
-def delays(gateway, rest):
-    for name in ("fr-letter", "fr-story", "en-work"):
+def delays(gateway, rest, only=""):
+    for name in (name for name in ("fr-letter", "fr-story", "en-work") if name.startswith(only)):
         language, voice, said = SPOKEN[name]
         sentences = [spoken(gateway, language, voice, text) for text, _ in said]
         for pause in (0.9, 0.0):  # without a pause, only the breath of each sentence is left
@@ -219,7 +219,7 @@ def main():
     options.add_argument("--rest", type=float, default=5)
     given = options.parse_args()
     if given.delays:
-        return delays(given.gateway, given.rest)
+        return delays(given.gateway, given.rest, given.only)
     cuts = {name: getattr(given, name) for name in ("pause", "least", "long_pause", "longest", "pace") if getattr(given, name)}
     given.folder.mkdir(parents=True, exist_ok=True)
     total = np.zeros(6, int)

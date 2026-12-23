@@ -1,28 +1,38 @@
 #!/usr/bin/env bash
-# Commande commune des services IA : appelée sous le nom voixctl, plamoctl, chatctl ou transcriptionctl.
-#   on           allume maintenant (même désactivé : la voix et la discussion le sont exprès)
-#   off          éteint pour l'instant (revient au prochain démarrage)
-#   redemarrer   éteint puis rallume
-#   activer      allume maintenant ET à chaque démarrage de la machine
-#   desactiver   éteint, et ne démarre plus avec la machine jusqu'à "activer"
-#   demarrage oui|non   règle seulement le démarrage avec la machine, sans allumer ni éteindre
-#   status       état actuel, mémoire, démarrage automatique
-#   choisir jessica|pierre|siwis|tom|kokoro|audio8   (voixctl) change de voix
-#   modele q4|q8                              (transcriptionctl) change de modèle
-#   choisir lfm|qwen|ministral|gemma          (chatctl) change de modèle de discussion
-#                                             (ou son identifiant du catalogue : lfm3-1.7b, qwen3.5-2b…)
-# Un seul modèle de texte à la fois : allumer la discussion éteint la traduction, et inversement.
+# One command for the AI services: called as voixctl, plamoctl, chatctl or transcriptionctl.
+#   on           starts it now (even one that is disabled: the voice and the chat are, on purpose)
+#   off          stops it for now (it comes back when the machine starts)
+#   restart      stops it, then starts it again
+#   enable       starts it now AND each time the machine starts
+#   disable      stops it, and no longer starts it with the machine
+#   startup yes|no   only sets whether it starts with the machine
+#   status       what it does now, memory, start with the machine
+#   choose jessica|pierre|siwis|tom|kokoro|audio8   (voixctl) changes the voice
+#   model q4|q8                               (transcriptionctl) changes the model
+#   choose lfm|qwen|ministral|gemma           (chatctl) changes the chat model
+#                                             (or its name in the catalogue: lfm3-1.7b, qwen3.5-2b…)
+# The former French words (redemarrer, activer, desactiver, demarrage oui|non, choisir, modele) still work.
+# One text model at a time under systemd: starting the chat stops the translation, and the other way round.
 set -u
 export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
 
 CMD=$(basename "$0")
 case "$CMD" in
-    voixctl)          NOM="Voix";            UNIT="voix.service";          PORT=8880 ;;
-    plamoctl)         NOM="Traduction";      UNIT="plamo.service";         PORT=8881 ;;
-    chatctl)          NOM="Discussion";      UNIT="chat.service";          PORT=8883 ;;
-    transcriptionctl) NOM="Voix vers texte"; UNIT="transcription.service"; PORT=8882 ;;
-    panneauctl)      NOM="Panneau web";      UNIT="panneau.service";       PORT=8890 ;;
-    *) echo "nom de commande inconnu : $CMD"; exit 2 ;;
+    voixctl)          NOM="Voice";           UNIT="voix.service";          PORT=8880 ;;
+    plamoctl)         NOM="Translation";     UNIT="plamo.service";         PORT=8881 ;;
+    chatctl)          NOM="Chat";           UNIT="chat.service";          PORT=8883 ;;
+    transcriptionctl) NOM="Speech to text";  UNIT="transcription.service"; PORT=8882 ;;
+    panneauctl)      NOM="Web page";         UNIT="panneau.service";       PORT=8890 ;;
+    *) echo "unknown command name: $CMD"; exit 2 ;;
+esac
+
+case "${1:-}" in  # the former words
+    redemarrer) shift; set -- restart "$@" ;;
+    activer)    shift; set -- enable "$@" ;;
+    desactiver) shift; set -- disable "$@" ;;
+    choisir)    shift; set -- choose "$@" ;;
+    modele)     shift; set -- model "$@" ;;
+    demarrage)  case "${2:-}" in oui) set -- startup yes ;; non) set -- startup no ;; *) set -- startup "${2:-}" ;; esac ;;
 esac
 
 # When the gateway holds the engines itself (MOAWEE_LAUNCHER=own in pipeline.service), these commands
@@ -48,19 +58,19 @@ action, choix = (args + ["", ""])[:2]
 if action == "status":
     c = demander()["channels"].get(canal) or sys.exit(f"{nom}: no model on this machine")
     memoire = f", {c['memory_used_mb']} MB" if c.get("memory_used_mb") else ""
-    print(f"{nom} ({c.get('voice') or c['model']}) : {'running' if c['running'] else 'stopped'}{memoire}"
+    print(f"{nom} ({c.get('voice') or c['model']}): {'running' if c['running'] else 'stopped'}{memoire}"
           f" · loaded: {'at start' if c['warm'] else 'on demand'}")
-elif action == "choisir" and choix:
+elif action == "choose" and choix:
     corps = {"model": "kokoro" if choix == "kokoro" else "piper", "voice": choix} if canal == "tts" else {"model": courts.get(choix, choix)}
     c = demander(corps)
-    print(f"{nom} : {c.get('voice') or c['model']} chosen")
+    print(f"{nom}: {c.get('voice') or c['model']} chosen")
 else:
-    corps, dit = {"on": ({"loaded": True}, "ready"), "off": ({"loaded": False}, "stopped"), "redemarrer": ({"restart": True}, "ready"),
-                  "activer": ({"warm": True}, "loaded, and at every start"), "desactiver": ({"warm": False, "loaded": False}, "stopped, loaded on demand"),
-                  "demarrage": ({"warm": choix == "oui"}, f"at start: {'yes' if choix == 'oui' else 'no'}")}.get(action, (None, ""))
+    corps, dit = {"on": ({"loaded": True}, "ready"), "off": ({"loaded": False}, "stopped"), "restart": ({"restart": True}, "ready"),
+                  "enable": ({"warm": True}, "loaded, and at every start"), "disable": ({"warm": False, "loaded": False}, "stopped, loaded on demand"),
+                  "startup": ({"warm": choix == "yes"}, f"at start: {choix}") if choix in ("yes", "no") else (None, "")}.get(action, (None, ""))
     if corps is None:
-        sys.exit(f"Usage: {cmd} {{on|off|redemarrer|activer|desactiver|choisir|status}}")
-    print("\n".join([f"{nom} : {dit}", *demander(corps).get("warnings", [])]))
+        sys.exit(f"Usage: {cmd} {{on|off|restart|enable|disable|startup yes/no|choose|status}}")
+    print("\n".join([f"{nom}: {dit}", *demander(corps).get("warnings", [])]))
 PY
 fi
 
@@ -83,15 +93,15 @@ detail() {
     esac
 }
 
-# Le panneau est servi en HTTPS (certificat de l'autorité du PC, inconnue ici : -k).
+# The page is served over HTTPS (a certificate of the PC's own authority, unknown here: -k).
 if [ "$CMD" = panneauctl ]; then SANTE="https://127.0.0.1:$PORT/health"; else SANTE="http://127.0.0.1:$PORT/health"; fi
 
 attendre() {
     for _ in $(seq 90); do
-        curl -kfs --noproxy '*' "$SANTE" >/dev/null && { echo "$NOM : prêt"; return 0; }
+        curl -kfs --noproxy '*' "$SANTE" >/dev/null && { echo "$NOM: ready"; return 0; }
         sleep 1
     done
-    echo "$NOM ne répond pas, voir : journalctl --user -u ${UNIT%.service}"
+    echo "$NOM does not answer, see: journalctl --user -u ${UNIT%.service}"
     return 1
 }
 
@@ -105,72 +115,72 @@ case "${1:-}" in
     on)
         systemctl --user start "$UNIT" && attendre ;;
     off)
-        systemctl --user stop "$UNIT" && echo "$NOM : éteint jusqu'au prochain démarrage" ;;
-    redemarrer)
+        systemctl --user stop "$UNIT" && echo "$NOM: stopped until the machine starts again" ;;
+    restart)
         systemctl --user restart "$UNIT" && attendre ;;
-    activer)
+    enable)
         if a_la_demande; then
-            echo "$NOM se charge à la demande : ce service n'a pas de démarrage automatique à activer (pour l'allumer : $CMD on)"
+            echo "$NOM is loaded on demand: it has no start with the machine to enable (to start it: $CMD on)"
             exit 1
         fi
         systemctl --user enable --now "$UNIT" && attendre ;;
-    desactiver)
+    disable)
         if a_la_demande; then
-            systemctl --user stop "$UNIT" && echo "$NOM : éteint (il se charge à la demande, jamais au démarrage)"
+            systemctl --user stop "$UNIT" && echo "$NOM: stopped (it is loaded on demand, never with the machine)"
             exit
         fi
-        systemctl --user disable --now "$UNIT" && echo "$NOM : éteint, il ne démarrera plus avec la machine tant que tu ne l'actives pas" ;;
-    demarrage)
+        systemctl --user disable --now "$UNIT" && echo "$NOM: stopped, and no longer started with the machine until it is enabled" ;;
+    startup)
         if a_la_demande; then
-            echo "$NOM se charge à la demande : ce service n'a pas de démarrage automatique"
+            echo "$NOM is loaded on demand: it does not start with the machine"
             exit 1
         fi
         case "${2:-}" in
-            oui) systemctl --user enable "$UNIT" >/dev/null 2>&1 && echo "$NOM : démarrera avec la machine" ;;
-            non) systemctl --user disable "$UNIT" >/dev/null 2>&1 && echo "$NOM : ne démarrera plus avec la machine" ;;
-            *) echo "Usage: $CMD demarrage {oui|non}"; exit 2 ;;
+            yes) systemctl --user enable "$UNIT" >/dev/null 2>&1 && echo "$NOM: will start with the machine" ;;
+            no) systemctl --user disable "$UNIT" >/dev/null 2>&1 && echo "$NOM: will no longer start with the machine" ;;
+            *) echo "Usage: $CMD startup {yes|no}"; exit 2 ;;
         esac ;;
     status)
-        etat="éteint"; mem=""
+        etat="stopped"; mem=""
         if en_marche; then
-            etat="en marche"
+            etat="running"
             pid=$(systemctl --user show -p MainPID --value "$UNIT")
-            [ "$pid" != 0 ] && mem=", $(awk '/VmRSS/{printf "%d Mo", $2/1024}' "/proc/$pid/status")"
+            [ "$pid" != 0 ] && mem=", $(awk '/VmRSS/{printf "%d MB", $2/1024}' "/proc/$pid/status")"
         fi
-        if a_la_demande; then auto="non, à la demande"; elif active_au_demarrage; then auto="oui"; else auto="NON (désactivé)"; fi
-        echo "$NOM ($(detail)) : $etat$mem · au démarrage : $auto" ;;
-    choisir)
+        if a_la_demande; then auto="no, on demand"; elif active_au_demarrage; then auto="yes"; else auto="NO (disabled)"; fi
+        echo "$NOM ($(detail)): $etat$mem · starts with the machine: $auto" ;;
+    choose)
         if [ "$CMD" = chatctl ]; then
             case "${2:-}" in
                 lfm|lfm3-1.7b)            m=LFM3-1.7B-QAD-Q4_0.gguf ;;
                 qwen|qwen3.5-2b)          m=Qwen3.5-2B-Q4_0.gguf ;;
                 ministral|ministral-3-3b) m=Ministral-3-3B-Instruct-2512-Q4_0.gguf ;;
                 gemma|gemma-4-e2b)        m=gemma-4-E2B_q4_0-it.gguf ;;
-                *) echo "Usage: chatctl choisir {lfm|qwen|ministral|gemma}"; exit 2 ;;
+                *) echo "Usage: chatctl choose {lfm|qwen|ministral|gemma}"; exit 2 ;;
             esac
-            [ -f "$HOME/chat/models/$m" ] || { echo "Modèle absent : $m"; exit 1; }
+            [ -f "$HOME/chat/models/$m" ] || { echo "Model not on the machine: $m"; exit 1; }
             echo "MODELE=$m" > "$HOME/chat/chat.env"
-            echo "Modèle choisi : $(detail)"
-            if en_marche; then systemctl --user restart "$UNIT" && attendre; else echo "(il servira au prochain allumage)"; fi
+            echo "Model chosen: $(detail)"
+            if en_marche; then systemctl --user restart "$UNIT" && attendre; else echo "(used the next time it starts)"; fi
             exit
         fi
-        [ "$CMD" = voixctl ] || { echo "choix : voixctl ou chatctl seulement"; exit 2; }
+        [ "$CMD" = voixctl ] || { echo "choose: voixctl or chatctl only"; exit 2; }
         case "${2:-}" in
             jessica|pierre|siwis|tom|kokoro|audio8) ;;
-            *) echo "Usage: voixctl choisir {jessica|pierre|siwis|tom|kokoro|audio8}"; exit 2 ;;
+            *) echo "Usage: voixctl choose {jessica|pierre|siwis|tom|kokoro|audio8}"; exit 2 ;;
         esac
         echo "VOIX=$2" > "$HOME/voix/voix.env"
-        echo "Voix choisie : $(detail)"
-        if en_marche; then systemctl --user restart "$UNIT" && attendre; else echo "(elle servira au prochain allumage)"; fi ;;
-    modele)
-        [ "$CMD" = transcriptionctl ] || { echo "choix de modèle : transcriptionctl seulement"; exit 2; }
+        echo "Voice chosen: $(detail)"
+        if en_marche; then systemctl --user restart "$UNIT" && attendre; else echo "(used the next time it starts)"; fi ;;
+    model)
+        [ "$CMD" = transcriptionctl ] || { echo "model: transcriptionctl only"; exit 2; }
         case "${2:-}" in
             q4) q=Q4_K_M ;;
             q8) q=Q8_0 ;;
-            *) echo "Usage: transcriptionctl modele {q4|q8}"; exit 2 ;;
+            *) echo "Usage: transcriptionctl model {q4|q8}"; exit 2 ;;
         esac
         echo "TRANSCRIBE_MODEL=cohere-transcribe-2.0-nano-$q.gguf" > "$HOME/transcription/modele.env"
-        echo "Modèle $q choisi"
+        echo "Model $q chosen"
         if en_marche; then systemctl --user restart "$UNIT" && attendre; fi ;;
-    *) echo "Usage: $CMD {on|off|redemarrer|activer|desactiver|status}"; exit 2 ;;
+    *) echo "Usage: $CMD {on|off|restart|enable|disable|startup|choose|status}"; exit 2 ;;
 esac

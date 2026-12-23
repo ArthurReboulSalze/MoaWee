@@ -100,6 +100,20 @@ class Processes(unittest.TestCase):
         self.assertIsNone(self.launcher.memory("voix.service"))
         until(lambda: self.gone(port))
 
+    @unittest.skipUnless(Path("/proc/self/status").exists(), "Linux says what is pinned")
+    def test_what_an_engine_pins_is_seen(self):
+        pin = "import ctypes; assert ctypes.CDLL(None).mlockall(1 | 4) == 0\n"  # as the speech engines do
+        for unit, before in (("voix.service", ""), ("plamo.service", pin)):
+            self.what[unit] = [sys.executable, "-c", before + ENGINE], {}, None
+            self.launcher.run("start", unit)
+            self.ask(unit)
+        self.assertEqual(self.launcher.pinned("voix.service"), 0)
+        self.assertGreater(self.launcher.pinned("plamo.service"), 3)
+        self.assertLessEqual(self.launcher.pinned("plamo.service"), self.launcher.memory("plamo.service"))
+        self.assertGreater(launcher.pin_limit_mb(), 0)
+        self.launcher.run("stop", "plamo.service")
+        self.assertEqual(self.launcher.pinned("plamo.service"), 0)
+
     def test_a_killed_gateway_leaves_no_engine(self):
         """At once on Windows, when the gateway starts again elsewhere."""
         parent = subprocess.Popen([sys.executable, "-c", f"""
@@ -174,6 +188,13 @@ class Commands(unittest.TestCase):
         self.assertEqual((arguments[0], env["VOIX"], env["VOIX_PORT"]), (sys.executable, "tom", "9001"))
         with self.assertRaisesRegex(launcher.EngineError, "is not there"):
             self.command("lfm3-1.7b", {"llama_server": str(self.home / "nowhere")})
+
+    def test_an_engine_is_told_to_pin_its_memory(self):
+        for name, mode in (("lfm3-1.7b", "mlock"), ("gemma-4-e2b", "mmap+mlock")):
+            self.assertEqual(self.option(self.command(name, pin=True)[0], "--load-mode"), mode)
+            self.assertNotIn("mlock", self.option(self.command(name)[0], "--load-mode"))
+        for name in ("piper", "cohere-transcribe-2.0-nano"):
+            self.assertEqual((self.command(name, pin=True)[1]["MOAWEE_PIN"], "MOAWEE_PIN" in self.command(name)[1]), ("1", False))
 
     def test_the_file_is_optional_and_never_fatal(self):
         self.assertEqual(launcher.read_machine(self.home / "none.json"), {})

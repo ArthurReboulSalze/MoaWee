@@ -1231,7 +1231,7 @@ class Handler(BaseHTTPRequestHandler):
         except access.Refused as refus_acces:
             self.envoyer(refus_acces.http, {"error": refus_acces.message, "code": refus_acces.code})
         except KeyError:
-            self.envoyer(404, {"error": "chemin inconnu"})
+            self.envoyer(404, {"error": "unknown path"})
         except ValueError as erreur:
             self.envoyer(400, {"error": str(erreur)})
 
@@ -1254,7 +1254,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.envoyer(200, (ICI / "index.html").read_bytes(), "text/html; charset=utf-8")
         if chemin == "/logo.svg" and (ICI / "logo.svg").is_file():  # also the page's icon
             return self.envoyer(200, (ICI / "logo.svg").read_bytes(), "image/svg+xml", cache="public, max-age=86400")
-        self.envoyer(404, {"error": "chemin inconnu"})
+        self.envoyer(404, {"error": "unknown path"})
 
     def autre_site(self):
         """Une page d'un autre site ne doit pas piloter les services."""
@@ -1266,7 +1266,7 @@ class Handler(BaseHTTPRequestHandler):
         """The JSON body of the request. ValueError when there is none, or it is too long."""
         longueur = int(self.headers.get("Content-Length", "0"))
         if not 0 < longueur <= MAX_BODY:
-            raise ValueError("corps invalide")
+            raise ValueError("invalid body")
         return json.loads(self.rfile.read(longueur))
 
     def changer(self, methode):
@@ -1274,7 +1274,7 @@ class Handler(BaseHTTPRequestHandler):
         /api/connexions/<id>, POST /api/connexions/<id>/test. Every answer is {"ok", "sortie"}:
         a refusal of the gateway is not an error of the panel, and comes in the gateway's words."""
         if self.autre_site():
-            return self.envoyer(403, {"error": "origine refusee"})
+            return self.envoyer(403, {"error": "web pages of other sites may not call this"})
         morceaux = self.path.split("?", 1)[0].strip("/").split("/")
         if methode == "POST" and morceaux[:2] == ["api", "access"] and len(morceaux) == 3:
             return self.acces(morceaux[2])
@@ -1287,10 +1287,10 @@ class Handler(BaseHTTPRequestHandler):
             elif morceaux[0] == "api" and morceaux[1:2] in (["machines"], ["placement"]):  # machines.py
                 reponse = MACHINES.change(methode, [urllib.parse.unquote(m) for m in morceaux[1:]], self.objet)
                 if reponse is None:
-                    return self.envoyer(404, {"error": "chemin inconnu"})
+                    return self.envoyer(404, {"error": "unknown path"})
                 oublier()  # the channels may have changed hands
             elif morceaux[:2] != ["api", "connexions"] or len(morceaux) > 4 or (len(morceaux) > 2 and not ident):
-                return self.envoyer(404, {"error": "chemin inconnu"})
+                return self.envoyer(404, {"error": "unknown path"})
             elif methode == "POST" and len(morceaux) == 2:
                 reponse = ajouter_connexion(self.objet())
             elif methode == "POST" and len(morceaux) == 4 and morceaux[3] == "test":
@@ -1300,7 +1300,7 @@ class Handler(BaseHTTPRequestHandler):
             elif methode == "DELETE" and len(morceaux) == 3:
                 reponse = retirer_connexion(ident)
             else:
-                return self.envoyer(404, {"error": "chemin inconnu"})
+                return self.envoyer(404, {"error": "unknown path"})
         except (ValueError, KeyError, TypeError, AttributeError) as erreur:
             return self.envoyer(400, {"error": str(erreur)})
         self.envoyer(200, reponse)
@@ -1404,5 +1404,5 @@ if __name__ == "__main__":
         serveur.contexte.minimum_version = ssl.TLSVersion.TLSv1_2
         serveur.contexte.load_cert_chain(TLS / "panneau.crt", TLS / "panneau.key")
         schema = "https"
-    print(f"panneau web : {schema}://{hote}:{PORT}", flush=True)
+    print(f"administration page: {schema}://{hote}:{PORT}", flush=True)
     serveur.serve_forever()

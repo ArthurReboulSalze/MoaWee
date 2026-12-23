@@ -1,5 +1,5 @@
 [Unit]
-Description=Passerelle MoaWee (adresse unique), 0.0.0.0:8884
+Description=MoaWee gateway (the one address), 0.0.0.0:8884
 
 [Service]
 # The gateway starts and stops the engines itself, as its own processes: as many models loaded as the
@@ -12,7 +12,7 @@ MemoryMax=3400M
 # Never the swap for a loaded model: loading the chat sent the transcription there, and the next
 # dictation took 6.5 s instead of 1.2. The kernel drops its file cache instead.
 MemorySwapMax=0
-# Facultatif : MOAWEE_CLE, MOAWEE_ORIGINES (voir FORMAT.md)
+# Optional: MOAWEE_CLE, MOAWEE_ORIGINES (see FORMAT.md)
 EnvironmentFile=-%h/pipeline/pipeline.env
 ExecStart=/usr/bin/python3 %h/pipeline/passerelle.py
 Restart=on-failure

@@ -12,6 +12,7 @@ POST /v1/speak/stream   -> flux : phrases découpées côté serveur, une par ch
                            chaque chunk préfixé par son taille en 4 octets (grandes premières),
                            fin marquée par la fermeture du flux. Corps : JSON {"text": ...} ou texte brut.
 """
+import ctypes
 import io
 import json
 import os
@@ -169,7 +170,7 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == "/health":
             self.reply(200, {"status": "ok", "voix": VOIX})
         else:
-            self.reply(404, {"error": "chemin inconnu"})
+            self.reply(404, {"error": "unknown path"})
 
     def do_OPTIONS(self):  # pré-vol pour les appels JSON venant d'une autre origine (Handy)
         self.send_response(204)
@@ -182,7 +183,7 @@ class Handler(BaseHTTPRequestHandler):
         try:
             length = int(self.headers.get("Content-Length", "0"))
             if not 0 < length <= MAX_BODY:
-                return self.reply(413, {"error": "corps vide ou trop long"})
+                return self.reply(413, {"error": "empty or too large a body"})
             brut = self.rfile.read(length).decode("utf-8")
             if self.headers.get_content_type() == "application/json":
                 data = json.loads(brut)
@@ -191,7 +192,7 @@ class Handler(BaseHTTPRequestHandler):
             else:
                 text, voix = brut.strip(), VOIX
             if not text:
-                return self.reply(400, {"error": "texte vide"})
+                return self.reply(400, {"error": "no text"})
         except (ValueError, TypeError) as error:
             return self.reply(400, {"error": str(error)})
         self.send_response(200)
@@ -202,7 +203,7 @@ class Handler(BaseHTTPRequestHandler):
             try:
                 audio, _ = synthesize(phrase, 1.0, "ogg", voix)
             except Exception as error:  # une phrase imprononçable ne casse pas les suivantes
-                print(f"echec de synthese : {type(error).__name__}: {error}", flush=True)
+                print(f"synthesis failed: {type(error).__name__}: {error}", flush=True)
                 continue
             try:
                 self.wfile.write(struct.pack(">I", len(audio)) + audio)
@@ -214,29 +215,29 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == "/v1/speak/stream":
             return self.stream()
         if self.path != "/v1/audio/speech":
-            return self.reply(404, {"error": "chemin inconnu"})
+            return self.reply(404, {"error": "unknown path"})
         # Une page web ouverte sur la machine ne peut pas envoyer du JSON sans pré-requête.
         if self.headers.get_content_type() != "application/json":
-            return self.reply(415, {"error": "Content-Type application/json attendu"})
+            return self.reply(415, {"error": "expected Content-Type: application/json"})
         try:
             length = int(self.headers.get("Content-Length", "0"))
             if not 0 < length <= MAX_BODY:
-                return self.reply(413, {"error": "corps vide ou trop long"})
+                return self.reply(413, {"error": "empty or too large a body"})
             data = json.loads(self.rfile.read(length))
             text = str(data["input"]).strip()
             fmt = str(data.get("response_format", "wav"))
             speed = float(data.get("speed", 1.0))
             voix = str(data.get("voice", "")) or VOIX_LANG.get(str(data.get("lang", "")).lower(), VOIX)
             if not text or fmt not in FORMATS or not 0.5 <= speed <= 2.0 or voix not in PIPER and voix != "kokoro":
-                raise ValueError("input, response_format, speed ou voix invalide")
+                raise ValueError("invalid input, response_format, speed or voice")
         except (ValueError, KeyError, TypeError) as error:
             return self.reply(400, {"error": str(error)})
         started = time.perf_counter()
         try:
             audio, mime = synthesize(text, speed, fmt, voix)
         except Exception as error:  # le service doit survivre à un texte imprononçable
-            print(f"echec de synthese : {type(error).__name__}: {error}", flush=True)
-            return self.reply(500, {"error": "synthese impossible"})
+            print(f"synthesis failed: {type(error).__name__}: {error}", flush=True)
+            return self.reply(500, {"error": "the synthesis failed"})
         print(f"{len(text)} caracteres en {time.perf_counter() - started:.1f}s", flush=True)
         self.reply(200, audio, mime)
 
@@ -244,10 +245,24 @@ class Handler(BaseHTTPRequestHandler):
         pass
 
 
+def pin():
+    """MOAWEE_PIN: what this engine holds now, its model above all, never goes to swap (Linux). The gateway
+    looks at the result: a refusal is only said here."""
+    if not os.environ.get("MOAWEE_PIN"):
+        return
+    try:
+        libc = ctypes.CDLL(None, use_errno=True)
+        if libc.mlockall(1 | 4):  # MCL_CURRENT | MCL_ONFAULT: no memory is taken for what is not used yet
+            raise OSError(ctypes.get_errno(), os.strerror(ctypes.get_errno()))
+    except (AttributeError, OSError, TypeError) as error:
+        print(f"memory not pinned: {error}", flush=True)
+
+
 if __name__ == "__main__":
     started = time.perf_counter()
     KOKORO = load_kokoro() if VOIX == "kokoro" else None
     synthesize("Prêt.", 1.0, "wav")  # échauffement : la première vraie demande sera aussi rapide
+    pin()
     server = ThreadingHTTPServer((HOTE, PORT), Handler)
-    print(f"pret en {time.perf_counter() - started:.1f}s : voix {VOIX}, {HOTE}:{PORT}", flush=True)
+    print(f"ready in {time.perf_counter() - started:.1f}s: voice {VOIX}, {HOTE}:{PORT}", flush=True)
     server.serve_forever()

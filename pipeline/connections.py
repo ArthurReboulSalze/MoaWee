@@ -491,7 +491,7 @@ class Connections:
                         try:
                             self.save(dict(self.all(), **{ident: dict(now, program=program)}))
                         except Error as error:
-                            print(f"echec : {error.message}", flush=True)
+                            print(f"failed: {error.message}", flush=True)
         finally:
             self.asking.discard(ident)
 
