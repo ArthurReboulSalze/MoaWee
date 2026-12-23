@@ -336,6 +336,30 @@ await clic("#q-oui"); await fini();
 e = await lire();
 verifier("390: removed", egal(Object.keys(e.connexions), ["lmstudio"]) && !e.deborde, Object.keys(e.connexions));
 
+// --- a program with a kind of its own: the form follows the kind
+await clic("#ajouter"); await jusqua("$('fiche').open");
+const genre = nom => clic(`js:[...document.querySelectorAll('#f-genres .option')].find(o => o.textContent.startsWith('${nom}'))`);
+await genre("FreeVideo");
+f = await fiche();
+verifier("kinds: FreeVideo says what its key is, and its channels are ticked", egal(f.canaux, ["video*", "image*"]) &&
+  /agent\/token/.test(await js("$('f-cle-aide').textContent")) && f.large <= 390 && !f.deborde, f);
+await genre("WanGP");
+await clic("js:document.querySelector('#f-adresses button')");
+f = await fiche();
+verifier("kinds: WanGP's address, channels, and what to switch on first", f.adresse === "http://127.0.0.1:8000/mcp" && f.nom === "WanGP" &&
+  egal(f.canaux, ["image*", "video*", "music*", "sound*"]) && /Enable MCP/.test(await js("$('f-genres').textContent")), f);
+await capture(`${IMAGES}/panneau-windows-390-wangp.png`, false);
+await clic("#f-valider"); await fini();
+e = await lire();
+recu = await fausse("/__recues");
+verifier("kinds: sent with its kind", egal(recu.recues.filter(r => r[0] === "POST").at(-1), ["POST", "/moawee/v1/connections",
+  { id: "wangp", name: "WanGP", kind: "wangp", address: "http://127.0.0.1:8000/mcp", channels: ["image", "video", "music", "sound"] }]), recu.recues.at(-1));
+verifier("kinds: its card names the channels it adds", egal(e.connexions.wangp.pilules, ["WanGP"]) && e.connexions.wangp.faits.Channels === "Image, Video, Music, Sound" &&
+  egal(e.connexions.wangp.modeles, ["gen_image -> image", "gen_video -> video", "gen_song -> music", "small_sfx -> sound"]) && !e.deborde, e.connexions.wangp);
+await clic(outil("edit", "wangp")); await jusqua("$('fiche').open");
+verifier("kinds: a connection keeps its own", (await js("document.querySelectorAll('#f-genres .option').length")) === 1 && (await fiche()).genre.startsWith("WanGP"), null);
+await clic("#f-annuler");
+
 verifier("the key never came back", !(await fuite()), null);
 rapport.erreursConsole = o.erreurs.filter(x => !voulues(x));
 verifier("no console error", rapport.erreursConsole.length === 0, rapport.erreursConsole);

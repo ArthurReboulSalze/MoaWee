@@ -8,6 +8,9 @@ POST /v1/chat/completions      discussion, traduction   (format OpenAI)
 POST /v1/audio/speech          texte -> voix            (format OpenAI)
 POST /moawee/v1/pipeline       plusieurs étapes en un appel
      /moawee/v1/transcriptions audio sent while the user speaks, transcribed at each pause (live.py)
+POST /v1/images/generations, /v1/videos     what connected programs make       (format OpenAI)
+POST /moawee/v1/music/generations, /moawee/v1/sound/generations
+     /moawee/v1/jobs/<id>      what takes long to make: its progress, its events, its files (jobs.py)
 PUT  /moawee/v1/channels/<channel>  lock a channel, keep it warm, load, stop or change its model, from the machine itself
      /moawee/v1/connections         other programs' APIs that serve channels (connections.py), from the machine itself
 GET  /health
@@ -46,10 +49,12 @@ from urllib.parse import parse_qs, urlencode, urlsplit
 
 import benchmark  # next to this file: the folder is deployed as it is
 import connections
+import jobs
 import launcher
 import live
 import measures
 import network
+import studios
 
 VERSION = "0.2.0"  # of this server: /health and /v1/capabilities give it
 SPEC = 2           # of the interface it speaks, docs/spec-v2.md
@@ -336,7 +341,8 @@ def connexions():
     with CREATION:
         if CONNEXIONS is None:
             CONNEXIONS = connections.Connections(
-                os.environ.get("MOAWEE_CONNECTIONS") or FICHIER_ETAT.with_name("connections.json"), CANAUX_SERVIS)
+                os.environ.get("MOAWEE_CONNECTIONS") or FICHIER_ETAT.with_name("connections.json"),
+                CANAUX_SERVIS, studios.KINDS)
         return CONNEXIONS
 
 
@@ -504,6 +510,74 @@ def oreille(modele, langue, clean):
 
 
 SESSIONS = live.Sessions(oreille)
+TRAVAUX = jobs.Jobs()
+
+
+def fabricant(canal, modele):
+    """(connection, its model's name) for something to make: the model named, or the first one this
+    machine's connections give for the channel."""
+    relies, titre = connexions(), jobs.CHANNELS[canal]
+    nom = str(modele or "").strip()
+    if nom.lower() in ("", canal):
+        offerts = relies.listed(canal)
+        if not offerts:
+            raise Erreur(503, "service_unavailable", f"nothing serves {titre} on this machine: connect a program "
+                         "that does from the administration page")
+        return offerts[0][0], offerts[0][1]["id"]
+    trouve = relies.find(nom)
+    if not trouve and nom in {fiche["id"] for _, fiche, _ in ailleurs().listed()}:
+        raise Erreur(400, "model_not_supported", f"« {nom} » is on another machine: what takes long to make is not "
+                     "passed on to it yet, ask that machine itself")
+    if not trouve or not relies.lists(*trouve):
+        raise Erreur(404, "model_not_found", f"no connection of this machine gives « {nom} »")
+    if canal not in relies.channels_of(*trouve):
+        raise Erreur(400, "model_not_supported", f"« {nom} » does not serve {titre}")
+    return trouve
+
+
+def commander_un_travail(canal, donnees):
+    """Starts the job a request describes. Every program gets the same few fields, checked here."""
+    def refuser(message):
+        raise Erreur(400, "invalid_body", message)
+
+    demande = {}
+    for champ in ("prompt", "lyrics"):
+        texte = donnees.get(champ) or ""
+        if not isinstance(texte, str) or len(texte) > MAX_TEXTE:
+            refuser(f"« {champ} » is a text of {MAX_TEXTE} characters at most")
+        if texte.strip():
+            demande[champ] = texte.strip()
+    if "prompt" not in demande:
+        raise Erreur(400, "missing_input", "« prompt » describes what to make")
+    if str(donnees.get("n") or 1) != "1":
+        refuser("« n »: one result per request")
+    taille = donnees.get("size")
+    if taille not in (None, "", "auto"):
+        cotes = re.fullmatch(r"([0-9]{2,5})x([0-9]{2,5})", str(taille))
+        demande["size"] = list(map(int, cotes.groups())) if cotes else refuser("« size » is WIDTHxHEIGHT, such as 1024x1024")
+    try:
+        if donnees.get("seconds") not in (None, ""):
+            demande["seconds"] = float(donnees["seconds"])
+            if type(donnees["seconds"]) is bool or not 0 < demande["seconds"] <= 3600:
+                raise ValueError
+        if donnees.get("seed") not in (None, ""):
+            demande["seed"] = int(donnees["seed"])
+    except (TypeError, ValueError, OverflowError):
+        refuser("« seconds » and « seed » are numbers")
+    connexion, modele = fabricant(canal, donnees.get("model"))
+    return TRAVAUX.start(connexions(), studios.KINDS[connexion["kind"]], connexion, canal, modele, demande)
+
+
+def video_openai(travail):
+    """A job as OpenAI's videos API gives it."""
+    vue = travail.view()
+    erreur = vue.get("error") or ({"code": "cancelled", "message": "cancelled"} if vue["status"] == "cancelled" else None)
+    return {"id": vue["id"], "object": "video", "created_at": vue["created"], "model": vue["model"],
+            "status": {"running": "in_progress", "cancelled": "failed"}.get(vue["status"], vue["status"]),
+            "progress": 100 if vue["status"] == "completed" else round(100 * (vue["progress"] or 0)),
+            **({"seconds": f"{travail.asked['seconds']:g}"} if "seconds" in travail.asked else {}),
+            **({"size": "{}x{}".format(*travail.asked["size"])} if "size" in travail.asked else {}),
+            "error": erreur}
 
 
 def prononcer(texte, voix="", langue=""):
@@ -1039,6 +1113,14 @@ def fiche_canal(canal):
                 # Neither applies while another program holds the model.
                 **{cle: etats()[canal][cle] and not lie for cle in ("locked", "warm")},
                 **(tenue(canal) if PILOTE and ROLE[canal] in UNITES and installe(modele_du_service(canal) or modele_actif(canal)) else {})}
+
+
+def fiche_a_faire(canal):
+    """A channel of what takes long to make, served by connections alone; None when none does."""
+    modeles = [nom_relie((connexion, modele["id"])) for connexion, modele, _ in connexions().listed(canal)]
+    if modeles:
+        return {"name": jobs.CHANNELS[canal], "model": modeles[0], "models": modeles, "streaming": "job",
+                "loaded": False, "locked": False, "warm": False}
 
 
 def tenue(canal):
@@ -1596,6 +1678,10 @@ def liste_modeles():
     actifs = {canal: nom_relie(lie) if lie else modele_actif(canal) for canal, lie in lies.items()}
     charges = {modele_du_service(canal) for canal in CANAUX if PILOTE and pret(ROLE[canal])}
 
+    offerts = connexions().listed() if connexions().all() else ()
+    for canal in jobs.CHANNELS:  # what takes long to make: the first model a connection gives
+        actifs.setdefault(canal, next((nom_relie((c, m["id"])) for c, m, canaux in offerts if canal in canaux), None))
+
     def fiche(nom):
         if nom not in MODELES:  # « transcription » and « voix » stay as version 1 gave them
             return {}
@@ -1618,9 +1704,12 @@ def liste_modeles():
                     "owned_by": connexion["id"], "connection": connexion["id"], "channels": canaux,
                     "memory_mb": None, "installed": True} if "card" not in modele else dict(modele["card"]),
                    active=[c for c in canaux if actifs[c] == nom_relie((connexion, modele["id"]))],
+                   **({"voices": modele["voices"]} if modele.get("voices") else {}),
                    **({"loaded": modele["loaded"]} if modele["loaded"] is not None else {}))
               for connexion, modele, canaux in (ailleurs().listed() if ailleurs().all() else ())
-              if nom_relie((connexion, modele["id"])) not in ici]
+              if nom_relie((connexion, modele["id"])) not in ici
+              # A node's: such a job cannot be passed on to it yet, so it is not offered here.
+              and not (connexion.get("node") and set(canaux) <= set(jobs.CHANNELS))]
     return [
         dict({"id": nom, "object": "model", "created": 0, "owned_by": "moawee"}, **fiche(nom))
         for nom in noms if nom in ici or all(relie["id"] != nom for relie in relies)] + relies
@@ -1628,6 +1717,8 @@ def liste_modeles():
 
 def capacites():
     canaux = {canal: fiche_canal(canal) for canal in CANAUX}
+    if connexions().all():
+        canaux.update({canal: fiche_a_faire(canal) for canal in jobs.CHANNELS if not canaux.get(canal)})
     return {"server": "moawee", "version": VERSION, "spec": SPEC, "machine": machine(), **reseau().about(),
             # a machine may serve only some channels
             "channels": {canal: fiche for canal, fiche in canaux.items() if fiche}}
@@ -1651,6 +1742,8 @@ class Handler(BaseHTTPRequestHandler):
         if origine in ORIGINES:
             self.send_header("Access-Control-Allow-Origin", origine)
             self.send_header("Vary", "Origin")
+        if code == 206:
+            self.send_header("Content-Range", self.portion or "")
         if taille is None:  # flux : la fermeture de la connexion marque la fin
             self.send_header("Cache-Control", "no-cache")
             self.close_connection = True
@@ -2027,8 +2120,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def suivre_ecoute(self, session):
         """The events of a session, from its start or after the last one the client has seen."""
-        vu = self.headers.get("Last-Event-ID") or parse_qs(urlsplit(self.path).query).get("after", ["0"])[0]
-        vu, fini = int(vu) if re.fullmatch(r"[0-9]{1,15}", vu) else 0, False
+        vu, fini = self.deja_vu(), False
         self.entetes(200, "text/event-stream")
         while not fini:
             evenements, fini = session.follow(vu, 10)
@@ -2053,6 +2145,83 @@ class Handler(BaseHTTPRequestHandler):
         session.drop()
         self.envoyer(200, {"deleted": session.id})
 
+    def image(self):
+        """OpenAI's route: the picture in the answer, once it is made; or at once the job, when asked."""
+        donnees = self.json()
+        if donnees.get("response_format") not in (None, "b64_json"):
+            raise Erreur(400, "unsupported_format", "« response_format »: b64_json, the picture is in the answer")
+        travail = commander_un_travail("image", donnees)
+        if donnees.get("background") is True:
+            return self.envoyer(202, travail.view())
+        travail.finish()
+        reponse, _ = travail.content(0)
+        with reponse:
+            image = reponse.read()
+        self.envoyer(200, {"created": int(travail.created), "data": [{"b64_json": base64.b64encode(image).decode()}],
+                           "job": travail.id})
+
+    def video(self):
+        # OpenAI's own client sends a form, others JSON.
+        forme = self.headers.get("Content-Type", "").lower().startswith("multipart/")
+        donnees = self.formulaire() if forme else self.json()
+        if donnees.get("input_reference"):
+            raise Erreur(400, "invalid_body", "« input_reference »: a video from a picture is not served yet")
+        self.envoyer(200, video_openai(commander_un_travail("video", donnees)))
+
+    def fabriquer(self, canal):
+        self.envoyer(202, commander_un_travail(canal, self.json()).view())
+
+    def suivre_travail(self, travail):
+        """The news of a job, from the last the client has seen: only the newest counts, so it alone is sent."""
+        vu, fini = self.deja_vu(), False
+        self.entetes(200, "text/event-stream")
+        while not fini:
+            nouvelle = travail.follow(vu, 10)
+            if nouvelle:
+                vu, vue = nouvelle
+                fini = vue["status"] in jobs.DONE
+                self.wfile.write(live.event(vu, dict(vue, type="job." + (vue["status"] if fini else "progress"))))
+            else:
+                self.wfile.write(b": still here\n\n")
+            self.wfile.flush()
+
+    def oter_travail(self, travail, **reponse):
+        self.sans_corps()
+        TRAVAUX.remove(travail)
+        self.envoyer(200, reponse or {"deleted": travail.id})
+
+    def livrer(self, travail, numero):
+        """A file a job made, straight from the program that holds it, or the part « Range » asks for."""
+        portion = self.headers.get("Range")
+        reponse, sortie = travail.content(numero, {"Range": portion} if portion else None)
+        with reponse:
+            taille = reponse.headers.get("Content-Length")
+            if reponse.response.status == 206:
+                self.portion = reponse.headers.get("Content-Range")
+            self.entetes(reponse.response.status, sortie["type"], taille)
+            while True:
+                bloc = reponse.read(65536)
+                if not bloc:
+                    break
+                self.wfile.write(bloc)
+
+    def travail(self, **actions):
+        """The route of a job that this request names, for `traiter`: /moawee/v1/jobs/, or OpenAI's /v1/videos/."""
+        chemin = urlsplit(self.path).path.rstrip("/")
+        trouve = re.fullmatch(r"(/moawee/v1/jobs|/v1/videos)/([^/]+)(?:/(events|content)(?:/([0-9]{1,3}))?)?", chemin)
+        video = trouve and trouve.group(1) == "/v1/videos"
+        action = trouve and actions.get(("video_" if video else "") + (trouve.group(3) or "job"))
+        if not action or trouve.group(3) == "content" and video == bool(trouve.group(4)) or (
+                trouve.group(3) == "events" and trouve.group(4)):
+            return {}
+        numero = {"numero": int(trouve.group(4) or 0)} if trouve.group(3) == "content" else {}
+        return {chemin: lambda moi: action(moi, TRAVAUX.find(trouve.group(2), "video" if video else None), **numero)}
+
+    def deja_vu(self):
+        """The number of the last event the client has seen."""
+        vu = self.headers.get("Last-Event-ID") or parse_qs(urlsplit(self.path).query).get("after", ["0"])[0]
+        return int(vu) if re.fullmatch(r"[0-9]{1,15}", vu) else 0
+
     def ecoute(self, **actions):
         """The route of an open session that this request names, for `traiter`."""
         chemin = urlsplit(self.path).path.rstrip("/")
@@ -2061,7 +2230,12 @@ class Handler(BaseHTTPRequestHandler):
         return {chemin: lambda moi: action(moi, SESSIONS.find(trouve.group(1)))} if action else {}
 
     def do_GET(self):
-        self.traiter({**self.ecoute(events=Handler.suivre_ecoute), "/health": Handler.sante, "/v1/models": Handler.modeles,
+        self.traiter({**self.ecoute(events=Handler.suivre_ecoute),
+                      **self.travail(job=lambda moi, travail: moi.envoyer(200, travail.view()),
+                                     events=Handler.suivre_travail, content=Handler.livrer,
+                                     video_job=lambda moi, travail: moi.envoyer(200, video_openai(travail)),
+                                     video_content=Handler.livrer),
+                      "/health": Handler.sante, "/v1/models": Handler.modeles,
                       "/v1/capabilities": Handler.capacites, "/moawee/v1/connections": Handler.lister_connexions})
 
     def do_POST(self):
@@ -2070,6 +2244,9 @@ class Handler(BaseHTTPRequestHandler):
                       "/v1/audio/speech": Handler.parler, "/v1/pipeline": Handler.pipeline,
                       "/moawee/v1/connections": Handler.ajouter_connexion, "/moawee/v1/benchmarks": Handler.mesurer,
                       "/moawee/v1/transcriptions": Handler.ouvrir_ecoute,
+                      "/v1/images/generations": Handler.image, "/v1/videos": Handler.video,
+                      "/moawee/v1/music/generations": lambda moi: moi.fabriquer("music"),
+                      "/moawee/v1/sound/generations": lambda moi: moi.fabriquer("sound"),
                       **self.ecoute(audio=Handler.recevoir_son, close=Handler.finir_ecoute),
                       **({essai.group(): lambda moi: moi.essayer_connexion(essai.group(1))} if essai else {})})
 
@@ -2084,7 +2261,9 @@ class Handler(BaseHTTPRequestHandler):
     def do_DELETE(self):
         nom = urlsplit(self.path).path.rstrip("/").rpartition("/")[2]
         self.traiter({f"/moawee/v1/connections/{nom}": lambda moi: moi.oter_connexion(nom),
-                      **self.ecoute(session=Handler.oter_ecoute)})
+                      **self.ecoute(session=Handler.oter_ecoute),
+                      **self.travail(job=Handler.oter_travail, video_job=lambda moi, travail: moi.oter_travail(
+                          travail, id=travail.id, object="video.deleted", deleted=True))})
 
     def do_OPTIONS(self):  # question préalable d'un navigateur, pour les origines autorisées
         autorisee = self.headers.get("Origin") in ORIGINES

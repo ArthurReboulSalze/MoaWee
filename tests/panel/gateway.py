@@ -32,6 +32,8 @@ PROGRAMMES = {
     "http://127.0.0.1:11434/v1": ["llama4:8b", "translategemma:4b"],
     "http://203.0.113.9:1234/v1": ["big-remote-70b"],
 }
+# A program with a kind of its own says which channel each of its models serves.
+STUDIOS = {"http://127.0.0.1:8000/mcp": {"gen_image": "image", "gen_video": "video", "gen_song": "music", "small_sfx": "sound"}}
 TITRES = {"stt": "Speech to text", "tts": "Text to speech", "translation": "Translation", "llm": "Chat"}
 GRAINS = {"stt": "whole", "tts": "sentences", "translation": "tokens", "llm": "tokens"}
 
@@ -70,6 +72,9 @@ class Monde:
 
     def trouves(self, k):
         """(found models, None) or (None, the refusal) for a connection."""
+        if k["kind"] != "openai" and k["address"] in STUDIOS:
+            return [{"id": f"{k['id']}/{nom}", "model": nom, "channels": [canal], "hidden": False}
+                    for nom, canal in STUDIOS[k["address"]].items() if canal in k["channels"]], None
         noms = PROGRAMMES.get(k["address"].rstrip("/"))
         if noms is None:
             return None, Refus(502, "connection_unreachable",

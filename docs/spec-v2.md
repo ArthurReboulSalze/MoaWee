@@ -32,6 +32,8 @@ refers to the other instead of saying it again.
 | `POST /v1/chat/completions` | `llm`, `translation` | OpenAI format |
 | `GET /v1/models` | – | OpenAI list, with MoaWee fields |
 | `POST /moawee/v1/transcriptions` | `stt` | opens a session: audio sent while the user speaks (below) |
+| `POST /v1/images/generations`, `/v1/videos` | `image`, `video` | OpenAI format ("Jobs", below) |
+| `POST /moawee/v1/music/generations`, `/moawee/v1/sound/generations` | `music`, `sound` | jobs too |
 | `POST /moawee/v1/pipeline` | all | several channels in one call, unchanged from v1 |
 | `GET /moawee/v1/capabilities` | – | what this machine serves |
 | `PUT /moawee/v1/channels/<channel>` | – | lock a channel, keep it warm, load or stop it, change its model; from the machine itself only |
@@ -122,6 +124,59 @@ Rules:
   else can guess it. Errors: `session_not_found` (404), `session_closed` (409),
   `too_many_sessions` (429, 8 at once), `audio_too_far_ahead` (413, more than
   15 minutes not transcribed yet).
+
+## Jobs
+
+A picture, a video, music or a sound effect takes seconds to minutes to
+make. Each has its own channel, even when one program serves several:
+`image`, `video`, `music` and `sound` (effects and ambience; speech stays in
+`tts`). They are served by connections, exist only when one serves them, and
+their `streaming` grain is `job`: start one, follow it, fetch the file.
+
+| Route | Does |
+|---|---|
+| `POST /v1/images/generations` | OpenAI's: answers once the picture is made, in `b64_json`. With `"background": true`, answers at once with the job |
+| `POST /v1/videos`, `GET`, `DELETE /v1/videos/<id>`, `GET /v1/videos/<id>/content` | OpenAI's, in JSON or as a form; the video's id is the job's |
+| `POST /moawee/v1/music/generations` | answers with the job; `prompt` describes the music, `lyrics` are the words (none: instrumental) |
+| `POST /moawee/v1/sound/generations` | answers with the job |
+| `GET /moawee/v1/jobs/<id>` | the job |
+| `GET /moawee/v1/jobs/<id>/events` | its news as they come |
+| `GET /moawee/v1/jobs/<id>/content/<index>` | a file it made; `Range` is accepted |
+| `DELETE /moawee/v1/jobs/<id>` | cancels it, here and in the program, or forgets it |
+
+What is asked is the same for every program: `prompt`, and optionally
+`model`, `size` (`1280x720`), `seconds`, `seed`. Anything else is ignored: a
+program's own settings are not passed on. One result per request (`n`: 1).
+
+```json
+{"id": "job_5f0c…", "object": "job", "channel": "video", "model": "freevideo/vdn-h3",
+ "created": 1798012800, "status": "running", "progress": 0.375, "phase": "sampling",
+ "step": {"done": 3, "total": 8}, "outputs": []}
+```
+
+- `status`: `queued`, `running`, `completed`, `failed` (with `error`) or
+  `cancelled`. OpenAI's videos say `in_progress` for `running`, and `failed`
+  for `cancelled`, which they do not have.
+- `progress` goes from 0 to 1, and is `null` when the program does not know
+  it: WanGP counts the steps of the current phase only, which `step` gives.
+- `outputs`: `index`, `type`, `bytes` (`null` when the program does not say).
+- `"stale": true`: the program does not answer right now, and this is the
+  last state known. After ten minutes of silence the job has failed.
+- **Events** carry the job, a growing id and a type: `job.progress`, then
+  `job.completed`, `job.failed` or `job.cancelled`, which ends the stream.
+  Only the newest state is sent. `Last-Event-ID`, or `?after=`, resumes; a
+  job that ended gives its last event again.
+- **The file stays with the program that made it** and is read from there:
+  MoaWee keeps no copy. A job can be asked for during 24 hours, as long as
+  MoaWee and the program run. MoaWee forgets its jobs when it restarts; the
+  program finishes on its own, and keeps the result in its own gallery.
+- 16 jobs at most wait or run at a time (`too_many_jobs`, 429). Other
+  refusals: `job_not_found` 404, `job_not_finished` 409, `output_not_found`
+  404, `model_not_installed` 409, `job_cancelled` 409.
+- A channel's model, when the request names none, is the first one its
+  connections give.
+- A node's jobs are not passed on yet: its image, video, music and sound
+  models are not listed by its host.
 
 ## Naming a model
 
@@ -288,14 +343,14 @@ kept warm.
 
 A channel's models need not run in MoaWee's own engines. A **connection**
 points a machine at another program's API on the same machine or the home
-network: LM Studio, Ollama, a voice studio. Its models join
+network: LM Studio, Ollama, VoiceStudio, WanGP, FreeVideo. Its models join
 the channels, next to the catalogue's, and clients use them the same way.
 
 | Field | Meaning |
 |---|---|
 | `id` | short name, and the prefix of its models: `lmstudio/gemma-4-e4b` |
 | `name` | display name |
-| `kind` | the API it speaks (below) |
+| `kind` | the API it speaks (below); it does not change afterwards |
 | `address` | where it answers, e.g. `http://127.0.0.1:1234/v1` |
 | `key` | optional; stored on the machine, never returned: a connection says `has_key` |
 | `channels` | the channels it may serve |
@@ -304,9 +359,25 @@ the channels, next to the catalogue's, and clients use them the same way.
 | `kind` | Speaks | Serves |
 |---|---|---|
 | `openai` | OpenAI's routes: `/models`, `/chat/completions`, `/audio/transcriptions`, `/audio/speech` | `llm` and `translation`; `stt` and `tts` when its `channels` say so, since a server cannot be asked whether it has them |
-| `voicestudio` | VoiceStudio's local API: OpenAI's audio routes, plus its own list of voices and its sound effects | `tts`, `stt`, `sound`; planned |
-| `wangp` | WanGP's agent server (Model Context Protocol over HTTP), which the user switches on in WanGP | `image`, `video`, `music`, `sound`; planned |
-| `freevideo` | FreeVideo's agent API, with its token | `video`, `image`; planned |
+| `voicestudio` | VoiceStudio's local API: OpenAI's audio routes, plus its own list of voices and its sound effects (when they are installed) | `tts`, `stt`, `sound` |
+| `wangp` | WanGP's agent server (Model Context Protocol over HTTP), which the user switches on in WanGP: *Configuration > Agents > Enable MCP with Web UI*, then restart | `image`, `video`, `music`, `sound` |
+| `freevideo` | FreeVideo's agent API; its `key` is the token in `agent/token` of FreeVideo's engine folder | `video`, `image` |
+
+An address without a path gets its kind's: `/v1`, `/mcp` or
+`/freevideo/agent/v1`. The last three kinds were written from the programs'
+own code and are tested against programs that imitate them (the protocol of
+`wangp` also against the real MCP library); **none has been tried with the
+real program yet**.
+
+- `voicestudio`: one name for the engine in use (`tts-1`, `whisper-1`), then
+  its engines by name. `voices` in `/v1/models` lists the user's own voices.
+- `wangp`: its models are the user's ready-made templates, `gen_image` being
+  the default one and `gen_image/<template>` the others; for `sound`, the
+  models that say they make sound effects. A model whose files are not on
+  the disk is refused (`model_not_installed`): WanGP would download several
+  gigabytes without a word.
+- `freevideo`: `vdn-h3` for videos, `default-image` for the picture model
+  chosen in FreeVideo. A video's sides are rounded to multiples of 32.
 
 Administration, from the machine itself only, like the channel states:
 
@@ -448,37 +519,9 @@ it. See the steps in [standardisation.md](standardisation.md).
 - **`awake`**, a third channel state, only on a locked channel: memory
   pinned and the model woken at intervals, so it answers at once after any
   silence.
-- **Channels for what is generated**, each its own even when one program
-  serves several: `image`, `video`, `music` and `sound` (effects and
-  ambience; speech stays in `tts`). A generation takes seconds to minutes,
-  so these channels work as jobs: start one, follow its progress and
-  previews as events, fetch the result. Routes follow the rule above:
-  OpenAI's where it has one (`/v1/images/generations`, its videos API),
-  MoaWee's own under `/moawee/v1/` for `music` and `sound`. A job has an
-  identifier, its progress can be followed again from where a client left
-  off, and its result is fetched apart, so that it crosses a host like any
-  other request:
-  - `GET /moawee/v1/jobs/<id>`: `id`, `channel`, `model`, `status`
-    (`queued`, `running`, `completed`, `failed`, `cancelled`), `progress`
-    from 0 to 1, `outputs` (`index`, `type`, `bytes`), `error`. The id is
-    random and long enough to be unique across machines. `bytes` is given
-    as soon as the file exists. `"stale": true` means this is the last
-    state known, from a machine that cannot be reached right now: the job
-    may well be finishing.
-  - `GET /moawee/v1/jobs/<id>/events`: a stream whose events carry a
-    growing id; `Last-Event-ID` resumes after it. `job.progress`
-    (`progress`, `step`, `eta_s`), `job.preview`, `job.completed`,
-    `job.failed`. A finished job replays its last event.
-  - `GET /moawee/v1/jobs/<id>/content/<index>`: the file, with `Range`
-    accepted to resume a download. `DELETE /moawee/v1/jobs/<id>` cancels or
-    removes.
-  - Starting one: `POST /v1/videos` in OpenAI's shape, whose id is the
-    job's; `POST /v1/images/generations` in OpenAI's shape, answering when
-    done as OpenAI does, or at once with the job when `"background": true`;
-    `POST /moawee/v1/music/generations` and `/moawee/v1/sound/generations`,
-    which answer with the job.
-  - A job and its files stay on the machine that made them, 24 hours unless
-    set otherwise. A job is never restarted by itself.
+- **More about jobs**: `job.preview` events and `eta_s`; jobs passed on to a
+  node; choosing a job channel's model as for the other channels; pictures
+  and sounds given as input (`/v1/images/edits`, a video's first frame).
 - **Stable names.** `locked`, `warm`, `awake`, `measured`, `storage` and
   `acceleration` are what a node reports to its host: they keep their name
   and meaning once implemented.

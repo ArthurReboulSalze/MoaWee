@@ -215,7 +215,7 @@ class Passerelle(unittest.TestCase):
     def redemarrer(self):
         """The connections as a gateway that starts finds them in their file."""
         passerelle.CONNEXIONS = connections.Connections(self.etat.with_name("connections.json"),
-                                                        passerelle.CANAUX_SERVIS)
+                                                        passerelle.CANAUX_SERVIS, passerelle.studios.KINDS)
         return passerelle.CONNEXIONS
 
     def demander(self, methode, chemin, corps=None, entetes=None):
@@ -1744,7 +1744,7 @@ class Passerelle(unittest.TestCase):
                 ({"id": "Mon Studio"}, "« id » is a short name"), ({"id": ""}, "« id »"), ({"id": 3}, "« id »"),
                 ({"id": "a/b"}, "« id »"), ({"id": "x" * 33}, "« id »"),
                 ({"name": ""}, "« name »"), ({"name": "n" * 61}, "« name »"),
-                ({"kind": "mcp"}, "kind « mcp » is planned"), ({"kind": "voicestudio"}, "is planned"),
+                ({"kind": "mcp"}, "openai, voicestudio, wangp, freevideo"),
                 ({"kind": "ollama"}, "« kind » is the API"), ({"kind": ["openai"]}, "« kind »"),
                 ({"address": None}, "« address »"), ({"address": "127.0.0.1:1234"}, "« address »"),
                 ({"address": "ftp://127.0.0.1/v1"}, "« address »"), ({"address": "http://"}, "« address »"),
