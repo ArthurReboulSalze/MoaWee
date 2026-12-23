@@ -757,6 +757,12 @@ class Lines(Encrypted):
         self.assertEqual(self.host.ask("DELETE", "/moawee/v1/nodes/pc")[0], 200)
         self.assertEqual(self.host.ask("GET", "/moawee/v1/placement"), (200, {"assigned": []}))
 
+    def test_another_machine_takes_over_unless_the_user_said_no(self):
+        there = {"model": "piper", "node": "pc"}
+        self.assertEqual(self.place(there)[1]["assigned"], [dict(there, fallback=True)])
+        self.assertEqual(self.place(dict(there, fallback=False))[1]["assigned"], [dict(there, fallback=False)])
+        self.assertEqual(self.place(there)[1]["assigned"], [dict(there, fallback=False)])  # the choice stays
+
     def test_a_node_that_fails_is_replaced_until_its_next_sign_of_life(self):
         self.place({"model": "piper", "node": "pc", "fallback": True})
         network_ = self.host.network
@@ -1167,14 +1173,14 @@ class Adoption(Encrypted):
         self.assertEqual(self.found(), [])  # it is a node now, not a machine to take
 
     def test_the_password_is_asked_and_never_kept_nor_sent(self):
-        self.allow("password", "blue garden")
+        self.allow("password", "blue garden gate")
         heard, real = [], self.host.network.host.answer_to
         self.host.network.host.answer_to = lambda said, address: heard.append(said) or real(said, address)
         self.assertEqual(self.take()[1]["error"]["code"], "password_needed")
-        status, said = self.take(password="red garden")
+        status, said = self.take(password="red garden gate")
         self.assertEqual((status, said["error"]["code"]), (403, "wrong_password"))
         self.assertEqual(self.node.network.role, "standalone")
-        self.assertEqual(self.take(password="blue garden")[0], 200)
+        self.assertEqual(self.take(password="blue garden gate")[0], 200)
         self.connected(self.host, self.node)
         for text in (json.dumps(heard), self.node.network.path.read_text(encoding="utf-8"),
                      self.host.network.host.path.read_text(encoding="utf-8"), json.dumps(self.node.network.card())):
@@ -1188,7 +1194,7 @@ class Adoption(Encrypted):
         host.join = lambda data, address=None: joined.append(data)
         host.answer_to = lambda said, address: {"wants": True}
         host.invite = lambda data, address=None: {"proof": "0" * 64}
-        self.allow("password", "blue garden")
+        self.allow("password", "blue garden gate")
         until(lambda: "wrong password" in self.said.getvalue())
         self.assertEqual((joined, self.node.network.role), ([], "standalone"))
 
@@ -1261,13 +1267,13 @@ class Adoption(Encrypted):
         false.network.host.invite = lambda data, address=None: stolen.append(data["adoption"]) or {"proof": "0" * 64}
         self.host.network.host.answer_to = lambda said, address, real=self.host.network.host.answer_to: (
             real(said, address) and {})  # the click waits: the machine is not told
-        self.allow("password", "blue garden")
+        self.allow("password", "blue garden gate")
         node = self.node.network
         with self.assertRaises(connections.Error) as caught:
             node.knock("127.0.0.1", false.network.port, node.name, lambda found: network.adopting(
                 node.settings["adoption"]["own"], found), "n" * 32, {"name": "f", "fingerprint": false.network.host.fingerprint})
         self.assertEqual((caught.exception.code, len(set(stolen))), ("wrong_password", 1))
-        click = threading.Thread(target=self.take, kwargs={"password": "blue garden"}, daemon=True)
+        click = threading.Thread(target=self.take, kwargs={"password": "blue garden gate"}, daemon=True)
         click.start()
         host = self.host.network.host
         self.assertNotEqual(host.fingerprint, false.network.host.fingerprint)
@@ -1299,14 +1305,14 @@ class Adoption(Encrypted):
         self.assertEqual(len(self.host.network.host.nodes), 1)
 
     def test_a_choice_that_cannot_be_is_refused(self):
-        for wrong in ({"adoption": "yes"}, {"adoption_password": "blue garden"}, {"adoption": "open", "adoption_password": "x" * 9}):
+        for wrong in ({"adoption": "yes"}, {"adoption_password": "blue garden gate"}, {"adoption": "open", "adoption_password": "x" * 9}):
             self.assertEqual(self.node.ask("PUT", "/moawee/v1/network", wrong)[1]["error"]["code"], "invalid_body")
-        self.assertEqual(self.node.ask("PUT", "/moawee/v1/network", {"adoption": "password", "adoption_password": "short"})[1]
+        self.assertEqual(self.node.ask("PUT", "/moawee/v1/network", {"adoption": "password", "adoption_password": "eleven char"})[1]
                          ["error"]["code"], "password_too_short")
         self.assertEqual(self.node.network.adoption, "off")
 
     def test_the_choice_is_kept_across_a_restart(self):
-        self.allow("password", "blue garden")
+        self.allow("password", "blue garden gate")
         self.node.stop()
         again = network.Network(self.node.folder, BaseHTTPRequestHandler, self.node.describe, address="127.0.0.1",
                                 port=self.host.network.port)

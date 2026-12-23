@@ -177,7 +177,7 @@ Windows PC that joins needs no opening in its firewall.
    alone**. The node proves it the same way, appears in the panel as asking
    to join, and one click accepts it. A password can be guessed at leisure by a machine that
    once posed as the host, which a 10-minute code does not allow: MoaWee
-   asks for 12 signs at least, and stretches it (`hashlib.scrypt`).
+   asks for 12 characters at least, and stretches it (`hashlib.scrypt`).
 
 Pairing and the link always use the TLS port, at home too: the code, the
 password and the node key never travel in clear.
@@ -214,7 +214,7 @@ host's panel. Its owner chooses, on that machine:
 
 - An invitation is for one machine, once, for 15 seconds. After 10 wrong ones
   in 10 minutes a machine hears no more of them for a while.
-- Only a scrypt hash of the password is kept, on the machine it protects; the
+- The password has 12 characters at least. Only a scrypt hash of it is kept, on the machine it protects; the
   host keeps nothing of it.
 - A machine that has a host, or is one, is not free: nobody takes it. When its
   host removes it, it can be taken again.
@@ -387,6 +387,13 @@ the route above: the node says no itself when it lacks the room, and then
 nothing changes. A node keeps one model per channel. A host that has the
 model too no longer serves it, except, with `fallback`, while the node is
 away. Without an assignment, a host serves by itself every model it has.
+
+**`fallback` is on unless the user turns it off** (the owner's decision of
+2026-12-23): while the node is away, any machine that has the model takes over,
+and with none the request is refused (`node_offline`). The panel asks when a
+model is assigned, and later under the channel's Settings. In
+`PUT /moawee/v1/placement`, a model sent without `fallback` keeps the choice it
+had, and gets `true` when it had none.
 
 Built so far: `assigned` and that `fallback`. A node that closes its lines is
 replaced at once; one that vanishes without a word (Wi-Fi lost) is replaced
@@ -797,12 +804,9 @@ that sleeps or really changes network, and what the relay costs a weak host.
 
 For the owner:
 
-1. **Assigning models**: the principle is taken (the user chooses, MoaWee
-   proposes); to be confirmed, whether another node should take over by
-   itself when the chosen one is away (`fallback`).
-2. **A server in front of the opened port** (Caddy, nginx): recommended here,
+1. **A server in front of the opened port** (Caddy, nginx): recommended here,
    not required. Should MoaWee require it?
-3. **Generated files**: they stay on the node that made them, 24 hours by
+2. **Generated files**: they stay on the node that made them, 24 hours by
    default, so that node must stay on until they are fetched. Should the
    host keep a copy when it has the disk for it?
 

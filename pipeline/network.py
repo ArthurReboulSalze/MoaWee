@@ -64,7 +64,7 @@ TRIES = 10         # wrong codes or passwords from one address within CODE_LIFE 
 ASK_AGAIN = 5      # seconds between two questions of a node that waits to be accepted, or to be taken
 ANSWERED = 15      # seconds a host waits for the machine it takes to join
 ADOPTIONS = ("off", "open", "password")  # may a host at home take this machine: no, yes, with its password
-SHORTEST = 8       # signs of a machine's own password
+SHORTEST = 12      # characters of a network password, or of a machine's own
 LOADING = 240      # seconds a node has to load the model of a channel it is told to lock
 MAX_BODY = 500_000
 MAX_MODELS = 500
@@ -730,7 +730,7 @@ class Host:
         """Puts models on nodes. The whole list is given; a model that is not in it is served as if there
         were no choice. Each node loads what it receives and keeps it in memory, or refuses, and then
         nothing changes on the host."""
-        wanted, held = {}, set()
+        wanted, held, before = {}, set(), self.assigned
         if not isinstance(data.get("assigned"), list) or set(data) != {"assigned"}:
             raise Error(400, "invalid_body", "expected: « assigned », a list of « model », « node », « fallback »")
         for one in data["assigned"]:
@@ -746,8 +746,9 @@ class Host:
                 if (node.id, channel) in held:
                     raise Error(400, "invalid_body", f"{node.name} keeps one model per channel: two are given for {channel}")
                 held.add((node.id, channel))
-            wanted[one["model"]] = {"node": node.id, "fallback": one.get("fallback", False)}
-        before = self.assigned
+            # Not said: what the user chose for this model before, else another machine takes over.
+            wanted[one["model"]] = {"node": node.id,
+                                    "fallback": one.get("fallback", before.get(one["model"], {}).get("fallback", True))}
         for model, one in wanted.items():
             if before.get(model, {}).get("node") != one["node"]:
                 self.hold(one["node"], model, True)
@@ -1424,8 +1425,8 @@ class Network:
         role, password = data.get("role"), data.get("password")
         if role not in (None, "host", "standalone"):
             raise Error(400, "invalid_body", "« role » is host or standalone: a machine becomes a node by joining")
-        if password is not None and (not isinstance(password, str) or len(password) < 12):
-            raise Error(400, "password_too_short", "the network password has 12 signs at least: a machine that "
+        if password is not None and (not isinstance(password, str) or len(password) < SHORTEST):
+            raise Error(400, "password_too_short", f"the network password has {SHORTEST} characters at least: a machine that "
                         "poses as this host could try to guess it at leisure")
         with self.lock:
             if self.role == "node" and (role or "password" in data):

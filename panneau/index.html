@@ -157,6 +157,7 @@
   .confies .puce { white-space:nowrap; }
   .confies .reglages { flex-basis:100%; display:flex; flex-direction:column; gap:10px; border-top:1px solid var(--bord);
                        padding-top:12px; margin-top:2px; }
+  .confies .reglages .ligne { align-items:center; justify-content:space-between; }
   .confies .badge .icone { width:15px; height:15px; }
   .trouvees { display:flex; flex-direction:column; gap:10px; }
   .code { font:700 26px/1.3 ui-monospace, Consolas, monospace; letter-spacing:.06em; text-align:center; user-select:all;
@@ -430,10 +431,10 @@
     <label class="champ" id="m-nom-l"><b>Name<small id="m-nom-aide"></small></b>
       <input type="text" id="m-nom" maxlength="60"></label>
     <fieldset class="champ" id="m-repli-l"><legend id="m-repli-titre"></legend>
-      <label class="option"><input type="radio" name="m-repli" value="oui"><span><b>This machine takes over</b>
-        <small>Nothing is lost, and its own model is loaded when that happens.</small></span></label>
+      <label class="option"><input type="radio" name="m-repli" value="oui"><span><b>Another machine takes over</b>
+        <small id="m-repli-qui"></small></span></label>
       <label class="option"><input type="radio" name="m-repli" value="non"><span><b>The request is refused</b>
-        <small>This machine never loads the model.</small></span></label>
+        <small>No other machine loads the model.</small></span></label>
     </fieldset>
     <fieldset class="champ" id="m-accueil-l"><legend>Another MoaWee on your network may manage this machine</legend>
       <label class="option"><input type="radio" name="m-accueil" value="off"><span><b>Only with a code</b>
@@ -1479,7 +1480,8 @@ function ouvrirMachine(o, faire) {
   $("m-nom").required = "nom" in o && !("code" in o);
   $("m-nom-aide").textContent = "code" in o ? "optional: how the other one shows this machine" : "";
   $("m-repli-titre").textContent = o.repli || "";
-  document.querySelectorAll("[name=m-repli]").forEach(r => { r.checked = false; r.required = "repli" in o; });
+  document.querySelectorAll("[name=m-repli]").forEach(r => { r.checked = r.value === (o.garde === false ? "non" : "oui"); });
+  $("m-repli-qui").textContent = o.qui || "";
   $("m-valider").textContent = o.valider;
   $("m-erreur").hidden = true;
   $("m-form").onsubmit = ev => {
@@ -1537,7 +1539,7 @@ const ACCUEILS = {off:"Another machine needs a code to manage this one.",
   password:"A MoaWee on your network that knows this machine's password may manage it."};
 
 function reglerAccueil() {
-  ouvrirMachine({titre:"Managing this machine", valider:"Save", accueil:reseau.adoption, passe:"Password for the other machine",
+  ouvrirMachine({titre:"Managing this machine", valider:"Save", accueil:reseau.adoption, passe:"Its password, 12 characters at least",
     aide:"The machine that manages this one sends it work, and may load, change or close its channels."}, donne =>
     envoyerMachine("POST", "/api/machines/adoption", {mode:donne.accueil, ...(donne.accueil === "password" ? {password:donne.passe} : {})}));
 }
@@ -1555,11 +1557,13 @@ function donnerUnCode() {
 
 function confier(m, canal) {
   const nom = nomDuModele(canal.model), ici = dernier && Object.values(dernier.canaux).some(s => s.modeles.some(x => x.id === canal.model && x.installed));
-  const envoi = repli => envoyerMachine("PUT", "/api/placement", {model:canal.model, node:m.id, fallback:repli});
-  ouvrirMachine({titre:`${nom} on ${m.name}`, valider:"Use it there",
-    aide:`${m.name} loads ${nom} and keeps it in memory. ` + (ici ? "This machine stops using its own."
-      : "This machine does not have this model: requests are refused while the other one is away."),
-    ...(ici ? {repli:`When ${m.name} is away`} : {})}, donne => envoi(ici ? donne.repli : false));
+  const avant = reseau.assigned.find(a => a.model === canal.model), deja = !!avant && avant.node === m.id;
+  ouvrirMachine({titre:`${nom} on ${m.name}`, valider:deja ? "Save" : "Use it there",
+    aide:deja ? `${m.name} serves ${nom}.` : `${m.name} loads ${nom} and keeps it in memory.` + (ici ? " This machine stops using its own." : ""),
+    repli:`When ${m.name} is away`, garde:avant ? avant.fallback : true,
+    qui:ici ? "This one: nothing is lost, and its own model is loaded when that happens."
+      : "One that has this model, if there is one. This machine does not have it."},
+    donne => envoyerMachine("PUT", "/api/placement", {model:canal.model, node:m.id, fallback:donne.repli}));
 }
 
 // The settings of a channel on another machine: the same as here, sent through this one. Which are unfolded.
@@ -1603,7 +1607,11 @@ function reglagesCanal(m, canal, un) {
     bouton("fermer", {icone:canal.off ? "sens" : "porte", texte:canal.off ? "Open" : "Close", nom:`${canal.off ? "Open" : "Close"} ${canal.name} on ${m.name}`,
       presse:canal.off, corps:{off:!canal.off}, raison:canal.off ? "" : verrou,
       bulle:canal.off ? "Closed: it holds no memory and serves nothing. Click to open it." : "Unload it, and send it nothing until you open it again."})));
-  if (canal.off && un) boite.append(el("p", {class:"doux", text:un.fallback ? `This machine does the work of ${canal.name} meanwhile.`
+  if (un) boite.append(el("div", {class:"ligne"},
+    el("p", {class:"doux", text:`While ${m.name} is away, ` + (un.fallback ? "another machine takes over." : "requests are refused.")}),
+    outil("crayon", "Change", {"data-cle":`relais:${m.id}:${canal.id}`,
+      "aria-label":`Change what happens to ${canal.name} while ${m.name} is away`}, () => confier(m, canal))));
+  if (canal.off && un) boite.append(el("p", {class:"doux", text:un.fallback ? `Another machine that has this model does the work meanwhile.`
     : `Requests for ${nomDuModele(canal.model)} are refused meanwhile: open it, or take it back.`}));
   return boite;
 }
@@ -1621,7 +1629,7 @@ function carteMachine(m) {
     const texte = el("span", {class:"nom"}, el("b", {text:canal.name}), document.createTextNode(` · ${nom}`),
       // Its machine says what it holds every 10 s: just after the choice, nothing is claimed.
       el("small", {text:[canal.off ? "closed" : canal.loaded ? "in memory" : un ? "" : "not loaded", canal.locked ? "locked" : "", mesures,
-        un ? (un.fallback ? "this machine takes over while it is away" : "refused while it is away") : ""].filter(Boolean).join(" · ")}));
+        un ? (un.fallback ? "another machine takes over while it is away" : "refused while it is away") : ""].filter(Boolean).join(" · ")}));
     const bouton = un
       ? outil("relance", "Take it back", {"data-cle":`rendre:${m.id}:${canal.id}`, "aria-label":`Take ${nom} back from ${m.name}`},
           () => changerConnexion("PUT", "/api/placement", {model:canal.model, node:null}, r => toast(r.sortie, !r.ok)))

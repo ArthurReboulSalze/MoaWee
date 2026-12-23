@@ -203,22 +203,29 @@ class Machines:
         return {"ok": True, "sortie": "\n".join([said, *(str(one) for one in (warnings if isinstance(warnings, list) else []))])}
 
     def place(self, data):
-        model, node, fallback = data["model"], data.get("node"), data.get("fallback")
-        if not isinstance(model, str) or not (node is None or isinstance(node, str) and type(fallback) is bool):
-            raise ValueError("expected: « model », « node » (or null) and, with a node, « fallback » true or false")
+        model, node = data["model"], data.get("node")
+        chosen = {"fallback": data["fallback"]} if "fallback" in data else {}  # not said: the gateway decides
+        if (not isinstance(model, str) or not (node is None or isinstance(node, str))
+                or not all(type(value) is bool for value in chosen.values())):
+            raise ValueError("expected: « model », « node » (or null), and « fallback » true or false if it is given")
         with self.lock:
             known = self.read()
             if known["status"] != "ok":
                 return {"ok": False, "sortie": known["message"]}
+            before = next((one for one in known["assigned"] if one["model"] == model), None)
             assigned = [one for one in known["assigned"] if one["model"] != model]
             if node is not None:
                 there = next((one for one in known["machines"] if one["id"] == node), {"channels": []})
                 # A machine keeps one model per channel: the one it had there leaves.
                 rivals = {other for channel in there["channels"] if model in channel["models"] for other in channel["models"]}
                 assigned = [one for one in assigned if one["node"] != node or one["model"] not in rivals]
-                assigned.append({"model": model, "node": node, "fallback": fallback})
+                assigned.append({"model": model, "node": node, **chosen})
             _, refusal = self.relay("PUT", "/placement", {"assigned": assigned}, LOADING)
         if refusal:
             return refusal
+        if before and node == before["node"] and chosen:
+            return {"ok": True, "sortie": f"While {self.names.get(node, node)} is away, "
+                                          + ("another machine takes over." if chosen["fallback"] else "requests for "
+                                             f"{self.title(model)} are refused.")}
         return {"ok": True, "sortie": f"{self.title(model)} is served by "
                                       f"{'this machine again' if node is None else self.names.get(node, node)}."}

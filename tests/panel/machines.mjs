@@ -28,10 +28,10 @@ check("nobody may manage a machine that did not say so", /needs a code to manage
 await phone.clic("[data-cle=accueil]"); await phone.pause(200);
 check("its password is asked for only with the choice that needs one", await phone.js("$('m-passe-l').hidden && document.querySelector('[name=m-accueil]:checked').value === 'off'"), null);
 await phone.clic("[name=m-accueil][value=password]"); await phone.pause(100);
-await type(phone, "m-passe", "short"); await phone.clic("#m-valider"); await over(phone);
+await type(phone, "m-passe", "eleven char"); await phone.clic("#m-valider"); await over(phone);
 check("a short one is refused in the form", await phone.js("$('d-machine').open && !$('m-erreur').hidden"), await phone.js("$('m-erreur').textContent"));
 await phone.capture(`${BENCH}/allow-390.png`, false);
-await type(phone, "m-passe", "blue garden"); await phone.clic("#m-valider"); await over(phone);
+await type(phone, "m-passe", "blue garden gate"); await phone.clic("#m-valider"); await over(phone);
 check("the choice is kept and said", !(await phone.js("$('d-machine').open")) && /knows this machine's password may manage it/.test(await section(phone)), await section(phone));
 
 // The first one finds it and takes it.
@@ -41,9 +41,9 @@ check("it says that this page has no password", await shown(host, "c-ouverte"), 
 await host.capture(`${BENCH}/found.png`, false);
 await host.clic("#c-trouvees button"); await host.pause(200);
 check("its password is asked for", await host.js("$('d-machine').open && !$('d-code').open && !$('m-passe-l').hidden"), null);
-await type(host, "m-passe", "red garden"); await host.clic("#m-valider"); await over(host);
+await type(host, "m-passe", "red garden gate"); await host.clic("#m-valider"); await over(host);
 check("a wrong one is refused in the form", (await host.js("$('d-machine').open")) && /password/i.test(await host.js("$('m-erreur').textContent")) && (await get("/nodes")).nodes.length === 0, await host.js("$('m-erreur').textContent"));
-await type(host, "m-passe", "blue garden"); await host.clic("#m-valider"); await over(host);
+await type(host, "m-passe", "blue garden gate"); await host.clic("#m-valider"); await over(host);
 check("the right one takes it", !(await host.js("$('d-machine').open")) && (await get("/nodes")).nodes.length === 1, await toast(host));
 await host.jusqua("reseau.machines[0]?.channels.length === 4", "its profile arrived");
 const taken = await host.js("reseau.machines[0].id"), of = (what, channel) => `[data-cle='${what}:${taken}:${channel}']`;
@@ -115,16 +115,23 @@ check("renamed", (await host.js("$('machines').querySelector('h3').textContent")
 
 const use = `[data-cle='confier:${id}:stt']`, back = `[data-cle='rendre:${id}:stt']`;
 await host.clic(use); await host.pause(200);
-check("nothing is chosen for the user when it goes away", await host.js("$('d-machine').open && !document.querySelector('[name=m-repli]:checked')"), null);
-await host.clic("#m-valider"); await host.pause(200);
-check("and the choice is asked for", await host.js("$('d-machine').open") && (await get("/placement")).assigned.length === 0, await get("/placement"));
+check("another machine takes over unless the user says no", await host.js("$('d-machine').open && document.querySelector('[name=m-repli]:checked').value === 'oui'"), null);
 await host.capture(`${BENCH}/assign.png`);
-await host.clic("[name=m-repli][value=oui]"); await host.clic("#m-valider"); await over(host);
+await host.clic("#m-valider"); await over(host);
 let placed = (await get("/placement")).assigned;
 check("the model is served there, and in memory", placed.length === 1 && placed[0].node === id && placed[0].fallback === true && await answers(STT_THERE) && !(await answers(STT_HERE)), [placed, await toast(host)]);
 check("the toast says it", (await toast(host)) === "Cohere Transcribe 2.0 Nano is served by Galaxy.", await toast(host));
 check("the channel's card says it too", /Served by Galaxy now, and here while it is away/.test(await host.js("document.querySelector('#canaux .canal').innerText")), await host.js("document.querySelector('#canaux .canal').innerText"));
 await host.capture(`${BENCH}/assigned.png`);
+if (!(await host.js(`!!document.querySelector("[data-cle='relais:${id}:stt']")`))) { await host.clic(`[data-cle='regler:${id}:stt']`); await host.pause(200); }
+const away = `[data-cle='relais:${id}:stt']`;
+await host.clic(away); await host.pause(200); await host.clic("[name=m-repli][value=non]"); await host.clic("#m-valider"); await over(host);
+check("it can be turned off later", (await get("/placement")).assigned[0].fallback === false && /requests for Cohere .* are refused/.test(await toast(host)), await toast(host));
+await host.clic(away); await host.pause(200);
+check("and the dialog shows what was chosen", await host.js("document.querySelector('[name=m-repli]:checked').value === 'non'"), null);
+await host.capture(`${BENCH}/away.png`, false);
+await host.clic("[name=m-repli][value=oui]"); await host.clic("#m-valider"); await over(host);
+check("and on again", (await get("/placement")).assigned[0].fallback === true && await answers(STT_THERE), await toast(host));
 await host.ecran(390, 844, true); await host.pause(300);
 check("no sideways scrolling on a phone", await host.js("document.documentElement.scrollWidth <= innerWidth"), await host.js("[document.documentElement.scrollWidth, innerWidth]"));
 await host.capture(`${BENCH}/assigned-390.png`); await host.ecran(1280, 900, false);

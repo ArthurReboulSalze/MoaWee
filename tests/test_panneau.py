@@ -109,8 +109,13 @@ class MachinesOfTheNetwork(unittest.TestCase):
         self.assertEqual(self.sent[-1], ("PUT", "/placement", {"assigned": [ear, give]}))
         self.machines.change("PUT", ["placement"], lambda: {"model": "small", "node": None})
         self.assertEqual(self.sent[-1][2], {"assigned": [ear]})
-        for wrong in ({"model": "big", "node": "a70"}, {"model": 3, "node": None}, {"model": "big", "node": 4, "fallback": True}):
-            with self.assertRaises(ValueError):  # what happens when it is away is never guessed
+        self.machines.change("PUT", ["placement"], lambda: {"model": "big", "node": "a70"})
+        self.assertEqual(self.sent[-1][2], {"assigned": [ear, {"model": "big", "node": "a70"}]})  # the gateway decides
+        said = self.machines.change("PUT", ["placement"], lambda: {"model": "small", "node": "a70", "fallback": False})
+        self.assertEqual(said["sortie"], "While Galaxy is away, requests for Small are refused.")
+        for wrong in ({"model": "big", "node": "a70", "fallback": 1}, {"model": 3, "node": None},
+                      {"model": "big", "node": 4, "fallback": True}):
+            with self.assertRaises(ValueError):
                 self.machines.change("PUT", ["placement"], lambda: wrong)
 
     def test_the_owner_decides_whether_a_password_is_needed(self):
