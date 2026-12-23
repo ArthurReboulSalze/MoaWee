@@ -432,13 +432,15 @@ MoaWee's, so the delay is not made here. A node that has a replacement is
 now given up after 8 s of silence.
 
 **A phone with its screen off.** From 19:12 on 22 December to 1:13 the next
-day, the Galaxy A70 tried a connection to the router 2159 times, screen off:
-one failure (the one above), 30 ms at the median, 1154 ms at worst, no delay
-that a sleeping phone would explain. MoaWee ran on it until 1:16. This says
-that its network stays awake; it does not say how long a model takes to
-answer after hours of idleness, which was not measured. The rest of the
-night (until 5:12) was disturbed by other programs, and its results are not
-in yet.
+day, the Galaxy A70 tried a small connection to the router every 10 s, 2159
+times, with the screen off almost all the time, partly on battery and partly
+on mains: one failure (the one above), about 30 ms at the median, 1154 ms at
+worst, no delay that a sleeping phone would explain. MoaWee ran on it until
+1:16. The trial went on until 5:12 without another failure (3587 tries in
+all), but with the screen on and games running, so that part proves nothing
+about a sleeping phone. What this says is that Android kept the process and
+its network awake. It does not measure a request sent by the host, nor how
+long a model takes to answer after hours of idleness.
 
 **A node that is switched on again** comes back by itself: seen on the A70 on
 23 December at 3:42, after two and a half hours off, with nothing done on
