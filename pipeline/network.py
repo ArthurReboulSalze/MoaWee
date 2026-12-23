@@ -119,6 +119,11 @@ def adopting(own, fingerprint):
     return hmac.new(bytes.fromhex(own), b"adoption " + fingerprint.encode(), "sha256").digest()
 
 
+def id_of(token):
+    """The id a machine says to everyone at home, made from what it tells the host that takes it only."""
+    return hashlib.sha256(token.encode("utf-8", "replace")).hexdigest()[:16] if isinstance(token, str) else ""
+
+
 def same(one, other):
     return isinstance(one, str) and hmac.compare_digest(one.encode("utf-8", "replace"), other.encode())
 
@@ -350,8 +355,8 @@ class Host:
             if not used and self.network.has_password:
                 alone = secret(self.network.password(self.fingerprint), "")
                 of = alone if same(given, proof(alone, "node", nonce, name)) else None
-            invited = None if of else self.invited.get(str(data.get("adoption")))
-            if invited and same(given, proof(invited["of"], "node", nonce, name)):
+            invited = None if of else self.invited.get(id_of(data.get("adoption")))
+            if invited and not invited["node"] and same(given, proof(invited["of"], "node", nonce, name)):
                 of = invited["of"]
             if not of:
                 self.wrong.setdefault(address, []).append(now)
@@ -371,7 +376,7 @@ class Host:
             key = keys.make(keys.NODE)
             node = Node(short_name(name, self.nodes), name, keys.digest(key), time.strftime("%Y-%m-%d"),
                         cards_of(data.get("models")))
-            node.capabilities, node.seen, node.offer = said, now, data.get("adoption") if invited else None
+            node.capabilities, node.seen, node.offer = said, now, id_of(data["adoption"]) if invited else None
             self.save(dict(self.nodes, **{node.id: node}))
             if used:
                 self.codes.remove(used)
@@ -404,7 +409,7 @@ class Host:
             raise Error(400, "password_needed", f"{name} asks for its own password")
         self.network.spec()
         of = adopting(own_key(password if found["adoption"] == "password" else "", found["salt"]), self.fingerprint)
-        mine = {"of": of, "nonce": None, "wrong": False, "node": None}
+        mine = {"of": of, "nonce": None, "wrong": False, "node": None, "address": found["address"]}
         end = time.monotonic() + ANSWERED
         with self.changed:
             self.invited[ident] = mine
@@ -434,7 +439,7 @@ class Host:
             self.heard[address, ident] = {"name": shown(said.get("name")), "at": time.monotonic(), "id": ident,
                                           "address": address, "adoption": takes, "salt": said.get("salt") if takes else None}
             mine = self.invited.get(ident) if takes else None
-            if not mine:
+            if not mine or mine["address"] != address:  # everyone hears an id: another machine can repeat it
                 return {}
             if mine["nonce"] and said.get("refused") == mine["nonce"]:
                 mine["wrong"] = True
@@ -1204,7 +1209,10 @@ class Network:
         self.host = self.link = None
         self.trying = None  # a pairing that waits for a click on the host
         self.offering = None  # set to stop the thread that says this machine may be taken
-        self.ident = secrets.token_hex(8)  # tells it apart from another machine of the same name, until it stops
+        # The id tells it apart from another machine of the same name, until it stops. Everyone at home hears
+        # it; the token it is made from is for the host that takes this machine, over TLS.
+        self.token = secrets.token_hex(16)
+        self.ident = id_of(self.token)
         self.settings, self.speaks = {}, None
         try:
             self.settings = dict(json.loads(self.path.read_text(encoding="utf-8")))
@@ -1540,7 +1548,7 @@ class Network:
             status, answer = post(sock, "/moawee/v1/link/join",
                                   {"nonce": nonce, "name": name, "proof": proof(of, "node", nonce, name),
                                    "capabilities": capabilities, "models": models,
-                                   **({"adoption": self.ident} if inviting else {})})
+                                   **({"adoption": self.token} if inviting else {})})
             if status == 202:
                 return False
             if status != 200:

@@ -207,8 +207,13 @@ host's panel. Its owner chooses, on that machine:
 4. The machine checks it, connects to that fingerprint and no other, and pairs
    as with a code. The host hears a wrong password at the next question.
 
-- An invitation is for one machine, once, for 15 seconds. After 10 wrong ones
-  in 10 minutes a machine hears no more of them for a while.
+- An invitation is for one machine, once, for 15 seconds. It goes to the
+  address that was clicked only. The id everyone hears is a hash; joining asks
+  for what it was made from, which the machine says to its host only, over TLS:
+  another machine cannot come in its place. After 10 wrong invitations in 10
+  minutes a machine hears no more of them for a while.
+- **A name proves nothing**: any machine can call itself « Phone ». Look at
+  the address, shown beside it, before you click.
 - Only a scrypt hash of the password is kept, on the machine it protects; the
   host keeps nothing of it.
 - A machine that has a host, or is one, is not free: nobody takes it. When its
@@ -216,9 +221,11 @@ host's panel. Its owner chooses, on that machine:
 - `open` is a real choice at home, and means what it says: any program on
   the network can take the machine, use its models, and close its channels.
   It opens neither its files nor its other settings.
-- With `password`, somebody who records the network while the machine is
-  being taken can try passwords at leisure on what was said, slowly
-  (`hashlib.scrypt`). A long one is worth it.
+- With `password`, two people can try passwords at leisure, slowly
+  (`hashlib.scrypt`), on what the host said: somebody who records the network
+  while the machine is being taken, and the owner of a false machine on which
+  the administrator clicked and typed the password. 8 signs are accepted; 12
+  or more, used nowhere else, are worth it.
 
 ### What a node tells its host
 
@@ -627,6 +634,7 @@ test in `tests/test_network.py`.
 | tries codes or network passwords | after 10 wrong ones in 10 minutes, `429 too_many_tries` for that address; the others are still heard |
 | sits between a node and its host while they pair, or poses as the host | nothing: the proofs name the host's key |
 | repeats the host's fingerprint to a node that looks for it | nothing: the node checks the key before it keeps the address |
+| repeats the id of a machine that is being taken | nothing: the invitation goes to the address that was clicked, and joining asks for what the id was made from |
 | poses as a host to take a machine that has a password | nothing: it must prove the password first, and 10 wrong proofs close the door for a while |
 | pairs under the name of another node | another id; and a name that a revoked node had comes without its models |
 | has the key of a revoked node, or a client key | 401 everywhere on this port; a node's key opens nothing on the plain port |

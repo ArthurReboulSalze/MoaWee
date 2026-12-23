@@ -1221,8 +1221,46 @@ class Adoption(Encrypted):
         self.assertEqual(host.invited, {})
         of = network.adopting(network.own_key("", self.node.network.settings["adoption"]["salt"]), host.fingerprint)
         again = {"nonce": "n" * 32, "name": "Other", "proof": network.proof(of, "node", "n" * 32, "Other"),
-                 "adoption": self.node.network.ident, "capabilities": {"spec": 2}, "models": []}
+                 "adoption": self.node.network.token, "capabilities": {"spec": 2}, "models": []}
         self.refused("pairing_refused", host.join, again)
+
+    def knocking(self, claimed, name="Other"):
+        """What a machine sends to join when it was invited: here one that is free to lie."""
+        host, nonce = self.host.network.host, os.urandom(16).hex()
+        of = network.adopting(network.own_key("", "ab" * 16), host.fingerprint)
+        return {"nonce": nonce, "name": name, "proof": network.proof(of, "node", nonce, name), "adoption": claimed,
+                "capabilities": {"spec": self.host.network.spec()}, "models": []}
+
+    def invited(self, ident):
+        host = self.host.network.host
+        host.invited[ident] = {"of": network.adopting(network.own_key("", "ab" * 16), host.fingerprint), "nonce": None,
+                               "wrong": False, "node": None, "address": "192.168.1.17"}
+        return host
+
+    def test_two_machines_cannot_use_one_invitation(self):
+        """The second one comes before the click has had the time to end."""
+        host = self.invited(self.node.network.ident)
+        self.assertEqual(host.join(self.knocking(self.node.network.token))[0], 200)
+        self.refused("pairing_refused", host.join, self.knocking(self.node.network.token))
+        self.assertEqual(len(host.nodes), 1)
+
+    def test_what_a_machine_says_to_everyone_is_not_enough_to_take_its_place(self):
+        """Its id and its salt are heard by all: joining asks for what the id was made from."""
+        host = self.invited(self.node.network.ident)
+        for claimed in (self.node.network.ident, "0" * 32, None, 7, ["x"]):
+            self.refused("pairing_refused", host.join, self.knocking(claimed))
+        self.assertEqual(host.nodes, {})
+
+    def test_the_proof_goes_to_the_machine_that_was_chosen_only(self):
+        """Another one that repeats its id is given nothing to try passwords on, and cannot speak for it."""
+        host = self.invited("ab" * 8)
+        said = {"name": "Phone", "id": "ab" * 8, "adoption": "password", "salt": "ab" * 16, "nonce": "cd" * 16}
+        self.assertEqual(host.answer_to(said, "192.168.1.66"), {})
+        self.assertIn("invite", host.answer_to(said, "192.168.1.17"))
+        self.assertEqual(host.answer_to(dict(said, refused="cd" * 16, nonce="ef" * 16), "192.168.1.66"), {})
+        self.assertFalse(host.invited["ab" * 8]["wrong"])
+        host.answer_to(dict(said, refused="cd" * 16, nonce="ef" * 16), "192.168.1.17")
+        self.assertTrue(host.invited["ab" * 8]["wrong"])
 
     def test_a_machine_that_was_removed_can_be_taken_again(self):
         self.allow("open")
