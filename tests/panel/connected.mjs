@@ -78,7 +78,7 @@ const AILLEURS = "Chat is served by LM Studio, another program: this machine's o
 const RIEN = "Chat is served by LM Studio, another program: MoaWee does not hold its model, so there is nothing to lock or keep warm.";
 verifier("the card says so, and the engine's controls are disabled with the reason", e.canaux.Chat.etat === "connected" && e.canaux.Chat.classes === "connu relie" && e.canaux.Chat.genre === "Model" &&
   e.canaux.Chat.puce === "gemma-4-e4b" && e.canaux.Chat.via === "LM Studio" && e.canaux.Chat.aide === "Served by LM Studio, another program: its memory is not MoaWee's. Choose one of this machine's models to come back." &&
-  egal(e.canaux.Chat.cmds, [`Start BLOCKED (${AILLEURS})`, `Restart BLOCKED (${AILLEURS})`, `Lock BLOCKED (${RIEN})`, `Keep warm BLOCKED (${RIEN})`]) && e.haut[0] === "3 of 4 running · 1 served through a connection", e.canaux.Chat);
+  egal(e.canaux.Chat.cmds, [`Start BLOCKED (${AILLEURS})`, `Restart BLOCKED (${AILLEURS})`, `Lock BLOCKED (${RIEN})`, `Keep warm BLOCKED (${RIEN})`, "Close"]) && e.haut[0] === "3 of 4 running · 1 served through a connection", e.canaux.Chat);
 await sansToasts();
 rapport.clicsBloques = [];
 for (const quoi of ["marche", "relance", "verrou", "arme"]) { await clic(cmd("llm", quoi)); await pause(250); rapport.clicsBloques.push(await dernierToast()); }
@@ -91,7 +91,7 @@ await choisirDans(`${carte("translation")} select`, "@lmstudio/plamo-3-translate
 await clic(`${carte("translation")} .ligne button`); await fini();
 e = await lire();
 rapport.tradRelie = e.canaux.Translation;
-verifier("a running engine left unused can still be stopped, nothing else", e.canaux.Translation.etat === "connected" && e.canaux.Translation.cmds[0] === "Stop" && e.canaux.Translation.cmds.slice(1).every(t => t.includes("BLOCKED")) &&
+verifier("a running engine left unused can still be stopped, nothing else", e.canaux.Translation.etat === "connected" && e.canaux.Translation.cmds[0] === "Stop" && e.canaux.Translation.cmds.slice(1, 4).every(t => t.includes("BLOCKED")) &&
   e.canaux.Translation.faits[0].endsWith("MB"), e.canaux.Translation);
 await banc("/__vider");
 await clic(cmd("translation", "marche")); await fini();
@@ -113,7 +113,7 @@ e = await lire(); a = await banc("/__actions"); recu = await fausse("/__recues")
 rapport.retour = { toast: await dernierToast(), ctl: a.ctl, recue: recu.recues.at(-1), carte: e.canaux.Chat };
 verifier("back to the model the machine is set to: PUT model null, no command", egal(recu.recues.at(-1), ["PUT", "/moawee/v1/channels/llm", { model: null }]) && a.ctl.length === 0 &&
   rapport.retour.toast === "Chat is back on LFM3 1.7B, on this machine." && e.canaux.Chat.etat === "stopped" && e.canaux.Chat.classes === "connu" && e.canaux.Chat.via === null &&
-  e.canaux.Chat.puce === "LFM3 1.7B" && egal(e.canaux.Chat.cmds, ["Start", "Restart", "Lock", "Keep warm"]), rapport.retour);
+  e.canaux.Chat.puce === "LFM3 1.7B" && egal(e.canaux.Chat.cmds, ["Start", "Restart", "Lock", "Keep warm", "Close"]), rapport.retour);
 await choisirDans(`${carte("llm")} select`, "@lmstudio/qwen3.5-9b-instruct");
 await clic(`${carte("llm")} .ligne button`); await fini();
 await banc("/__vider"); await sansToasts();
@@ -168,7 +168,7 @@ await clic(`${carte("llm")} .ligne button`); await fini();
 await ecran(390, 844, true);
 await ouvrir();
 e = rapport.telephone = await lire();
-verifier("390: same state, no overflow", !e.deborde && e.canaux.Chat.etat === "connected" && e.canaux.Chat.cmds.every(t => t.includes("BLOCKED")), e.canaux.Chat);
+verifier("390: same state, no overflow", !e.deborde && e.canaux.Chat.etat === "connected" && e.canaux.Chat.cmds.slice(0, 4).every(t => t.includes("BLOCKED")), e.canaux.Chat);
 await sansToasts();
 await clic(cmd("llm", "relance")); await pause(300);
 verifier("390: a tap on a disabled control says why", (await dernierToast()) === AILLEURS, await toasts());

@@ -226,9 +226,13 @@ def machine():
         libre = None  # a system that does not say
     palier = next((nom for nom, limite in (("tiny", 4096), ("small", 8192), ("medium", 16384))
                    if memoire <= limite), "large")
+    try:
+        charge_moyenne = round(os.getloadavg()[0], 2)
+    except (AttributeError, OSError):  # Windows has none, Android keeps it to itself
+        charge_moyenne = None
     # One name per architecture, whatever the system calls it.
     return {"os": platform.system().lower(), "arch": {"amd64": "x86_64", "arm64": "aarch64"}.get(arch, arch),
-            "cores": os.cpu_count() or 1, "memory_mb": memoire, "memory_free_mb": libre, "tier": palier,
+            "cores": os.cpu_count() or 1, **({} if charge_moyenne is None else {"load": charge_moyenne}), "memory_mb": memoire, "memory_free_mb": libre, "tier": palier,
             **({"storage": mesures().storage} if mesures().storage else {})}
 
 
@@ -318,6 +322,8 @@ def etats():
                                  # « awake »: written only when it is on, and nothing without the lock.
                                  **({"awake": True} if lus.get(canal, {}).get("awake") is True
                                     and lus[canal].get("locked") is True else {}),
+                                 # « off »: a channel its owner closed. Written only when it is.
+                                 **({"off": True} if lus.get(canal, {}).get("off") is True else {}),
                                  **{cle: nom for cle, nom in lus.get(canal, {}).items()
                                     if cle == "model" and isinstance(nom, str)})
                      for canal in CANAUX}
@@ -389,9 +395,22 @@ def connecte(canal, nom=None):
     return (offerts[0][0], offerts[0][1]["id"]) if offerts else None
 
 
+def ferme(canal):
+    """The owner of the machine closed this channel: nothing serves it here, whoever holds its model."""
+    return bool(etats().get(canal, {}).get("off"))
+
+
+def ouvert(canal):
+    """Raises the refusal of a request for a closed channel."""
+    if ferme(canal):
+        raise Erreur(503, "channel_off", f"{CANAUX[canal]['name']} is closed on this machine: its administration "
+                                         "page opens it")
+
+
 def servi(canal):
     """connecte(), for a request. On a machine that has no model of its own for the channel, a node that
     is away is the reason to give, not the files this machine lacks."""
+    ouvert(canal)
     lie = connecte(canal)
     if not lie and not any(canal in m["channels"] and installe(modele) for modele, m in MODELES.items()):
         reseau().absent(canal)
@@ -927,6 +946,7 @@ def utiliser(role):
 def ramener(role):
     """Charge la transcription ou la voix, en déchargeant le modèle de texte s'il n'y a pas
     la place pour les deux. Sous VERROU_TEXTE."""
+    ouvert(CANAL[role])  # closed while this request waited for its turn
     if pret(role):
         return
     besoin = COMBO_MO[role] + MARGE_MO
@@ -1052,6 +1072,7 @@ def place_pour(role, fichier):
 def preparer(role, fichier=None):
     """Charge le modèle de texte demandé et décharge ce qui ne tient pas avec lui.
     À appeler sous VERROU_TEXTE."""
+    ouvert(CANAL[role])
     if not PILOTE:
         return
     lourds = {MODELES_DISCUSSION[nom] for nom in LOURDS}
@@ -1135,6 +1156,7 @@ def fiche_canal(canal):
                 "loaded": ailleurs().loaded(*lie) if lie else charge(canal), **({"sessions": True} if canal == "stt" else {}),
                 # Neither applies while another program holds the model.
                 **{cle: etats()[canal][cle] and not lie for cle in ("locked", "warm")},
+                **({"off": True} if ferme(canal) else {}),
                 **(tenue(canal) if PILOTE and ROLE[canal] in UNITES and installe(modele_du_service(canal) or modele_actif(canal)) else {})}
 
 
@@ -1259,7 +1281,7 @@ def consequences(verrous, total):
     texte = next((canal for canal in verrous if ROLE[canal] in TEXTES), None)
     for canal in CANAUX:
         nom = modele_actif(canal)
-        if canal in verrous or connecte(canal) or not installe(nom) or nom in map(modele_actif, verrous):
+        if canal in verrous or ferme(canal) or connecte(canal) or not installe(nom) or nom in map(modele_actif, verrous):
             continue
         besoin = MODELES[nom]["memory_mb"] + MARGE_MO
         if SYSTEMD and ROLE[canal] in TEXTES and texte:
@@ -1364,6 +1386,8 @@ def regler_etats(canal, voulu, avant=lambda: None):
     nouveau = {cle: valeur for cle, valeur in dict(etats()[canal], **voulu).items() if valeur is not None}
     if not (nouveau["locked"] and nouveau.get("awake")):  # without its lock a channel is not awake either
         nouveau.pop("awake", None)
+    if not nouveau.get("off"):
+        nouveau.pop("off", None)
     nouveaux = dict(etats(), **{canal: nouveau})
     lies = {c: connecte(c, nouveaux[c].get("model", "")) for c in CANAUX}
     if lies[canal]:
@@ -1414,7 +1438,7 @@ def rechauffer():
         return
     with VERROU_TEXTE:
         for canal in CANAUX:
-            if not (etats()[canal]["warm"] or etats()[canal].get("awake")) or connecte(canal) or ROLE[canal] not in UNITES:
+            if not (etats()[canal]["warm"] or etats()[canal].get("awake")) or ferme(canal) or connecte(canal) or ROLE[canal] not in UNITES:
                 continue
             if charge(canal):
                 ARRETES.discard(canal)
@@ -1433,7 +1457,7 @@ def reveiller():
     answer after hours does not wait for a processor and a memory that rest. Never in the way of a request."""
     for canal in CANAUX:
         role = ROLE[canal]
-        if not (PILOTE and etats()[canal].get("awake")) or time.monotonic() - SERVIS.get(role, -REVEIL) < REVEIL:
+        if not (PILOTE and etats()[canal].get("awake")) or ferme(canal) or time.monotonic() - SERVIS.get(role, -REVEIL) < REVEIL:
             continue
         if not VERROU_TEXTE.acquire(blocking=False):
             continue  # someone is served or a model is loading: at the next look
@@ -1566,6 +1590,14 @@ def modele_de(modele, attendu):
 
 
 def relie(modele, attendu):
+    """relie_a(), for a request: a channel that its owner closed is refused here, by any name."""
+    lie = relie_a(modele, attendu)
+    if any(ferme(canal) for canal in CANAUX):
+        ouvert(CANAL[lie[2] if lie else modele_de(modele, attendu)[0]])
+    return lie
+
+
+def relie_a(modele, attendu):
     """What another program serves of a request, as (connection, its model's name, role, language):
     « model » names a connected model, or a channel whose active model is one. None: the machine's own."""
     relies = ailleurs()
@@ -1793,11 +1825,17 @@ def enchainer(demande, emettre, flux):
 
 # ---------------------------------------------------------------- serveur
 
+def ouverts(canaux):
+    """The channels a model serves, without those that are closed. A model may have none left: it stays in
+    the list, for a host that put it on this machine."""
+    return [canal for canal in canaux if not ferme(canal)]
+
+
 def liste_modeles():
     # Les modèles réels. Les rôles (« discussion », « traduction:en »…) restent acceptés.
     # « lourd » : chargé seul, il arrête la transcription et la voix le temps de servir.
     # The machine's own, or none; a role only where something serves it: a new machine may have one engine only.
-    noms = [role for role in ("transcription", "voix") if fiche_canal(CANAL[role])] if MOTEURS else []
+    noms = [role for role in ("transcription", "voix") if not ferme(CANAL[role]) and fiche_canal(CANAL[role])] if MOTEURS else []
     noms += [MODELE_TRADUCTION] if MOTEURS and installe(MODELE_TRADUCTION) else []
     noms += [nom for nom in MODELES_DISCUSSION if installe(nom)]
     # Version 2: the models of the other channels, after the entries of version 1.
@@ -1818,7 +1856,7 @@ def liste_modeles():
         actif = [c for c in modele["channels"] if actifs[c] == nom]
         # The names of version 1, with their values, then those of version 2.
         return {"role": role_de(nom), "memoire_mo": modele["memory_mb"], **({"lourd": True} if seul else {}),
-                "channels": modele["channels"], "memory_mb": modele["memory_mb"],
+                "channels": ouverts(modele["channels"]), "memory_mb": modele["memory_mb"],
                 "installed": installe(nom), "active": actif,
                 "loaded": ailleurs().loaded(*place) if place else nom in charges, "exclusive": seul,
                 # The states of the channels it is the active model of.
@@ -1830,8 +1868,9 @@ def liste_modeles():
     # Then the models of the connections, as their programs last listed them. Their memory is the
     # other program's: MoaWee neither counts nor unloads it.
     relies = [dict({"id": nom_relie((connexion, modele["id"])), "object": "model", "created": 0,
-                    "owned_by": connexion["id"], "connection": connexion["id"], "channels": canaux,
+                    "owned_by": connexion["id"], "connection": connexion["id"],
                     "memory_mb": None, "installed": True} if "card" not in modele else dict(modele["card"]),
+                   channels=ouverts(canaux),
                    active=[c for c in canaux if actifs[c] == nom_relie((connexion, modele["id"]))],
                    **({"voices": modele["voices"]} if modele.get("voices") else {}),
                    **({"loaded": modele["loaded"]} if modele["loaded"] is not None else {}))
@@ -2035,7 +2074,7 @@ class Handler(BaseHTTPRequestHandler):
         if canal not in CANAUX or not fiche_canal(canal):
             raise Erreur(404, "channel_not_found", f"this machine has no channel « {canal} »")
         donnees = self.json()
-        voulu = {cle: donnees[cle] for cle in ("locked", "warm", "awake") if cle in donnees}
+        voulu = {cle: donnees[cle] for cle in ("locked", "warm", "awake", "off") if cle in donnees}
         moteur = {cle: donnees[cle] for cle in ("loaded", "restart") if cle in donnees}
         # A model of the catalogue that only a node has is chosen like a connected one.
         propre = isinstance(donnees.get("model"), str) and donnees["model"] in MODELES and (
@@ -2044,7 +2083,7 @@ class Handler(BaseHTTPRequestHandler):
             raise Erreur(400, "model_not_supported", f"{donnees['model']} does not serve {CANAUX[canal]['name']}")
         if (not (voulu or moteur or "model" in donnees) or not isinstance(donnees.get("voice", ""), str)
                 or not all(type(valeur) is bool for valeur in (*voulu.values(), *moteur.values()))):
-            raise Erreur(400, "invalid_body", "expected: « locked », « warm », « awake », « loaded » or « restart », "
+            raise Erreur(400, "invalid_body", "expected: « locked », « warm », « awake », « off », « loaded » or « restart », "
                                               "true or false, and/or « model », a model of this channel or null")
         if propre:  # one of the machine's own: the channel leaves the connected model it may have had
             moteur.update({cle: donnees[cle] for cle in ("model", "voice") if cle in donnees})
@@ -2055,12 +2094,26 @@ class Handler(BaseHTTPRequestHandler):
         elif "model" in donnees:  # asked of its program before the lock of the requests is taken
             voulu["model"] = None if donnees["model"] is None else modele_a_relier(canal, donnees["model"])
         with VERROU_TEXTE:  # no request loads or unloads a model meanwhile
+            if voulu.get("off", ferme(canal)):
+                self.garder_ferme(canal, voulu, moteur)
             if moteur:
                 commander(canal, moteur)
-            if voulu.get("warm"):
+            if voulu.get("warm") or voulu.get("off") is False:
                 ARRETES.discard(canal)
             avertis = regler(canal, voulu) if voulu else []
+            if voulu.get("off") and PILOTE and ROLE[canal] in UNITES and pret(ROLE[canal]):
+                commander(canal, {"loaded": False})  # once it is written: no request brings it back
+            reseau().changed()
             self.envoyer(200, dict(fiche_canal(canal), warnings=avertis))
+
+    @staticmethod
+    def garder_ferme(canal, voulu, moteur):
+        """A closed channel, or one being closed, holds no memory: what would load it is refused."""
+        titre_canal = CANAUX[canal]["name"]
+        if etats()[canal]["locked"] and voulu.get("locked") is not False:
+            raise Erreur(409, "channel_locked", f"{titre_canal} is locked: unlock it before closing it.")
+        if moteur.get("loaded") or moteur.get("restart") or any(voulu.get(cle) for cle in ("locked", "warm", "awake")):
+            raise Erreur(409, "channel_off", f"{titre_canal} is closed on this machine: open it first.")
 
     def mesurer(self):
         """POST /moawee/v1/benchmarks {"model"}: answers when it is over, a minute or two later."""

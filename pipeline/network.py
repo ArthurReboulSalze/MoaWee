@@ -16,6 +16,11 @@ Standard library only, Python 3.9. As a command, on the machine itself, its gate
     network.py code [name]            on the host: a pairing code, valid 10 minutes, used once
     network.py join <code> [host[:port]] [--name name] [--password]
                                       on the node; without an address, the host is looked for at home
+    network.py adoption off|open|password
+                                      on the machine that may become a node: may a host at home take it
+                                      without a code, without a password or with this machine's own?
+    network.py add <machine> [--password]
+                                      on the host: takes a machine that allows it
     network.py status                 this machine's role, its host or its nodes
     network.py revoke <node>          on the host: this node's key stops working
     network.py leave                  the machine is alone again
@@ -56,7 +61,10 @@ IDLE = 300         # seconds an idle line is kept before it is renewed
 WAIT_LINE = 5      # seconds a request waits for a line when all are busy
 CODE_LIFE = 600    # seconds a pairing code works
 TRIES = 10         # wrong codes or passwords from one address within CODE_LIFE before it is no longer heard
-ASK_AGAIN = 5      # seconds between two questions of a node that waits to be accepted
+ASK_AGAIN = 5      # seconds between two questions of a node that waits to be accepted, or to be taken
+ANSWERED = 15      # seconds a host waits for the machine it takes to join
+ADOPTIONS = ("off", "open", "password")  # may a host at home take this machine: no, yes, with its password
+SHORTEST = 8       # signs of a machine's own password
 LOADING = 240      # seconds a node has to load the model of a channel it is told to lock
 MAX_BODY = 500_000
 MAX_MODELS = 500
@@ -98,6 +106,17 @@ def secret(stretched, code):
 def proof(of, side, *said):
     """Proves the secret without saying it, for one side and for what goes with it."""
     return hmac.new(of, json.dumps([side, *said]).encode(), "sha256").hexdigest()
+
+
+def own_key(password, salt):
+    """What a machine keeps of its own password, the one a host must know to take it."""
+    return hashlib.scrypt(password.encode(), salt=b"moawee adoption " + bytes.fromhex(salt), n=2 ** 14, r=8, p=1,
+                          dklen=32).hex()
+
+
+def adopting(own, fingerprint):
+    """The secret between a machine that may be taken and one host: the fingerprint of that host is in it."""
+    return hmac.new(bytes.fromhex(own), b"adoption " + fingerprint.encode(), "sha256").digest()
 
 
 def same(one, other):
@@ -188,6 +207,7 @@ class Node:
         self.idle = collections.deque()
         self.busy = {}               # line -> (since when, may the request be taken back)
         self.quick = False           # it gives signs of life every WORKING seconds while it works
+        self.offer = None            # the name it was heard under when it was taken without a code
 
     @property
     def online(self):
@@ -253,7 +273,8 @@ class Host:
         self.codes = []      # (secret, when it ends, name) of each code not used yet: never on the disk
         self.wrong = {}      # address -> when each of its last wrong codes or passwords came
         self.asking = {}     # nonce -> a node that proved the network password and waits for a click
-        self.heard = {}      # address -> a node looking for a host at home
+        self.heard = {}      # (address, id) -> a machine looking for a host at home
+        self.invited = {}    # id -> a machine the administrator takes, until it joins
         self.stopped = threading.Event()
         self.read()
         self.server = tls.Server((network.address, network.port), self.handler(), network.folder)
@@ -329,6 +350,9 @@ class Host:
             if not used and self.network.has_password:
                 alone = secret(self.network.password(self.fingerprint), "")
                 of = alone if same(given, proof(alone, "node", nonce, name)) else None
+            invited = None if of else self.invited.get(str(data.get("adoption")))
+            if invited and same(given, proof(invited["of"], "node", nonce, name)):
+                of = invited["of"]
             if not of:
                 self.wrong.setdefault(address, []).append(now)
                 raise Error(403, "pairing_refused", "this code is wrong, already used or older than ten minutes, "
@@ -338,7 +362,7 @@ class Host:
             if said.get("spec") != spec:
                 raise Error(409, "spec_mismatch", f"this host speaks version {spec} of the "
                             f"interface and {name} version {said.get('spec')}: update the older one")
-            if not used:
+            if not used and not invited:
                 waiting = self.asking.setdefault(nonce, {"name": name, "accepted": False, "capabilities": said})
                 waiting["at"] = now
                 if not waiting["accepted"]:
@@ -347,23 +371,77 @@ class Host:
             key = keys.make(keys.NODE)
             node = Node(short_name(name, self.nodes), name, keys.digest(key), time.strftime("%Y-%m-%d"),
                         cards_of(data.get("models")))
-            node.capabilities, node.seen = said, now
+            node.capabilities, node.seen, node.offer = said, now, data.get("adoption") if invited else None
             self.save(dict(self.nodes, **{node.id: node}))
             if used:
                 self.codes.remove(used)
             self.asking.pop(nonce, None)
+            if invited:
+                invited["node"] = node.id
+                self.changed.notify_all()
         print(f"network: {node.name} is paired", flush=True)
         return 200, {"node": node.id, "name": node.name, "key": key, "status": "online", "heartbeat_s": BEAT,
                      "proof": proof(of, "host", nonce, node.id, key)}
 
-    def accept(self, ident):
-        """One click for a machine that proved the network password."""
+    def accept(self, ident, data=None):
+        """One click for a machine that proved the network password, or that lets a host take it."""
         with self.changed:
             for nonce, waiting in self.asking.items():
                 if nonce[:12] == ident:
                     waiting["accepted"] = True  # it asks again within seconds, and gets its key then
                     return {"accepted": waiting["name"]}
-        raise Error(404, "node_not_found", "no machine is waiting under this name")
+            found = next((one for one in self.heard.values() if one["id"] == ident and one["adoption"]
+                          and time.monotonic() - one["at"] < AWAY), None)
+        if not found:
+            raise Error(404, "node_not_found", "no machine is waiting under this name")
+        return self.adopt(dict(found), (data or {}).get("password") or "")
+
+    def adopt(self, found, password):
+        """Takes a machine heard at home that allows it. The host proves first that it knows the password,
+        in its answer to the machine's next question; then the machine joins as it would with a code."""
+        name, ident = found["name"], found["id"]
+        if found["adoption"] == "password" and not (password and isinstance(password, str)):
+            raise Error(400, "password_needed", f"{name} asks for its own password")
+        self.network.spec()
+        of = adopting(own_key(password if found["adoption"] == "password" else "", found["salt"]), self.fingerprint)
+        mine = {"of": of, "nonce": None, "wrong": False, "node": None}
+        end = time.monotonic() + ANSWERED
+        with self.changed:
+            self.invited[ident] = mine
+            try:
+                while not (mine["node"] or mine["wrong"]) and time.monotonic() < end:
+                    self.changed.wait(end - time.monotonic())
+            finally:
+                if self.invited.get(ident) is mine:
+                    del self.invited[ident]
+            if mine["node"]:
+                return {"accepted": self.get(mine["node"]).name, "node": mine["node"]}
+        if mine["wrong"]:
+            raise Error(403, "wrong_password", f"{name} refused: this is not its password")
+        raise Error(504, "node_offline", f"{name} did not join in {ANSWERED} s: it was switched off, or it no longer "
+                                         "lets a machine take it")
+
+    def answer_to(self, said, address):
+        """Notes a machine that looks for a host, and gives what to add to the answer: the proof that this
+        host may take it, when the administrator asked for it."""
+        ident = said.get("id") if re.fullmatch(r"[0-9a-f]{16}", str(said.get("id"))) else ""
+        takes = (said.get("adoption") if ident and said.get("adoption") in ADOPTIONS[1:]
+                 and re.fullmatch(r"[0-9a-f]{32}", str(said.get("salt")))
+                 and re.fullmatch(r"[0-9a-f]{32}", str(said.get("nonce"))) else None)
+        with self.changed:
+            if len(self.heard) >= 50 and (address, ident) not in self.heard:
+                self.heard.pop(min(self.heard, key=lambda one: self.heard[one]["at"]))
+            self.heard[address, ident] = {"name": shown(said.get("name")), "at": time.monotonic(), "id": ident,
+                                          "address": address, "adoption": takes, "salt": said.get("salt") if takes else None}
+            mine = self.invited.get(ident) if takes else None
+            if not mine:
+                return {}
+            if mine["nonce"] and said.get("refused") == mine["nonce"]:
+                mine["wrong"] = True
+                self.changed.notify_all()
+                return {}
+            mine["nonce"] = said["nonce"]
+            return {"invite": proof(mine["of"], "invite", said["nonce"], self.fingerprint)}
 
     def known(self, headers):
         """The node a request's key belongs to."""
@@ -540,7 +618,8 @@ class Host:
         for model, one in list(self.assigned.items()):
             node = self.nodes.get(one["node"])
             if node and model.lower() == str(name).strip().lower():
-                there = not one["fallback"] or model in node.models and self.there(node)
+                # Without a channel, its owner closed the one it served there.
+                there = not one["fallback"] or bool(node.models.get(model, {}).get("channels")) and self.there(node)
                 return (dict(node.entry, again=one["fallback"]), model) if there else None
         return None
 
@@ -589,9 +668,11 @@ class Host:
             asking = [{"id": nonce[:12], "name": waiting["name"], "status": "asking",
                        "capabilities": waiting["capabilities"]}
                       for nonce, waiting in self.asking.items() if now - waiting["at"] < AWAY]
-            heard = [{"name": one["name"], "address": address, "status": "detected",
-                      "last_seen_s": round(now - one["at"])}
-                     for address, one in self.heard.items() if now - one["at"] < CODE_LIFE]
+            # One that may be taken says so every few seconds, one that was only looked for once does not.
+            heard = [{"id": one["id"] or None, "name": one["name"], "address": one["address"], "status": "detected",
+                      "adoption": one["adoption"], "last_seen_s": round(now - one["at"])}
+                     for one in self.heard.values() if now - one["at"] < (3 * ASK_AGAIN if one["adoption"] else CODE_LIFE)
+                     and not any(node.offer == one["id"] and node.online for node in self.nodes.values() if one["id"])]
             return {"nodes": [node.card() for node in self.nodes.values()], "asking": asking, "detected": heard}
 
     def rename(self, ident, data):
@@ -612,9 +693,15 @@ class Host:
         with self.ask(node, "PUT", "/moawee/v1/channels/" + quote(channel, safe=""), json.dumps(data).encode(),
                       timeout=LOADING) as answer:
             try:
-                return json.loads(answer.read())
+                said = json.loads(answer.read())
             except ValueError:
                 raise Error(502, "node_lost", f"{node.name} did not answer in JSON") from None
+        with self.changed:  # known now, without waiting for its next sign of life
+            channels = node.capabilities.get("channels")
+            if isinstance(channels, dict) and channel in channels and isinstance(said, dict) and "model" in said:
+                node.capabilities = dict(node.capabilities, channels=dict(channels, **{channel: {
+                    field: value for field, value in said.items() if field != "warnings"}}))
+        return said
 
     def placement(self):
         return {"assigned": [dict(one, model=model) for model, one in self.assigned.items()]}
@@ -770,12 +857,9 @@ class Host:
                         said = json.loads(question)
                         if said.get("moawee") != "looking for a host" or not connections.is_local(address[0]):
                             continue
-                        with self.changed:
-                            if len(self.heard) >= 50:
-                                self.heard.pop(min(self.heard, key=lambda one: self.heard[one]["at"]))
-                            self.heard[address[0]] = {"name": shown(said.get("name")), "at": time.monotonic()}
+                        more = self.answer_to(said, address[0])
                         door.sendto(json.dumps({"moawee": "host", "name": self.network.name, "port": self.network.port,
-                                                "fingerprint": self.fingerprint}).encode(), address)
+                                                "fingerprint": self.fingerprint, **more}).encode(), address)
                     except (OSError, ValueError, AttributeError, RecursionError):  # silence, or nothing for us
                         pass
         except OSError as error:
@@ -839,17 +923,28 @@ def look(name, port=PORT, seconds=1.5):
 
 
 def answers(name, port, seconds=1.5):
-    """Every answer to « who is a host? ». The question goes to every network of the machine. What is
-    answered proves nothing: any device can give the name and the fingerprint of a host."""
-    question = json.dumps({"moawee": "looking for a host", "name": name}).encode()
+    """Every answer to « who is a host? », once each, in the order they came."""
+    return list({(one["name"], one["address"], one["port"], one["fingerprint"]): one
+                 for one in heard_at_home({"name": name}, port, seconds)}.values())
+
+
+def everyone():
+    """The addresses that reach every machine at home."""
     try:
         own = {found[4][0] for found in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET)}
     except OSError:
         own = set()
     # Where the system does not say its addresses (a phone), the broadcast goes out by the default network.
-    targets = {"255.255.255.255", *(address.rpartition(".")[0] + ".255" for address in own
-                                    if connections.is_local(address) and not address.startswith("127."))}
-    found = {}  # in the order they came
+    return {"255.255.255.255", *(address.rpartition(".")[0] + ".255" for address in own
+                                 if connections.is_local(address) and not address.startswith("127."))}
+
+
+def heard_at_home(said_too, port, seconds):
+    """Asks « who is a host? » and gives the answers as they come. The question goes to every network of
+    the machine. What is answered proves nothing: any device can give the name and the fingerprint of a host."""
+    question = json.dumps({"moawee": "looking for a host", **said_too}).encode()
+    targets = everyone()
+    count = 0
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
         sock.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
         for target in targets:
@@ -858,7 +953,7 @@ def answers(name, port, seconds=1.5):
             except OSError:
                 pass
         end = time.monotonic() + seconds
-        while time.monotonic() < end and len(found) < 50:
+        while time.monotonic() < end and count < 50:
             sock.settimeout(max(0.01, end - time.monotonic()))
             try:
                 answer, address = sock.recvfrom(2000)
@@ -866,10 +961,13 @@ def answers(name, port, seconds=1.5):
                 if said.get("moawee") == "host" and re.fullmatch(r"[0-9a-f]{64}", str(said.get("fingerprint"))):
                     one = {"name": shown(said.get("name")), "address": address[0], "port": int(said["port"]),
                            "fingerprint": said["fingerprint"]}
-                    found[tuple(one.values())] = one
+                    invite = said.get("invite")
+                else:
+                    continue
             except (OSError, ValueError, LookupError, TypeError, AttributeError, RecursionError):
-                pass
-    return list(found.values())
+                continue
+            count += 1
+            yield dict(one, invite=invite) if invite else one
 
 
 class Link:
@@ -880,6 +978,7 @@ class Link:
         self.status, self.why = "connecting", None
         self.stopped = threading.Event()
         self.wake = threading.Event()    # something happened to a line: give a sign of life now
+        self.again = threading.Event()   # a channel was changed: say it now, not in BEAT seconds
         self.lock = threading.Lock()
         self.open, self.ready = set(), set()  # every line, and those that wait for a request or are being opened
         self.calls = 0                   # how many times the host had to be called again
@@ -992,15 +1091,20 @@ class Link:
     def stop(self):
         self.stopped.set()
         self.wake.set()
+        self.again.set()
         self.cut()
 
     def describe(self):
+        changed = False
         while not self.stopped.is_set():
             try:
                 self.said = self.network.describe()
             except Exception as error:
                 print(f"echec : profile: {type(error).__name__}: {error}", flush=True)
-            self.stopped.wait(BEAT)
+            if changed:
+                self.wake.set()
+            changed = self.again.wait(BEAT)
+            self.again.clear()
 
     def live(self):
         """A sign of life every BEAT seconds, for ever. Without an answer the lines are given up, since a
@@ -1099,6 +1203,8 @@ class Network:
         self.lock = threading.RLock()
         self.host = self.link = None
         self.trying = None  # a pairing that waits for a click on the host
+        self.offering = None  # set to stop the thread that says this machine may be taken
+        self.ident = secrets.token_hex(8)  # tells it apart from another machine of the same name, until it stops
         self.settings, self.speaks = {}, None
         try:
             self.settings = dict(json.loads(self.path.read_text(encoding="utf-8")))
@@ -1152,6 +1258,7 @@ class Network:
                 self.link = Link(self)
         except Error as error:
             print(f"network: {error.message}", flush=True)
+        self.offer()
 
     def be_host(self):
         try:
@@ -1162,6 +1269,8 @@ class Network:
 
     def stop(self):
         with self.lock:
+            if self.offering:
+                self.offering.set()
             if self.host:
                 self.host.close()
             if self.link:
@@ -1195,6 +1304,12 @@ class Network:
         if self.host:
             self.host.absent(channel)
 
+    def changed(self):
+        """A channel of this machine was changed: its host hears it now, not at the next look."""
+        link = self.link
+        if link:
+            link.again.set()
+
     def about(self):
         if self.role == "host":
             return {"role": "host", "nodes": len(self.host.nodes) if self.host else 0}
@@ -1222,7 +1337,7 @@ class Network:
             ("POST", "nodes", "codes"): lambda data: self.become_host().code(data),
             ("PATCH", "nodes", one): lambda data: self.hosting().rename(one, data),
             ("DELETE", "nodes", one): lambda data: self.hosting().revoke(one),
-            ("POST", "nodes", one, "accept"): lambda data: self.hosting().accept(one),
+            ("POST", "nodes", one, "accept"): lambda data: self.hosting().accept(one, data),
             ("PUT", "nodes", one, "channels", parts[-1]): lambda data: self.hosting().set_channel(one, parts[-1], data),
         }.get((method, *parts))
         if not found:
@@ -1244,6 +1359,7 @@ class Network:
 
     def card(self):
         return {"role": self.role, "name": self.name, "port": self.port, "has_password": self.has_password,
+                "adoption": self.adoption,
                 "fingerprint": self.host.fingerprint if self.host else None,
                 "host": self.link.card() if self.link else None, "joining": self.trying}
 
@@ -1270,10 +1386,13 @@ class Network:
             return self.host
 
     def change(self, data):
-        """The machine's name, whether it is a host, and its network password (null removes it)."""
-        unknown = sorted(set(data) - {"name", "role", "password"})
+        """The machine's name, whether it is a host, its network password (null removes it), and whether a
+        host at home may take it without a code (`adoption`)."""
+        unknown = sorted(set(data) - {"name", "role", "password", "adoption", "adoption_password"})
         if unknown or not data:
-            raise Error(400, "invalid_body", "expected: « name », « role » (host or standalone) and/or « password »")
+            raise Error(400, "invalid_body", "expected: « name », « role » (host or standalone), « password » and/or "
+                                             "« adoption » (off, open or password)")
+        adoption = self.adoption_given(data)
         name = keys.label(data["name"], "how the other machines see this one") if "name" in data else None
         role, password = data.get("role"), data.get("password")
         if role not in (None, "host", "standalone"):
@@ -1288,6 +1407,9 @@ class Network:
                 raise Error(409, "has_nodes", "this host still has nodes: revoke them first")
             if name:
                 self.keep(name=name)
+            if "adoption" in data:
+                self.keep(adoption=adoption)
+                self.offer()
             if role == "host" or password:
                 self.become_host()
             if "password" in data:
@@ -1298,6 +1420,79 @@ class Network:
                 self.host = None
                 self.keep(role=None, password=None)
             return self.card()
+
+    # --- being taken by a host at home
+
+    @property
+    def adoption(self):
+        """May a host at home take this machine without a code? Never, unless its owner said so."""
+        kept = self.settings.get("adoption")
+        return kept["mode"] if isinstance(kept, dict) and kept.get("mode") in ADOPTIONS and kept.get("own") else "off"
+
+    @staticmethod
+    def adoption_given(data):
+        """What to keep of it: never the password itself."""
+        mode, password = data.get("adoption"), data.get("adoption_password")
+        if "adoption_password" in data and mode != "password" or "adoption" in data and mode not in ADOPTIONS:
+            raise Error(400, "invalid_body", "« adoption » is off, open or password, the last with « adoption_password »")
+        if mode == "password" and not (isinstance(password, str) and SHORTEST <= len(password) <= 200):
+            raise Error(400, "password_too_short", f"this machine's password has {SHORTEST} to 200 characters")
+        if mode not in ADOPTIONS[1:]:
+            return None
+        salt = secrets.token_hex(16)
+        return {"mode": mode, "salt": salt, "own": own_key(password if mode == "password" else "", salt)}
+
+    @property
+    def free(self):
+        """Nobody holds this machine: it is alone, or its host no longer wants it."""
+        return self.role == "standalone" or self.role == "node" and bool(self.link) and self.link.status == "revoked"
+
+    def offer(self):
+        """Says at home that this machine may be taken, for as long as its owner lets it."""
+        with self.lock:
+            if self.offering:
+                self.offering.set()
+            self.offering = None
+            if self.adoption != "off":
+                self.offering = threading.Event()
+                threading.Thread(target=self.wait_for_a_host, args=(self.offering, self.settings["adoption"]),
+                                 daemon=True).start()
+
+    def wait_for_a_host(self, over, kept):
+        """Asks who is a host every few seconds. The one whose administrator chose this machine proves it in
+        its answer, before anything is given to it. Too many wrong proofs: someone guesses, none is heard."""
+        refused, wrong = None, []
+        while not over.is_set():
+            if not self.free:
+                over.wait(1)
+                continue
+            nonce, asked = secrets.token_hex(16), time.monotonic()
+            said = {"name": self.name, "id": self.ident, "adoption": kept["mode"], "salt": kept["salt"], "nonce": nonce,
+                    **({"refused": refused} if refused else {})}
+            refused = None
+            try:
+                for host in heard_at_home(said, self.port, ASK_AGAIN):
+                    if over.is_set() or not self.free:
+                        break
+                    if not host.get("invite"):
+                        continue
+                    wrong = [at for at in wrong if time.monotonic() - at < CODE_LIFE]
+                    if len(wrong) >= TRIES:
+                        continue
+                    of = adopting(kept["own"], host["fingerprint"])
+                    if not same(host["invite"], proof(of, "invite", nonce, host["fingerprint"])):
+                        wrong.append(time.monotonic())
+                        refused = nonce
+                        break
+                    self.knock(host["address"], host["port"], self.name, lambda found: adopting(kept["own"], found),
+                               secrets.token_hex(16), host)
+                    break
+            except Error as error:
+                print(f"network: {error.message}", flush=True)
+            except Exception as error:  # whatever is heard at home, this machine goes on offering itself
+                print(f"network: not offered now ({type(error).__name__}: {error})", flush=True)
+            if not refused:
+                over.wait(max(0, ASK_AGAIN - (time.monotonic() - asked)))
 
     def join(self, data):
         """Pairs this machine with a host, by a code and, if the host has one, its network password. The
@@ -1322,7 +1517,7 @@ class Network:
                                 + ", ".join(f"{one['name']} ({one['address']}:{one['port']})" for one in found))
                 address, port = found[0]["address"], found[0]["port"]
             nonce = secrets.token_hex(16)
-            answer = self.knock(address, port, name, code, password, nonce)
+            answer = self.knock(address, port, name, lambda found: secret(stretch(password, found), code), nonce)
             if not answer:
                 self.trying = {"status": "asking", "address": address, "port": port}
                 threading.Thread(target=self.wait_for_the_click, args=(address, port, name, password, nonce),
@@ -1330,19 +1525,22 @@ class Network:
                 return self.trying
             return self.card()
 
-    def knock(self, address, port, name, code, password, nonce):
-        """One try at a host's door: true once paired, false while its administrator has not answered."""
+    def knock(self, address, port, name, secret_for, nonce, inviting=None):
+        """One try at a host's door: true once paired, false while its administrator has not answered.
+        `secret_for`: gives the secret of this pairing for the key found there. `inviting`: the host that
+        proved it may take this machine; no other key is accepted then."""
         capabilities, models = self.describe()  # before the door is open: engines may be slow, and it is not patient
         try:
-            sock = tls.connect(address, port)
+            sock = tls.connect(address, port, inviting and inviting["fingerprint"])
         except OSError as error:
             raise Error(502, "host_unreachable", f"no host answers at {address}:{port} "
                         f"({str(error) or type(error).__name__})") from None
         try:
-            of = secret(stretch(password, sock.fingerprint), code)
+            of = secret_for(sock.fingerprint)
             status, answer = post(sock, "/moawee/v1/link/join",
                                   {"nonce": nonce, "name": name, "proof": proof(of, "node", nonce, name),
-                                   "capabilities": capabilities, "models": models})
+                                   "capabilities": capabilities, "models": models,
+                                   **({"adoption": self.ident} if inviting else {})})
             if status == 202:
                 return False
             if status != 200:
@@ -1354,12 +1552,15 @@ class Network:
                             "your host. Nothing was paired.")
             try:
                 with self.lock:
-                    if self.role != "standalone":  # it became a host while the click was awaited
+                    if not self.free:  # it became a host while the click was awaited
                         raise Error(409, "already_paired", "this machine is a host now: it cannot be a node too")
+                    before = self.link  # to a host that no longer wanted it
                     self.keep(role="node", name=answer["name"], host={
-                        "name": f"{address}:{port}", "address": address, "port": port,
+                        "name": inviting and inviting["name"] or f"{address}:{port}", "address": address, "port": port,
                         "fingerprint": sock.fingerprint, "node": answer["node"], "key": answer["key"]})
                     self.link = Link(self)
+                    if before:
+                        before.stop()
             except Error:  # the host does not keep a node that is not one
                 post(sock, "/moawee/v1/link/leave", {"leave": True}, answer["key"])
                 raise
@@ -1375,7 +1576,7 @@ class Network:
         while time.monotonic() < end and self.role == "standalone":
             time.sleep(ASK_AGAIN)
             try:
-                if self.knock(address, port, name, "", password, nonce):
+                if self.knock(address, port, name, lambda found: secret(stretch(password, found), ""), nonce):
                     self.trying = None
                     return
             except Error as error:
@@ -1413,6 +1614,11 @@ def command(arguments):
     join.add_argument("address", nargs="?", help="the host's address, looked for at home when it is not given")
     join.add_argument("--name", help="how the host shows this machine")
     join.add_argument("--password", action="store_true", help="the host has a network password: it is asked for")
+    adoption = actions.add_parser("adoption", help="may a host at home take this machine without a code?")
+    adoption.add_argument("mode", choices=ADOPTIONS)
+    add = actions.add_parser("add", help="on the host: takes a machine that allows it")
+    add.add_argument("machine", help="its name, as « status » shows it")
+    add.add_argument("--password", action="store_true", help="the machine has a password: it is asked for")
     actions.add_parser("revoke", help="on the host: a node's key stops working").add_argument("node")
     actions.add_parser("leave", help="this machine has no host any more")
     asked = parser.parse_args(arguments)
@@ -1443,6 +1649,20 @@ def command(arguments):
         said = ask("POST", "network/join", {field: value for field, value in {
             "code": asked.code, "address": asked.address, "name": asked.name, "password": password}.items() if value})
         print(f"Paired with {said['host']['address']} as « {said['host']['node']} ».")
+    elif asked.action == "adoption":
+        more = {"adoption_password": getpass.getpass("Password a host must give: ")} if asked.mode == "password" else {}
+        ask("PUT", "network", {"adoption": asked.mode, **more})
+        print({"off": "No host takes this machine without a code.", "open": "Any host at home may take this machine.",
+               "password": "A host at home that knows this password may take this machine."}[asked.mode])
+    elif asked.action == "add":
+        found = [one for one in ask("GET", "nodes")["detected"]
+                 if one["adoption"] and asked.machine.lower() in (one["name"].lower(), one["address"], one["id"])]
+        if len(found) != 1:
+            sys.exit("no machine of this name can be taken now" if not found else "several machines have this name: "
+                     "give the address of one, " + ", ".join(one["address"] for one in found))
+        said = ask("POST", f"nodes/{found[0]['id']}/accept",
+                   {"password": getpass.getpass("Password of that machine: ")} if asked.password else {})
+        print(f"{said['accepted']} is a node of this host now.")
     elif asked.action == "revoke":
         ask("DELETE", f"nodes/{asked.node}")
         print(f"{asked.node} is no longer a node of this host.")
@@ -1456,8 +1676,13 @@ def command(arguments):
             print(f"  host {said['host']['address']}:{said['host']['port']}, {said['host']['status']}"
                   + (f" ({said['host']['error']})" if said["host"]["error"] else ""))
         if said["role"] == "host":
-            for node in ask("GET", "nodes")["nodes"]:
+            there = ask("GET", "nodes")
+            for node in there["nodes"]:
                 print(f"  {node['id']}: {node['status']}, {len(node['models'])} models")
+            for one in there["detected"]:
+                if one["adoption"]:
+                    print(f"  {one['name']} ({one['address']}): can be taken"
+                          + (", with its password" if one["adoption"] == "password" else ""))
 
 
 if __name__ == "__main__":

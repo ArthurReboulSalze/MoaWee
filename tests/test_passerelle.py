@@ -1056,6 +1056,46 @@ class Passerelle(unittest.TestCase):
         erreur = (corps if isinstance(corps, dict) else json.loads(corps))["error"]
         return getattr(statut, "status", statut), erreur["code"], erreur["message"]
 
+    def test_a_closed_channel_serves_nothing_and_holds_no_memory(self):
+        commandes, _ = self.machine("traduction")
+        self.assertEqual(self.regler("stt", warm=True)[0], 200)
+        commandes.clear()
+        statut, canal = self.regler("stt", off=True)
+        self.assertEqual((statut, canal["off"], canal["loaded"], canal["warm"]), (200, True, False, True))
+        self.assertEqual(commandes, ["stop transcription.service"])
+        self.assertTrue(json.loads(self.etat.read_text(encoding="utf-8"))["channels"]["stt"]["off"])
+        # By any name, alone or in the chain, and a session does not open.
+        for modele in ("stt", "transcription", "cohere-transcribe-2.0-nano"):
+            corps, mime = formulaire(file=b"son", model=modele)
+            self.erreur(self.demander("POST", "/v1/audio/transcriptions", corps, {"Content-Type": mime}), 503, "channel_off")
+        self.erreur(self.json("/moawee/v1/transcriptions", {"language": "fr"}), 503, "channel_off")
+        corps, mime = formulaire(file=b"son", translate="en")
+        self.erreur(self.demander("POST", "/v1/pipeline", corps, {"Content-Type": mime}), 503, "channel_off")
+        modeles = {m["id"]: m for m in json.loads(self.demander("GET", "/v1/models")[1])["data"]}
+        self.assertEqual(modeles["cohere-transcribe-2.0-nano"]["channels"], [])
+        self.assertNotIn("transcription", modeles)
+        # Kept warm, it stays unloaded all the same; the other channels go on.
+        passerelle.rechauffer()
+        self.assertEqual(commandes, ["stop transcription.service"])
+        self.assertEqual(self.demander_modele("translation:en")[0].status, 200)
+        for etat in ({"loaded": True}, {"restart": True}, {"locked": True}, {"warm": True}):
+            self.assertEqual(self.refus(self.regler("stt", **etat))[:2], (409, "channel_off"))
+        # It survives a restart, and opens again as it was.
+        passerelle.ETATS = None
+        self.assertTrue(self.canaux()["stt"]["off"])
+        self.assertNotIn("off", self.regler("stt", off=False)[1])
+        passerelle.rechauffer()
+        self.assertIn("start transcription.service", commandes)
+        corps, mime = formulaire(file=b"son", model="stt")
+        self.assertEqual(self.demander("POST", "/v1/audio/transcriptions", corps, {"Content-Type": mime})[0].status, 200)
+
+    def test_a_locked_channel_is_unlocked_before_it_is_closed(self):
+        self.machine("traduction")
+        self.assertEqual(self.regler("stt", locked=True)[0], 200)
+        self.assertEqual(self.refus(self.regler("stt", off=True))[:2], (409, "channel_locked"))
+        self.assertEqual(self.regler("stt", off=True, locked=False)[0], 200)
+        self.assertEqual((self.canaux()["stt"]["off"], self.canaux()["stt"]["locked"]), (True, False))
+
     def test_the_page_loads_stops_and_restarts_an_engine(self):
         commandes, dossier = self.machine("traduction")
         statut, canal = self.regler("stt", loaded=False)

@@ -190,12 +190,18 @@ Another machine at home that runs MoaWee, a phone for example, can serve some
 of the models. The apps keep talking to the first one, which passes the
 requests on. In the panel, under Machines:
 
-1. On the machine the apps talk to: Add a machine. It shows a code, good for
-   ten minutes. The panel needs a password first.
-2. On the other one: Join another machine, and give that code.
-3. Back on the first one: Use it there, next to each model to hand over. You
-   choose what happens while the other machine is away: this one takes over, or
-   the request is refused.
+1. On the other machine, once: Managing this machine, and allow it, without a
+   password or with one of its own.
+2. On the machine the apps talk to: Add a machine. The other one is found on
+   the network; Add takes it. Without step 1, the same window shows a code,
+   good for ten minutes, to give there under Join another machine.
+3. Use it there, next to each model to hand over. You choose what happens
+   while the other machine is away: this one takes over, or the request is
+   refused.
+
+From then on the other machine is managed from here: its load and free memory
+are shown, and under Settings each of its channels is loaded, locked, kept warm,
+given another model, or closed when the machine has too much to do.
 
 How it works, and the API behind it: [docs/network.md](docs/network.md).
 

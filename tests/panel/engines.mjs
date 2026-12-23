@@ -22,7 +22,7 @@ const state = () => js(`Object.fromEntries(Object.entries(dernier.canaux).map(([
 
 await ecran(1280, 900, false);
 await cdp("Page.navigate", { url: BASE + "/" });
-await jusqua("typeof dernier !== 'undefined' && dernier !== null && document.querySelectorAll('.canal .cmd').length === 16", "four cards with their controls");
+await jusqua("typeof dernier !== 'undefined' && dernier !== null && document.querySelectorAll('.canal .cmd').length === 20", "four cards with their controls");
 let s = await state();
 check("four channels to drive, none running", Object.values(s).every(c => c.placed && !c.on) && same(await up(), []), [s, await up()]);
 

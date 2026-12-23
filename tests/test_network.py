@@ -311,7 +311,7 @@ class Encrypted(Temporary):
 
     @staticmethod
     def connected(host, node):
-        until(lambda: node.network.link.status == "online"
+        until(lambda: node.network.link and node.network.link.status == "online"
               and any(one.online and len(one.idle) == network.LINES for one in host.network.host.nodes.values()))
 
     def open(self, host, name, **data):
@@ -1117,6 +1117,140 @@ class Discovery(Encrypted):
     def test_nobody_answers(self):
         with unittest.mock.patch.object(network, "look", lambda *a: []):
             self.refused("host_not_found", self.machine("node").network.join, {"code": "x"})
+
+
+class Adoption(Encrypted):
+    """A machine that lets a host at home take it: one click there, no code, its password if it has one."""
+
+    def setUp(self):
+        super().setUp()
+        for name, value in (("everyone", lambda: {"127.0.0.1"}), ("ASK_AGAIN", 0.2), ("ANSWERED", 3)):
+            patch = unittest.mock.patch.object(network, name, value)
+            patch.start()
+            self.addCleanup(patch.stop)
+        self.host, self.node = self.machine("host"), self.machine("node", model("piper", "tts"))
+        self.host.network.become_host()
+        self.node.network.port = self.host.network.port  # the same on every real machine
+
+    def allow(self, mode, password=None):
+        answer = self.node.ask("PUT", "/moawee/v1/network", {"adoption": mode, **(
+            {"adoption_password": password} if password else {})})
+        self.assertEqual((answer[0], answer[1].get("adoption")), (200, mode))
+
+    def found(self):
+        return [one for one in self.host.ask("GET", "/moawee/v1/nodes")[1]["detected"] if one["adoption"]]
+
+    def take(self, **more):
+        until(self.found)
+        return self.host.ask("POST", f"/moawee/v1/nodes/{self.found()[0]['id']}/accept", more)
+
+    def test_nobody_takes_a_machine_that_did_not_allow_it(self):
+        self.assertEqual(self.node.ask("GET", "/moawee/v1/network")[1]["adoption"], "off")
+        time.sleep(0.6)
+        self.assertEqual(self.found(), [])
+        self.allow("open")
+        until(self.found)
+        ident = self.found()[0]["id"]
+        self.allow("off")
+        self.assertEqual(self.host.ask("POST", f"/moawee/v1/nodes/{ident}/accept", {})[1]["error"]["code"], "node_offline")
+        self.assertEqual((self.host.network.host.nodes, self.node.network.role), ({}, "standalone"))
+        self.assertEqual(self.host.ask("POST", "/moawee/v1/nodes/0123456789abcdef/accept", {})[0], 404)
+
+    def test_one_click_takes_a_machine_that_is_open(self):
+        self.allow("open")
+        status, said = self.take()
+        self.assertEqual((status, said["node"]), (200, network.short_name(self.node.network.name, {})))
+        self.connected(self.host, self.node)
+        self.assertEqual(self.node.network.link.host["name"], self.host.network.name)
+        self.assertEqual(self.host.ask("PUT", f"/moawee/v1/nodes/{said['node']}/channels/tts", {"off": True})[0], 200)
+        self.assertEqual(self.node.seen[-1][:3], ("/moawee/v1/channels/tts", {"off": True}, True))
+        self.assertEqual(self.found(), [])  # it is a node now, not a machine to take
+
+    def test_the_password_is_asked_and_never_kept_nor_sent(self):
+        self.allow("password", "blue garden")
+        heard, real = [], self.host.network.host.answer_to
+        self.host.network.host.answer_to = lambda said, address: heard.append(said) or real(said, address)
+        self.assertEqual(self.take()[1]["error"]["code"], "password_needed")
+        status, said = self.take(password="red garden")
+        self.assertEqual((status, said["error"]["code"]), (403, "wrong_password"))
+        self.assertEqual(self.node.network.role, "standalone")
+        self.assertEqual(self.take(password="blue garden")[0], 200)
+        self.connected(self.host, self.node)
+        for text in (json.dumps(heard), self.node.network.path.read_text(encoding="utf-8"),
+                     self.host.network.host.path.read_text(encoding="utf-8"), json.dumps(self.node.network.card())):
+            self.assertNotIn("garden", text)
+            self.assertNotIn(self.node.network.settings["adoption"]["own"], text.replace(
+                self.node.network.path.read_text(encoding="utf-8"), ""))
+
+    def test_a_machine_that_poses_as_a_host_learns_nothing(self):
+        """Its answer does not prove the password: the machine does not even call it."""
+        self.allow("password", "blue garden")
+        knocked = []
+        self.node.network.knock = lambda *arguments: knocked.append(arguments)
+        self.host.network.host.answer_to = lambda said, address: {"invite": network.proof(
+            network.adopting(network.own_key("guess", said["salt"]), self.host.network.host.fingerprint), "invite",
+            said["nonce"], self.host.network.host.fingerprint)}
+        time.sleep(1)
+        self.assertEqual((knocked, self.node.network.role), ([], "standalone"))
+
+    def test_guesses_are_counted(self):
+        own, tries = network.own_key("blue garden", "00" * 16), []
+
+        def heard(said, port, seconds):
+            tries.append(said)
+            right = len(tries) > network.TRIES
+            key = own if right else network.own_key("no", said["salt"])
+            yield {"name": "h", "address": "127.0.0.1", "port": 1, "fingerprint": "f" * 64,
+                   "invite": network.proof(network.adopting(key, "f" * 64), "invite", said["nonce"], "f" * 64)}
+        self.node.network.knock = lambda *arguments: self.fail("it answered after too many wrong proofs")
+        with unittest.mock.patch.object(network, "heard_at_home", heard), \
+                unittest.mock.patch.object(network, "ASK_AGAIN", 0.01):
+            over = threading.Event()
+            worker = threading.Thread(target=self.node.network.wait_for_a_host,
+                                      args=(over, {"mode": "password", "salt": "00" * 16, "own": own}), daemon=True)
+            worker.start()
+            until(lambda: len(tries) > network.TRIES + 5)
+            over.set()
+            worker.join(3)
+        self.assertEqual(sum("refused" in said for said in tries), network.TRIES)
+
+    def test_an_invitation_is_for_one_machine_once(self):
+        self.allow("open")
+        self.assertEqual(self.take()[0], 200)
+        host = self.host.network.host
+        self.assertEqual(host.invited, {})
+        of = network.adopting(network.own_key("", self.node.network.settings["adoption"]["salt"]), host.fingerprint)
+        again = {"nonce": "n" * 32, "name": "Other", "proof": network.proof(of, "node", "n" * 32, "Other"),
+                 "adoption": self.node.network.ident, "capabilities": {"spec": 2}, "models": []}
+        self.refused("pairing_refused", host.join, again)
+
+    def test_a_machine_that_was_removed_can_be_taken_again(self):
+        self.allow("open")
+        first = self.take()[1]["node"]
+        self.connected(self.host, self.node)
+        self.assertEqual(self.host.ask("DELETE", f"/moawee/v1/nodes/{first}")[0], 200)
+        until(lambda: self.node.network.link.status == "revoked")
+        # Meanwhile it opens to nobody: it only says that it may be taken.
+        self.assertEqual(self.node.network.role, "node")
+        self.assertEqual(self.take()[0], 200)
+        self.connected(self.host, self.node)
+        self.assertEqual(len(self.host.network.host.nodes), 1)
+
+    def test_a_choice_that_cannot_be_is_refused(self):
+        for wrong in ({"adoption": "yes"}, {"adoption_password": "blue garden"}, {"adoption": "open", "adoption_password": "x" * 9}):
+            self.assertEqual(self.node.ask("PUT", "/moawee/v1/network", wrong)[1]["error"]["code"], "invalid_body")
+        self.assertEqual(self.node.ask("PUT", "/moawee/v1/network", {"adoption": "password", "adoption_password": "short"})[1]
+                         ["error"]["code"], "password_too_short")
+        self.assertEqual(self.node.network.adoption, "off")
+
+    def test_the_choice_is_kept_across_a_restart(self):
+        self.allow("password", "blue garden")
+        self.node.stop()
+        again = network.Network(self.node.folder, BaseHTTPRequestHandler, self.node.describe, address="127.0.0.1",
+                                port=self.host.network.port)
+        self.addCleanup(again.stop)
+        again.start()
+        self.assertEqual((again.adoption, again.offering is not None), ("password", True))
 
 
 class Gateways(Encrypted):

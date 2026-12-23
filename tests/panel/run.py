@@ -13,7 +13,8 @@ connected  the same machine with channels served by another program (machine_con
 access     the password: set, asked for, wrong, changed, signed out (machine.py)
 engines    a machine without systemd: the real gateway and panel, starting engines that are small
            programs (engine.py)
-machines   two of those: one lets the other in with a code, and gives it a model to serve
+machines   two of those: one takes the other, with its password or a code, sets its channels, and gives it a
+           model to serve (home.py keeps their network inside this computer)
 windows    the panel as it is on Windows, with connections added, edited, removed (Windows only)
 """
 import json
@@ -47,9 +48,9 @@ def servers_of(suite, folder, ports):
         first = int(ports["BENCH_BROWSER"])
         other = dict(ports, BENCH_PANEL=str(first + 3), BENCH_GATEWAY=str(first + 4), BENCH_ENGINES=str(first + 14))
         wanted = []
-        for name, its, line in (("host", ports, first + 5), ("phone", other, first + 6)):
-            env = dict(machine(folder / name, its), MOAWEE_TLS_PORT=str(line))
-            wanted += [([str(DEPOT / "pipeline" / "passerelle.py")], f"http://127.0.0.1:{its['BENCH_GATEWAY']}/health", env),
+        for name, its in (("host", ports), ("phone", other)):
+            env = dict(machine(folder / name, its), MOAWEE_TLS_PORT=str(first + 5))  # the same everywhere, as at home
+            wanted += [(["home.py"], f"http://127.0.0.1:{its['BENCH_GATEWAY']}/health", env),
                        ([PANEL], f"http://127.0.0.1:{its['BENCH_PANEL']}/health", env)]
         return wanted
     if suite == "windows":

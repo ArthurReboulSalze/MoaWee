@@ -5,22 +5,28 @@ The gateway keeps all of it: this file asks, relays, and puts it in the shape of
   POST   /api/machines/code          a pairing code; the first one makes this machine a host
   POST   /api/machines/join          {"code"[, "address"][, "name"]}: this machine works for another
   POST   /api/machines/leave         and stops
-  POST   /api/machines/<id>/accept   lets in a machine that gave the network password
+  POST   /api/machines/<id>/accept   {["password"]}: lets in a machine that gave the network password, or takes one
+                                     found at home that allows it, with its password if it has one
+  POST   /api/machines/adoption      {"mode": "off", "open" or "password"[, "password"]}: may another machine
+                                     at home take this one?
   PUT    /api/machines/<id>          {"name"}
+  PUT    /api/machines/<id>/channels/<channel>
+                                     one of {"loaded"}, {"locked"}, {"warm"}, {"off"}, true or false, or {"model"}
   DELETE /api/machines/<id>          its key stops working
   PUT    /api/placement              {"model", "node" or null[, "fallback"]}: who serves a model
 Every change answers {"ok", "sortie"}, a refusal in the gateway's own words.
 
-Machines are let in only once the page has a password: without one, anybody at home could do it.
+Without a password on the page, whoever is at home can do all of this, as everything else here: the page
+says so, and the owner decides (`protected`).
 """
 import threading
 import urllib.parse
 
 DELAY = 5           # seconds the gateway may take to say what it knows
 LOADING = 240       # a machine that receives a model loads it before it answers
+JOINING = 30        # a machine that is taken hears of it within seconds
 OLD = "This machine's gateway does not know about other machines yet: update it."
 ABSENT = "The gateway is not answering: the machines cannot be read or changed."
-PROTECT = "Set a password for this page first: without one, anybody on your network could let a machine in."
 
 
 def text(value):
@@ -47,6 +53,7 @@ def machine_read(node):
     """A node for the page. What it says of itself comes from another machine: nothing is assumed of it."""
     said = table(node.get("capabilities"))
     itself = table(said.get("machine"))
+    cards = {card["id"]: card for card in rows(node.get("models")) if text(card.get("id"))}
     channels = []
     for ident, channel in table(said.get("channels")).items():
         channel = table(channel)
@@ -54,7 +61,12 @@ def machine_read(node):
             channels.append({"id": ident, "name": text(channel.get("name")) or ident, "model": channel["model"],
                              "models": [m for m in channel.get("models") or [] if isinstance(m, str)]
                              if isinstance(channel.get("models"), list) else [],
-                             "loaded": channel.get("loaded") is True, "warm": channel.get("warm") is True,
+                             # What the machine can switch to by itself: not what its connections serve.
+                             "own": [m for m in channel.get("models") or [] if isinstance(m, str)
+                                     and m in cards and not cards[m].get("connection")]
+                             if isinstance(channel.get("models"), list) else [],
+                             "connected": bool(table(cards.get(channel["model"])).get("connection")),
+                             **{key: channel.get(key) is True for key in ("loaded", "warm", "locked", "off", "managed", "running")},
                              "measured": dict({key: number(table(channel.get("measured")).get(key))
                                                for key in ("write_tps", "read_tps", "realtime_factor")},
                                               load_s=number(channel.get("load_s")))})
@@ -62,7 +74,7 @@ def machine_read(node):
             "online": node.get("status") == "online", "joined": text(node.get("joined")),
             **{key: number(node.get(key)) for key in ("rtt_ms", "last_seen_s", "requests")},
             "os": text(itself.get("os")), "cores": number(itself.get("cores")),
-            "memory_mb": number(itself.get("memory_mb")), "memory_free_mb": number(itself.get("memory_free_mb")),
+            "load": number(itself.get("load")), "memory_mb": number(itself.get("memory_mb")), "memory_free_mb": number(itself.get("memory_free_mb")),
             "channels": channels}
 
 
@@ -77,6 +89,7 @@ class Machines:
 
     def read(self):
         found = {"status": "ok", "message": "", "role": "standalone", "name": "", "host": None, "joining": None,
+                 "adoption": None,
                  "machines": [], "asking": [], "detected": [], "assigned": [], "protected": self.protected()}
         try:
             code, card = self.ask("GET", "/network", delai=DELAY)
@@ -84,7 +97,8 @@ class Machines:
                 return dict(found, status="old", message=OLD)
             if code != 200 or not isinstance(card, dict):
                 return dict(found, status="absent", message=ABSENT)
-            found.update(role=text(card.get("role")) or "standalone", name=text(card.get("name")))
+            found.update(role=text(card.get("role")) or "standalone", name=text(card.get("name")),
+                         adoption=text(card.get("adoption")) or None)  # None: a gateway from before
             if isinstance(card.get("host"), dict):
                 found["host"] = kept(card["host"], "name", "address", "status", "error")
             if isinstance(card.get("joining"), dict):
@@ -94,7 +108,7 @@ class Machines:
                 placement = table(self.ask("GET", "/placement", delai=DELAY)[1])
                 found.update(machines=[machine_read(node) for node in rows(nodes.get("nodes"))],
                              asking=[kept(one, "id", "name") for one in rows(nodes.get("asking"))],
-                             detected=[kept(one, "name", "address") for one in rows(nodes.get("detected"))],
+                             detected=[kept(one, "id", "name", "address", "adoption") for one in rows(nodes.get("detected"))],
                              assigned=[kept(one, "model", "node", "fallback") for one in rows(placement.get("assigned"))])
         except self.failures:
             return dict(found, status="absent", message=ABSENT)
@@ -109,13 +123,17 @@ class Machines:
             return None
         rest = parts[1:]
         if method == "POST" and rest == ["code"]:
-            return self.guarded(self.code)
+            return self.code()
         if method == "POST" and rest == ["join"]:
-            return self.guarded(self.join, data)
+            return self.join(data)
+        if method == "POST" and rest == ["adoption"]:
+            return self.adoption(data())
         if method == "POST" and rest == ["leave"]:
             return self.done("POST", "/network/leave", {}, "This machine works on its own again.")
         if method == "POST" and len(rest) == 2 and rest[1] == "accept":
-            return self.guarded(lambda: self.done("POST", self.path(rest[0]) + "/accept", {}, "It is let in: it joins within seconds."))
+            return self.accept(rest[0], data())
+        if method == "PUT" and len(rest) == 3 and rest[1] == "channels":
+            return self.channel(rest[0], rest[2], data())
         if method == "PUT" and len(rest) == 1:
             name = data()["name"]
             return self.done("PATCH", self.path(rest[0]), {"name": name}, f"It is now called {name}.")
@@ -126,9 +144,6 @@ class Machines:
     @staticmethod
     def path(ident):
         return "/nodes/" + urllib.parse.quote(ident, safe="")
-
-    def guarded(self, action, *given):
-        return action(*given) if self.protected() else {"ok": False, "sortie": PROTECT, "code": "password_first"}
 
     def done(self, method, path, body, sentence, delay=30):
         _, refusal = self.relay(method, path, body, delay)
@@ -143,6 +158,49 @@ class Machines:
         body = {key: given[key].strip() for key in ("code", "address", "name") if given.get(key, "").strip()}
         answer, refusal = self.relay("POST", "/network/join", body, 60)
         return refusal or {"ok": True, "sortie": f"This machine now works for {table(answer.get('host')).get('name', 'the other one')}."}
+
+    def accept(self, ident, given):
+        password = given.get("password", "")
+        if not isinstance(password, str):
+            raise ValueError("« password » is a text")
+        answer, refusal = self.relay("POST", self.path(ident) + "/accept", {"password": password} if password else {}, JOINING)
+        return refusal or {"ok": True, "sortie": f"{table(answer).get('accepted') or 'It'} is let in"
+                                                 + (" and online." if table(answer).get("node") else ": it joins within seconds.")}
+
+    def adoption(self, given):
+        mode, password = given["mode"], given.get("password", "")
+        said = {"off": "Another machine needs a code to manage this one.",
+                "open": "Any MoaWee on your network may manage this machine now.",
+                "password": "A MoaWee on your network that knows the password may manage this machine now."}
+        if mode not in said or not isinstance(password, str):
+            raise ValueError("expected: « mode », off, open or password, the last with « password »")
+        return self.done("PUT", "/network", {"adoption": mode, **({"adoption_password": password} if mode == "password" else {})},
+                         said[mode])
+
+    def channel(self, ident, channel, given):
+        """One setting of a channel of another machine, which decides: its refusal comes back in its own words."""
+        if len(given) != 1 or not all(isinstance(value, str) if key == "model" else type(value) is bool and key in (
+                "loaded", "locked", "warm", "off") for key, value in given.items()):
+            raise ValueError("expected one of « loaded », « locked », « warm », « off », true or false, or « model »")
+        known = self.read()
+        there = next((one for one in known["machines"] if one["id"] == ident), None)
+        now = next((one for one in there["channels"] if one["id"] == channel), None) if there else None
+        used = now and next((one["model"] for one in known["assigned"] if one["node"] == ident and one["model"] in now["models"]), None)
+        (key, value), = given.items()
+        if key == "model" and used and used != value:
+            return {"ok": False, "sortie": f"This machine sends its requests for {self.title(used)} to {there['name']}: "
+                                           "take it back before changing the model there."}
+        answer, refusal = self.relay("PUT", f"{self.path(ident)}/channels/{urllib.parse.quote(channel, safe='')}", given, LOADING)
+        if refusal:
+            return refusal
+        name, where = now["name"] if now else channel, there["name"] if there else ident
+        said = {"model": f"{name} is set to {self.title(value) if key == 'model' else ''} on {where}.",
+                "loaded": f"{name} is {'loaded' if value else 'unloaded'} on {where}.",
+                "locked": f"{name} is {'locked: it will not be unloaded to make room' if value else 'unlocked'} on {where}.",
+                "warm": f"{name} is {'kept warm' if value else 'no longer kept warm'} on {where}.",
+                "off": f"{name} is {'closed' if value else 'open again'} on {where}."}[key]
+        warnings = table(answer).get("warnings")
+        return {"ok": True, "sortie": "\n".join([said, *(str(one) for one in (warnings if isinstance(warnings, list) else []))])}
 
     def place(self, data):
         model, node, fallback = data["model"], data.get("node"), data.get("fallback")
