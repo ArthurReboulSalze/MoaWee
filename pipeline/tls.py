@@ -3,6 +3,7 @@ another machine's port, recognised by the fingerprint of its key as SSH does.
 
 Encryption itself is OpenSSL's, through Python's ssl module. Standard library only, Python 3.9.
 """
+import collections
 import hashlib
 import hmac
 import os
@@ -11,6 +12,7 @@ import socket
 import ssl
 import subprocess
 import threading
+import time
 from http.server import ThreadingHTTPServer
 from pathlib import Path
 
@@ -18,6 +20,8 @@ from connections import Error
 
 HANDSHAKE = 10       # seconds a caller has to agree on the encryption
 CONNECTIONS = 64     # served at once; the lines of the nodes are not counted, they hold no thread
+EACH = 24            # of them for one address, so that one device does not take them all
+STRANGER = 20        # seconds a caller has to say who it is, however slowly it speaks
 
 
 class WrongKey(OSError):
@@ -137,8 +141,9 @@ def cut(sock):
 
 class Server(ThreadingHTTPServer):
     """The encrypted port. The handshake takes place in the thread of its connection: a caller that
-    never ends it holds nobody else. A handler that gives its connection a `kept` function hands the
-    connection over instead of closing it."""
+    never ends it holds nobody else. A handler tells `known` once its caller proved who it is: the others
+    are cut after STRANGER seconds. One that gives its connection a `kept` function hands the connection
+    over instead of closing it."""
     daemon_threads = True
     request_queue_size = 32
 
@@ -152,7 +157,9 @@ class Server(ThreadingHTTPServer):
             self.fingerprint = fingerprint(ssl.PEM_cert_to_DER_cert(self._first(crt)))
         except (OSError, ValueError, IndexError) as error:
             raise Error(503, "no_certificate", f"the certificate {crt} cannot be used ({error})") from None
-        self.places = threading.BoundedSemaphore(CONNECTIONS)
+        self.most, self.lock = CONNECTIONS, threading.Lock()
+        self.callers = collections.Counter()  # address -> its connections served now
+        self.strangers = {}                   # connection -> when it is cut
         super().__init__(address, handler)
 
     @staticmethod
@@ -162,32 +169,67 @@ class Server(ThreadingHTTPServer):
         return text[text.index("-----BEGIN CERTIFICATE-----"):text.index(end) + len(end)]
 
     def process_request(self, request, client_address):
-        if not self.places.acquire(blocking=False):
+        with self.lock:
+            full = sum(self.callers.values()) >= self.most or self.callers[client_address[0]] >= EACH
+            if not full:
+                self.callers[client_address[0]] += 1
+        if full:
             return self.shutdown_request(request)
         try:
             super().process_request(request, client_address)
         except BaseException:  # no thread could be started
-            self.places.release()
+            self.gone(client_address)
             raise
+
+    def gone(self, client_address):
+        with self.lock:
+            self.callers[client_address[0]] -= 1
+            self.callers += collections.Counter()  # forgets the addresses at zero
+
+    def known(self, sock):
+        """This caller proved who it is: it may stay."""
+        with self.lock:
+            self.strangers.pop(sock, None)
+
+    def service_actions(self):
+        """Twice a second, by the thread that accepts. A caller that sends a sign from time to time never
+        runs into a time limit of its own: it is cut here, and its thread then closes the connection."""
+        with self.lock:
+            late = [sock for sock, end in self.strangers.items() if time.monotonic() > end]
+            for sock in late:
+                del self.strangers[sock]
+                try:
+                    socket.socket.shutdown(sock, socket.SHUT_RDWR)
+                except (OSError, ValueError):
+                    pass
 
     def process_request_thread(self, request, client_address):
         try:
             super().process_request_thread(request, client_address)
         finally:
-            self.places.release()
+            self.gone(client_address)
 
     def finish_request(self, request, client_address):
         request.settimeout(HANDSHAKE)
         try:
             _set(request)
-            sock = self.context.wrap_socket(request, server_side=True, suppress_ragged_eofs=False)
-        except (OSError, ValueError):  # not TLS, or gone
+            sock = self.context.wrap_socket(request, server_side=True, suppress_ragged_eofs=False,
+                                            do_handshake_on_connect=False)
+        except (OSError, ValueError):
             return
+        with self.lock:
+            self.strangers[sock] = time.monotonic() + STRANGER
         try:
+            try:
+                sock.do_handshake()
+            except (OSError, ValueError):  # not TLS, or gone
+                return cut(sock)
             super().finish_request(sock, client_address)
         except BaseException:
             cut(sock)
             raise
+        finally:
+            self.known(sock)
         kept = getattr(sock, "kept", None)
         kept(sock) if kept else finish(sock)
 

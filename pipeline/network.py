@@ -55,6 +55,7 @@ MOST_LINES = 16    # lines of a node, busy ones included
 IDLE = 300         # seconds an idle line is kept before it is renewed
 WAIT_LINE = 5      # seconds a request waits for a line when all are busy
 CODE_LIFE = 600    # seconds a pairing code works
+TRIES = 10         # wrong codes or passwords from one address within CODE_LIFE before it is no longer heard
 ASK_AGAIN = 5      # seconds between two questions of a node that waits to be accepted
 LOADING = 240      # seconds a node has to load the model of a channel it is told to lock
 MAX_BODY = 500_000
@@ -103,6 +104,11 @@ def same(one, other):
     return isinstance(one, str) and hmac.compare_digest(one.encode("utf-8", "replace"), other.encode())
 
 
+def shown(name):
+    """A name heard from a machine nobody knows yet, fit to be shown."""
+    return "".join(sign for sign in str(name)[:60] if sign.isprintable())
+
+
 def new_code():
     signs = "".join(secrets.choice(ALPHABET) for _ in range(12))  # 60 bits
     return "-".join(signs[i:i + 4] for i in range(0, 12, 4))
@@ -147,6 +153,14 @@ def holds(line):
         return not select.select([line], [], [], 0)[0]
     except (OSError, ValueError):
         return False
+
+
+def comes_from(line):
+    """The address at the other end of a line."""
+    try:
+        return line.getpeername()[0]
+    except OSError:
+        return None
 
 
 def await_answer(line, timeout):
@@ -237,6 +251,7 @@ class Host:
         self.nodes = {}
         self.assigned = {}   # model -> {"node", "fallback"}: where the user put it
         self.codes = []      # (secret, when it ends, name) of each code not used yet: never on the disk
+        self.wrong = {}      # address -> when each of its last wrong codes or passwords came
         self.asking = {}     # nonce -> a node that proved the network password and waits for a click
         self.heard = {}      # address -> a node looking for a host at home
         self.stopped = threading.Event()
@@ -285,6 +300,7 @@ class Host:
         """A new pairing code. Only the secret made from it is kept, for ten minutes."""
         name = keys.label(data["name"], "which machine the code is for") if data.get("name") else None
         code = new_code()
+        self.network.spec()  # known from now on: a machine that joins does not wait for it
         with self.changed:
             self.codes = [kept for kept in self.codes if kept[1] > time.monotonic()][-9:]
             self.codes.append((secret(self.network.password(self.fingerprint), code),
@@ -292,9 +308,10 @@ class Host:
         return {"code": code, "expires_in_s": CODE_LIFE, "port": self.network.port, "fingerprint": self.fingerprint,
                 "password": self.network.has_password}
 
-    def join(self, data):
+    def join(self, data, address=None):
         """(status, answer) for a machine that wants in. It proves a code, which works once, or, when the
-        host has a network password, that password alone: then it waits for the administrator's click."""
+        host has a network password, that password alone: then it waits for the administrator's click.
+        `address`: where it calls from. One that is often wrong is guessing, and is no longer heard."""
         nonce, given, name = data.get("nonce"), data.get("proof"), keys.label(data.get("name"), "which machine this is")
         if not isinstance(nonce, str) or not 16 <= len(nonce) <= 128:
             raise Error(400, "invalid_body", "« nonce » is a random text of 16 signs at least")
@@ -302,15 +319,21 @@ class Host:
             now = time.monotonic()
             self.codes = [kept for kept in self.codes if kept[1] > now]
             self.asking = {n: a for n, a in self.asking.items() if now - a["at"] < AWAY}
+            self.wrong = {a: left for a, times in self.wrong.items()
+                          if (left := [at for at in times if now - at < CODE_LIFE])}
+            if len(self.wrong.get(address, ())) >= TRIES:
+                raise Error(429, "too_many_tries", "too many wrong codes or passwords came from this machine: "
+                            "wait ten minutes")
             used = next((kept for kept in self.codes if same(given, proof(kept[0], "node", nonce, name))), None)
             of = used[0] if used else None
             if not used and self.network.has_password:
                 alone = secret(self.network.password(self.fingerprint), "")
                 of = alone if same(given, proof(alone, "node", nonce, name)) else None
             if not of:
+                self.wrong.setdefault(address, []).append(now)
                 raise Error(403, "pairing_refused", "this code is wrong, already used or older than ten minutes, "
                             "or the network password is missing or wrong")
-            spec = self.network.spec()  # asks the engines: only for a machine that proved something
+            spec = self.network.spec()
             said = data.get("capabilities") if isinstance(data.get("capabilities"), dict) else {}
             if said.get("spec") != spec:
                 raise Error(409, "spec_mismatch", f"this host speaks version {spec} of the "
@@ -350,12 +373,17 @@ class Host:
                 return node
         raise Error(401, "invalid_api_key", "missing or wrong key")
 
-    def beat(self, node, data):
-        """A sign of life: what the node says of itself now."""
+    def beat(self, node, data, address=None):
+        """A sign of life: what the node says of itself now. `fresh`: it had to call again, and its idle
+        lines are worth nothing. When it calls from another address, those in use lead nowhere either."""
         rtt = data.get("rtt_ms")
         with self.changed:
             if self.nodes.get(node.id) is not node:  # revoked meanwhile
                 raise Error(401, "invalid_api_key", "missing or wrong key")
+            if data.get("fresh") is True:
+                for line in [*node.idle, *(line for line in node.busy if address and comes_from(line) != address)]:
+                    tls.cut(line)
+                node.idle.clear()
             node.out, node.quick = False, data.get("quick") is True
             node.seen, node.rtt_ms = time.monotonic(), rtt if isinstance(rtt, (int, float)) else None
             if isinstance(data.get("capabilities"), dict):
@@ -438,6 +466,13 @@ class Host:
         since = "" if node.seen is None else f", last heard {round(time.monotonic() - node.seen)} s ago"
         return failed(node, 503, "node_offline", f"{node.name} is not connected{since}")
 
+    def absent(self, channel):
+        """Nothing serves a channel now: raises the reason when that is a node that is away."""
+        able = [node for node in list(self.nodes.values())
+                if any(channel in model["channels"] for model in node.models.values())]
+        if able and not any(node.online and not node.out for node in able):
+            raise self.away(max(able, key=lambda node: node.seen or 0))
+
     def watch(self):
         """A machine that falls asleep or loses its network says nothing: its silence is what tells."""
         while not self.stopped.wait(min(1, SILENT / 4)):
@@ -496,7 +531,7 @@ class Host:
         if placed:
             return placed
         found = [(node, model) for node in list(self.nodes.values()) for model in node.models if model.lower() == name]
-        found.sort(key=lambda one: (not one[0].online, one[0].models[one[1]].get("loaded") is not True))
+        found.sort(key=lambda one: (not one[0].online, one[0].out, one[0].models[one[1]].get("loaded") is not True))
         return (found[0][0].entry, found[0][1]) if found else None
 
     def placed(self, name):
@@ -513,7 +548,7 @@ class Host:
         """(node, model entry, its channels) for each model of the nodes that are there, once each."""
         found, given = [], set()
         for node in sorted(list(self.nodes.values()), key=lambda node: node.id):
-            for name, card in node.models.items() if node.online else ():
+            for name, card in node.models.items() if node.online and not node.out else ():
                 if name not in given and card["channels"] and (channel is None or channel in card["channels"]):
                     given.add(name)
                     loaded = card.get("loaded")
@@ -646,7 +681,7 @@ class Host:
 
         class Door(BaseHTTPRequestHandler):
             protocol_version = "HTTP/1.1"
-            timeout = 60
+            timeout = tls.STRANGER
             disable_nagle_algorithm = True
 
             def log_message(self, *args):
@@ -685,10 +720,12 @@ class Host:
                     return tls.cut(self.connection)
                 try:
                     if self.path == "/moawee/v1/link/join":  # the only one that needs no key
-                        return self.give(*host.join(self.body()))
+                        return self.give(*host.join(self.body(), self.client_address[0]))
                     node = host.known(self.headers)
+                    self.server.known(self.connection)
+                    self.connection.settimeout(60)
                     if self.path == "/moawee/v1/link/heartbeat":
-                        return self.give(200, host.beat(node, self.body()))
+                        return self.give(200, host.beat(node, self.body(), self.client_address[0]))
                     if self.path == "/moawee/v1/link/leave":
                         return self.give(200, host.revoke(node.id))
                     if self.path != "/moawee/v1/link/line":
@@ -736,10 +773,10 @@ class Host:
                         with self.changed:
                             if len(self.heard) >= 50:
                                 self.heard.pop(min(self.heard, key=lambda one: self.heard[one]["at"]))
-                            self.heard[address[0]] = {"name": str(said.get("name"))[:60], "at": time.monotonic()}
+                            self.heard[address[0]] = {"name": shown(said.get("name")), "at": time.monotonic()}
                         door.sendto(json.dumps({"moawee": "host", "name": self.network.name, "port": self.network.port,
                                                 "fingerprint": self.fingerprint}).encode(), address)
-                    except (OSError, ValueError, AttributeError):  # silence, or nothing for us
+                    except (OSError, ValueError, AttributeError, RecursionError):  # silence, or nothing for us
                         pass
         except OSError as error:
             print(f"network: this host cannot be found by itself ({error}): nodes need its address", flush=True)
@@ -794,7 +831,16 @@ def post(sock, path, data, key=None):
 
 
 def look(name, port=PORT, seconds=1.5):
-    """The hosts that answer at home, one per key. The question goes to every network of the machine."""
+    """The hosts that answer at home, one per key."""
+    found = {}
+    for one in answers(name, port, seconds):
+        found.setdefault(one["fingerprint"], one)
+    return list(found.values())
+
+
+def answers(name, port, seconds=1.5):
+    """Every answer to « who is a host? ». The question goes to every network of the machine. What is
+    answered proves nothing: any device can give the name and the fingerprint of a host."""
     question = json.dumps({"moawee": "looking for a host", "name": name}).encode()
     try:
         own = {found[4][0] for found in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET)}
@@ -803,7 +849,7 @@ def look(name, port=PORT, seconds=1.5):
     # Where the system does not say its addresses (a phone), the broadcast goes out by the default network.
     targets = {"255.255.255.255", *(address.rpartition(".")[0] + ".255" for address in own
                                     if connections.is_local(address) and not address.startswith("127."))}
-    found = {}
+    found = {}  # in the order they came
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
         sock.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
         for target in targets:
@@ -812,16 +858,16 @@ def look(name, port=PORT, seconds=1.5):
             except OSError:
                 pass
         end = time.monotonic() + seconds
-        while time.monotonic() < end:
+        while time.monotonic() < end and len(found) < 50:
             sock.settimeout(max(0.01, end - time.monotonic()))
             try:
                 answer, address = sock.recvfrom(2000)
                 said = json.loads(answer)
                 if said.get("moawee") == "host" and re.fullmatch(r"[0-9a-f]{64}", str(said.get("fingerprint"))):
-                    found.setdefault(said["fingerprint"], {
-                        "name": str(said.get("name"))[:60], "address": address[0], "port": int(said["port"]),
-                        "fingerprint": said["fingerprint"]})
-            except (OSError, ValueError, LookupError, TypeError, AttributeError):
+                    one = {"name": shown(said.get("name")), "address": address[0], "port": int(said["port"]),
+                           "fingerprint": said["fingerprint"]}
+                    found[tuple(one.values())] = one
+            except (OSError, ValueError, LookupError, TypeError, AttributeError, RecursionError):
                 pass
     return list(found.values())
 
@@ -835,7 +881,8 @@ class Link:
         self.stopped = threading.Event()
         self.wake = threading.Event()    # something happened to a line: give a sign of life now
         self.lock = threading.Lock()
-        self.open, self.free = set(), 0  # every line, and how many wait for a request or are being opened
+        self.open, self.ready = set(), set()  # every line, and those that wait for a request or are being opened
+        self.calls = 0                   # how many times the host had to be called again
         self.work = 0                    # requests this machine is working on
         self.said = None                 # what the machine says of itself, read apart: an engine may be slow
         self.handler = self.answering(network.handler)
@@ -852,7 +899,7 @@ class Link:
 
             def parse_request(self):
                 self.taken = True
-                link.count(-1)
+                link.take(self.connection)
                 return super().parse_request()
 
             def handle_one_request(self):
@@ -860,27 +907,36 @@ class Link:
                 try:
                     super().handle_one_request()
                 finally:
-                    if self.taken:
-                        link.count(+1)
+                    if self.taken and not link.give_back(self.connection):
+                        self.close_connection = True
         return Line
 
-    def count(self, change):
+    def take(self, line):
         with self.lock:
-            self.free += change
-            self.work -= change
-        if change < 0:
-            self.wake.set()  # from now on, signs of life come more often: a client waits
-            self.supply()
+            self.ready.discard(line)
+            self.work += 1
+        self.wake.set()  # from now on, signs of life come more often: a client waits
+        self.supply()
+
+    def give_back(self, line):
+        """A request is over: may its line serve again? Not if the host was called again meanwhile: the
+        line may lead nowhere, and would wait in the place of a good one."""
+        with self.lock:
+            self.work -= 1
+            good = line in self.open and line.calls == self.calls
+            if good:
+                self.ready.add(line)
+            return good
 
     def supply(self):
         """Opens lines until enough of them wait."""
         while True:
             with self.lock:
-                if self.stopped.is_set() or self.free >= LINES or len(self.open) >= MOST_LINES:
+                if self.stopped.is_set() or len(self.ready) >= LINES or len(self.open) >= MOST_LINES:
                     return
-                self.free += 1
                 place = object()
                 self.open.add(place)
+                self.ready.add(place)
             threading.Thread(target=self.line, args=(place,), daemon=True).start()
 
     def connect(self):
@@ -905,8 +961,10 @@ class Link:
             with self.lock:
                 if self.stopped.is_set():
                     raise ConnectionError("the node left its host")
-                self.open.add(sock)
-                self.open.discard(place)
+                sock.calls = self.calls
+                for lines in (self.open, self.ready):
+                    lines.add(sock)
+                    lines.discard(place)
             self.handler(sock, ("host", 0), self)
             tls.finish(sock)
         except Exception as error:  # whatever a line runs into, the next sign of life opens another
@@ -917,13 +975,17 @@ class Link:
         finally:
             with self.lock:
                 self.open -= {place, sock}
-                self.free -= 1
+                self.ready -= {place, sock}
             if time.monotonic() - started > 1:  # its end was not a refusal
                 self.wake.set()  # a client that left, its age, or the host that stops: the answer will tell
 
-    def cut(self):
+    def cut(self, idle=False):
+        """Closes the lines, or only those that wait for a request. They stop counting at once: on Windows
+        a thread that reads one may not notice before IDLE."""
         with self.lock:
-            lines = [line for line in self.open if isinstance(line, socket.socket)]
+            lines = {line for line in (self.ready if idle else self.open) if isinstance(line, socket.socket)}
+            self.open -= lines
+            self.ready -= lines
         for line in lines:
             tls.cut(line)
 
@@ -943,18 +1005,19 @@ class Link:
     def live(self):
         """A sign of life every BEAT seconds, for ever. Without an answer the lines are given up, since a
         host that restarted knows none of them, and the host is looked for: its address may have changed."""
-        sock, failed, rtt = None, 0, None
+        sock, failed, rtt, fresh = None, 0, None, True
         while not self.stopped.is_set():
             if self.said is None:  # the first profile
                 self.stopped.wait(0.1)
                 continue
             try:
                 if not sock:
-                    sock = self.connect()
+                    sock, fresh = self.connect(), True
                 started = time.monotonic()
                 capabilities, models = self.said
                 status, answer = post(sock, "/moawee/v1/link/heartbeat",
-                                      {"capabilities": capabilities, "models": models, "rtt_ms": rtt, "quick": True},
+                                      {"capabilities": capabilities, "models": models, "rtt_ms": rtt, "quick": True,
+                                       "fresh": fresh},
                                       self.host["key"])
                 if status == 401:  # nothing opens by itself: the machine stays closed until it leaves
                     self.status, self.why = "revoked", "the host no longer accepts this machine"
@@ -966,7 +1029,7 @@ class Link:
                 rtt = round((time.monotonic() - started) * 1000, 1)
                 if self.status != "online":
                     print(f"network: connected to {self.host['name']}", flush=True)
-                self.status, self.why, failed = "online", None, 0
+                self.status, self.why, failed, fresh = "online", None, 0, False
                 self.supply()
                 self.wake.wait(min(BEAT, WORKING) if self.work else BEAT)
                 self.wake.clear()
@@ -975,7 +1038,10 @@ class Link:
                     tls.cut(sock)
                 sock, failed = None, failed + 1
                 self.status, self.why = "unreachable", str(error) or type(error).__name__
-                if failed > 1:  # once is the end of an idle connection
+                with self.lock:
+                    self.calls += 1
+                self.cut(idle=True)  # they went the same way as this connection
+                if failed > 1:  # once, the requests in hand may still go through
                     self.cut()
                     self.search()
                 self.stopped.wait(min(failed, BEAT))
@@ -983,13 +1049,19 @@ class Link:
             tls.finish(sock)
 
     def search(self):
-        """The host may have another address: whoever answers with its key is it."""
+        """The host may have another address. An answer is not enough, its fingerprint is no secret: the
+        address is kept once the host's key was found there."""
         try:
-            for found in look(self.network.name, self.network.port):
-                if found["fingerprint"] == self.host["fingerprint"] and (
-                        (found["address"], found["port"]) != (self.host["address"], self.host["port"])):
-                    self.host.update(address=found["address"], port=found["port"])
-                    self.network.keep(host=dict(self.host))
+            for found in answers(self.network.name, self.network.port):
+                if found["fingerprint"] != self.host["fingerprint"] or (
+                        (found["address"], found["port"]) == (self.host["address"], self.host["port"])):
+                    continue
+                try:
+                    tls.finish(tls.connect(found["address"], found["port"], self.host["fingerprint"], timeout=3))
+                except OSError:
+                    continue
+                self.host.update(address=found["address"], port=found["port"])
+                return self.network.keep(host=dict(self.host))
         except (OSError, Error) as error:
             print(f"echec : {error}", flush=True)
 
@@ -1027,7 +1099,7 @@ class Network:
         self.lock = threading.RLock()
         self.host = self.link = None
         self.trying = None  # a pairing that waits for a click on the host
-        self.settings = {}
+        self.settings, self.speaks = {}, None
         try:
             self.settings = dict(json.loads(self.path.read_text(encoding="utf-8")))
             self.role = self.settings.get("role", "standalone")
@@ -1055,7 +1127,10 @@ class Network:
         return self.settings.get("password") or stretch("", fingerprint)
 
     def spec(self):
-        return self.describe()[0].get("spec")
+        """The version of the interface this machine speaks, asked once: its profile asks the engines."""
+        if self.speaks is None:
+            self.speaks = self.describe()[0].get("spec")
+        return self.speaks
 
     def keep(self, **changes):
         """Writes the settings; None removes one."""
@@ -1114,6 +1189,11 @@ class Network:
     def replaced(self, error):
         """A node failed: may the request be done again without it? See Host.replaced."""
         return bool(self.host and self.host.replaced(error))
+
+    def absent(self, channel):
+        """For a machine that has no model of its own for a channel: see Host.absent."""
+        if self.host:
+            self.host.absent(channel)
 
     def about(self):
         if self.role == "host":
@@ -1252,6 +1332,7 @@ class Network:
 
     def knock(self, address, port, name, code, password, nonce):
         """One try at a host's door: true once paired, false while its administrator has not answered."""
+        capabilities, models = self.describe()  # before the door is open: engines may be slow, and it is not patient
         try:
             sock = tls.connect(address, port)
         except OSError as error:
@@ -1259,7 +1340,6 @@ class Network:
                         f"({str(error) or type(error).__name__})") from None
         try:
             of = secret(stretch(password, sock.fingerprint), code)
-            capabilities, models = self.describe()
             status, answer = post(sock, "/moawee/v1/link/join",
                                   {"nonce": nonce, "name": name, "proof": proof(of, "node", nonce, name),
                                    "capabilities": capabilities, "models": models})
@@ -1272,13 +1352,19 @@ class Network:
             if not same(answer.get("proof"), proof(of, "host", nonce, answer.get("node"), answer.get("key"))):
                 raise Error(403, "wrong_host", f"what answers at {address}:{port} does not know the code: it is not "
                             "your host. Nothing was paired.")
-            with self.lock:
-                self.keep(role="node", name=answer["name"], host={
-                    "name": f"{address}:{port}", "address": address, "port": port, "fingerprint": sock.fingerprint,
-                    "node": answer["node"], "key": answer["key"]})
-                self.link = Link(self)
+            try:
+                with self.lock:
+                    if self.role != "standalone":  # it became a host while the click was awaited
+                        raise Error(409, "already_paired", "this machine is a host now: it cannot be a node too")
+                    self.keep(role="node", name=answer["name"], host={
+                        "name": f"{address}:{port}", "address": address, "port": port,
+                        "fingerprint": sock.fingerprint, "node": answer["node"], "key": answer["key"]})
+                    self.link = Link(self)
+            except Error:  # the host does not keep a node that is not one
+                post(sock, "/moawee/v1/link/leave", {"leave": True}, answer["key"])
+                raise
             return True
-        except (OSError, ValueError, LookupError, http.client.HTTPException) as error:
+        except (OSError, ValueError, LookupError, http.client.HTTPException, RecursionError) as error:
             raise Error(502, "host_unreachable", f"what answers at {address}:{port} is not a MoaWee host "
                         f"({str(error) or type(error).__name__})") from None
         finally:
