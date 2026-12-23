@@ -62,7 +62,7 @@ async fn transcrire(client: State<'_, Client>, request: Request<'_>) -> Result<S
 
 fn main() {
     tauri::Builder::default()
-        .manage(serveur::client())
+        .manage(serveur::reglages().build().expect("HTTP client"))
         .invoke_handler(tauri::generate_handler![appel, flux, transcrire])
         .run(tauri::generate_context!())
         .expect("starting MoaWee");

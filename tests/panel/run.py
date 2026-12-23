@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Tests of the administration page in a real browser, with fake machines behind it.
 
-    python tests/panel/run.py [services] [connected] [access] [engines] [machines] [windows]
+    python tests/panel/run.py [services] [connected] [access] [engines] [machines] [windows] [app]
 
 Needs a Chromium browser (Edge, Chrome; MOAWEE_BROWSER gives another path) and Node 22 or later, so
 it is not part of `python -m unittest discover tests`: run it after any change to panneau/. Nothing
@@ -16,6 +16,7 @@ engines    a machine without systemd: the real gateway and panel, starting engin
 machines   two of those: one takes the other, with its password or a code, sets its channels, and gives it a
            model to serve (home.py keeps their network inside this computer)
 windows    the panel as it is on Windows, with connections added, edited, removed (Windows only)
+app        the pages of the app (interface/ui) as the Android app shows them, on a phone's screen (app.py)
 """
 import json
 import os
@@ -35,7 +36,7 @@ BROWSERS = [os.environ.get("MOAWEE_BROWSER"),
             r"C:\Program Files\Google\Chrome\Application\chrome.exe",
             *map(shutil.which, ("microsoft-edge", "google-chrome", "chromium", "chromium-browser"))]
 PANEL = str(DEPOT / "panneau" / "serveur.py")
-SUITES = ("services", "connected", "access", "engines", "windows", "machines")
+SUITES = ("services", "connected", "access", "engines", "windows", "machines", "app")
 
 
 def servers_of(suite, folder, ports):
@@ -53,6 +54,8 @@ def servers_of(suite, folder, ports):
             wanted += [(["home.py"], f"http://127.0.0.1:{its['BENCH_GATEWAY']}/health", env),
                        ([PANEL], f"http://127.0.0.1:{its['BENCH_PANEL']}/health", env)]
         return wanted
+    if suite == "app":
+        return [(["app.py"], panel + "/health", {})]
     if suite == "windows":
         return [(["gateway.py", ports["BENCH_GATEWAY"]], gateway + "/moawee/v1/capabilities", {}),
                 ([PANEL], panel + "/health", {"MOAWEE_PASSERELLE": gateway, "MOAWEE_PANEL_PORT": ports["BENCH_PANEL"],
@@ -130,7 +133,8 @@ def run(suite, folder, browser, node):
     running = []
     try:
         running.append(start([browser, "--headless=new", f"--remote-debugging-port={first}", f"--user-data-dir={folder / 'profile'}",
-                              "--no-first-run", "--disable-extensions", "about:blank"],
+                              "--no-first-run", "--disable-extensions", "--use-fake-device-for-media-stream",
+                              "--use-fake-ui-for-media-stream", "about:blank"],
                              f"http://127.0.0.1:{first}/json/version", folder, {}, "browser.log"))
         for command, url, env in servers_of(suite, folder, ports):
             log = "panel.log" if command[0] == PANEL else "server.log"

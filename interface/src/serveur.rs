@@ -5,7 +5,7 @@
 use std::time::Duration;
 
 use futures_util::StreamExt;
-use reqwest::{multipart, Client, Method, RequestBuilder, Response};
+use reqwest::{multipart, Client, ClientBuilder, Method, RequestBuilder, Response};
 use serde_json::Value;
 
 /// The gateway does the work (text, speech); the panel reports status and controls the services.
@@ -16,13 +16,11 @@ const PORT_PANNEAU: u16 = 8890;
 /// A model load, then the reply: the gateway allows up to 300 s.
 const DELAI: Duration = Duration::from_secs(320);
 
-pub fn client() -> Client {
+pub fn reglages() -> ClientBuilder {
     Client::builder()
         .no_proxy() // the server is on the local network
         .connect_timeout(Duration::from_secs(8))
         .read_timeout(DELAI)
-        .build()
-        .expect("HTTP client")
 }
 
 /// Address of a path on the server. `serveur` is a name or an IP address, without "http://".

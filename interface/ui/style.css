@@ -19,7 +19,7 @@ nav button:hover { color:var(--texte); }
         border-top:1px solid var(--bord); padding-top:10px; }
 
 main { margin-left:var(--lat); padding:18px 22px; }
-section.pleine { display:flex; flex-direction:column; gap:10px; height:calc(100vh - 36px); }
+section.pleine { display:flex; flex-direction:column; gap:10px; height:calc(100dvh - 36px); }
 h1 { font-size:17px; margin-right:6px; }
 h3 { font-size:15px; display:flex; align-items:center; gap:8px; }
 .haut { display:flex; align-items:center; gap:10px; flex-wrap:wrap; margin-bottom:8px; }
@@ -141,3 +141,45 @@ dialog::backdrop { background:rgba(0,0,0,.55); }
 /* The administration password, asked in the Status view. */
 .porte { grid-column:1 / -1; max-width:460px; }
 .porte input { flex:1; }
+
+/* Under a finger: targets it can hit, and text size at which a phone does not zoom in. */
+@media (pointer:coarse) {
+  button, select, input:is([type=text], [type=password]) { min-height:40px; font-size:15px; }
+  button.micro { width:56px; height:56px; user-select:none; -webkit-user-select:none; }
+  button.micro .ic { width:26px; height:26px; }
+  textarea, input:is([type=text], [type=password]) { font-size:16px; }
+  .case input { width:20px; height:20px; }
+  /* At the top, and let through: at the bottom they would cover the microphone. */
+  #toasts { inset:38px 12px auto auto; pointer-events:none; }
+  #services button { padding:6px 10px; }
+  #pcouleurs button { width:32px; height:32px; min-height:0; }
+}
+/* A narrow screen: the menu goes to the bottom, under the thumb, and the state of the link to the top. */
+@media (max-width:640px) {
+  .marque { display:none; }
+  aside { inset:auto 0 0 0; width:auto; padding:4px 2px; border-right:none; border-top:1px solid var(--bord); z-index:5; }
+  nav { flex-direction:row; justify-content:space-between; gap:0; }
+  nav button { flex:1 1 0; min-width:0; flex-direction:column; justify-content:center; gap:3px; padding:6px 0; font-size:11px; }
+  nav .ic { width:22px; height:22px; }
+  .pied { position:fixed; inset:0 0 auto 0; margin:0; padding:7px 14px; background:var(--fond); border-top:none; z-index:5; }
+  main { margin-left:0; padding:36px 12px 74px; }
+  section.pleine { height:calc(100dvh - 110px); }
+  .grille, #services { grid-template-columns:1fr 1fr; gap:10px; }
+  .grille:not(#services) { grid-template-columns:1fr; }
+  .bulle { max-width:90%; }
+  /* The line beside the microphone takes the room there is, so that its buttons stay on the same row. */
+  .microlib { flex:1 1 130px; min-width:0; }
+  .microlib + span { display:none; }
+  .haut select { max-width:52vw; }
+  input:is([type=text], [type=password]) { min-width:0; }
+  #toasts { left:12px; }
+  .toast { max-width:none; }
+  .dlg { flex-direction:column; max-height:84dvh; overflow-y:auto; }
+  .dlgliste { width:auto; border-right:none; border-bottom:1px solid var(--bord); }
+  #listepersonas { flex:none; max-height:24vh; }
+}
+/* A phone on its side. */
+@media (max-height:480px) {
+  .marque { display:none; }
+  aside { overflow-y:auto; }
+}

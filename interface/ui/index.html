@@ -2,6 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
 <title>MoaWee</title>
 <link rel="stylesheet" href="style.css">
 </head>
@@ -231,7 +232,7 @@
   <div class="haut"><h1>Settings</h1></div>
   <div class="carte etroite">
     <h3>MoaWee server</h3>
-    <div class="det">Name or IP address of the machine, on the local network.</div>
+    <div class="det">Name or IP address of the machine, on the local network. 127.0.0.1 is this very device.</div>
     <div class="ligne">
       <input type="text" id="adresse" spellcheck="false">
       <button id="enregistrer" class="principal">Save and test</button>
@@ -273,6 +274,7 @@
 </dialog>
 
 <div id="toasts"></div>
+<script src="android.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

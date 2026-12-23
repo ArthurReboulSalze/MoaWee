@@ -112,7 +112,7 @@ row and streams each step. For a short sentence, models loaded:
 Typed chat is streamed and can be read aloud too. From a cold start, the first
 translation chain takes 22 s.
 
-## Two interfaces
+## Interfaces
 
 The gateway (`pipeline`, port 8884) serves every model from one address, and
 starts and stops the engines behind it.
@@ -130,6 +130,8 @@ starts and stops the engines behind it.
   to lock it and tap again to stop. In Chat you talk to a character whose
   personality you write and save; it can answer aloud, with the text hidden
   if you only want to listen. Options a model has no room for are greyed out.
+- **Android app**, in [`interface/android/`](interface/android): the same pages and
+  the same Rust on an ARM64 phone.
 
 The app calls the gateway (port 8884) for models and the panel's API (port 8890,
 HTTPS) for services. The panel's certificate is checked against the system's
@@ -137,7 +139,7 @@ trusted authorities, so the authority described in
 [Panel over HTTPS](#panel-over-https) must be installed on the computer. Only a
 server on the local network is supported for now.
 
-Build and run it on the computer, not on the server (Windows; needs
+Build and run the desktop app on the computer, not on the server (Windows; needs
 [Rust](https://rustup.rs/)):
 
     cd interface
@@ -226,7 +228,7 @@ Apart from `interface/`, the folders mirror the `orangepi` account's on the mach
 | `transcription/`, `voix/`, `chat/`, `pipeline/`, `panneau/`, `catalogue/` | `~/` |
 | `bin/` (`serviceictl`, `menu-pi`) | `~/.local/bin/` |
 | `systemd/` | `~/.config/systemd/user/` |
-| `interface/` | not on the machine: the desktop app |
+| `interface/` | not on the machine: the desktop app, and in `android/` the phone's |
 
 Models, Python environments, `llama.cpp` and `.env` files aren't in the
 repository. `voixctl`, `plamoctl`, `chatctl` and `transcriptionctl` are links

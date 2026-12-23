@@ -2,6 +2,7 @@
 
 const { invoke, Channel } = window.__TAURI__.core;
 const $ = id => document.getElementById(id);
+const TELEPHONE = !!window.MoaWeeAndroid;
 // In display order.
 const NOMS = { transcription: "Speech to text", plamo: "Translation", chat: "Chat", voix: "Text to speech" };
 // Languages the voices can speak.
@@ -194,7 +195,7 @@ function afficher(e) {
   const nouvelles = Object.keys(NOMS).map(nom => [nom, e.services[nom]]).filter(([, s]) => s).map(([nom, s]) => `
     <div class="carte">
       <h3><span class="point ${s.actif ? "ok" : ""}"></span>${NOMS[nom]}</h3>
-      <div class="det">${s.actif ? "running" : s.auto ? "stopped" : "disabled"}${s.rss ? ` · ${Number(s.rss)} MB` : ""} · starts at boot: ${s.auto ? "yes" : "no"}</div>
+      <div class="det">${s.actif ? "running" : s.demande ? "loads when needed" : s.auto ? "stopped" : "disabled"}${s.rss ? ` · ${Number(s.rss)} MB` : ""} · starts at boot: ${s.auto ? "yes" : "no"}</div>
       <div class="boutons">
         <button ${s.actif ? "disabled" : ""} data-service="${nom}" data-action="on">Start</button>
         <button ${s.actif ? "" : "disabled"} data-service="${nom}" data-action="off">Stop</button>
@@ -733,7 +734,7 @@ async function microFin() {
     if (!texte) return toast("No words recognized");
     const cible = $(p.cible);
     cible.value = (cible.value ? cible.value.trimEnd() + " " : "") + texte;
-    cible.focus();
+    if (!TELEPHONE) cible.focus();   // it would bring the keyboard up
     if (p.cible === "saisie" && envoiAuto()) envoyer();
   } catch (erreur) {
     toast("Transcription: " + erreur, true);
@@ -776,6 +777,13 @@ document.querySelectorAll("button.micro").forEach(bouton => {
 document.addEventListener("keydown", e => {
   if (e.key === "Escape" && prise) e.preventDefault(), microAnnuler();
 });
+
+// A phone in a pocket must not go on listening: what was said until then is transcribed.
+if (TELEPHONE) {
+  document.addEventListener("visibilitychange", () => { if (document.hidden) microFin(); });
+  $("saisie").placeholder = "Write to MoaWee…";
+  $("source").placeholder = "Text to translate…";
+}
 
 $("copier").onclick = () => copier($("dictee").value);
 $("effacer").onclick = () => $("dictee").value = "";

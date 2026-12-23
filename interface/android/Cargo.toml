@@ -1,0 +1,28 @@
+[package]
+name = "moawee-android"
+version = "0.1.0"
+edition = "2021"
+description = "The MoaWee interface on Android: the desktop app's page and network code, behind an Android activity"
+
+[lib]
+name = "moawee"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+# No OpenSSL nor system certificates to look for: rustls, and the authority given at build time.
+reqwest = { version = "0.12", default-features = false, features = ["json", "stream", "multipart", "charset", "rustls-tls-manual-roots"] }
+futures-util = "0.3"
+serde_json = "1"
+base64 = "0.22"
+tokio = { version = "1", features = ["rt-multi-thread"] }
+
+[target.'cfg(target_os = "android")'.dependencies]
+jni = { version = "0.21", default-features = false }
+
+[profile.release]
+strip = true
+lto = true
+codegen-units = 1
+panic = "abort"
+
+[workspace]

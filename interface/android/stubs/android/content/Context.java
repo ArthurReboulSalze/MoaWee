@@ -1,0 +1,1 @@
+package android.content; public abstract class Context { public android.content.res.AssetManager getAssets(){return null;} public Object getSystemService(String n){return null;} public int checkSelfPermission(String p){return 0;} }
