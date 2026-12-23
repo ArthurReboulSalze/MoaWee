@@ -209,9 +209,9 @@ The host refuses a node whose `spec` differs from its own.
 | Before anything reached the client | Retries once on another node. The client sees nothing. |
 | In the middle of a stream | Cannot be resumed: an `error` event with code `node_lost`, then the end. A partial text is never passed off as complete. |
 | During the chain (`pipeline`) | Steps already received stay valid. A step that produced nothing yet is retried elsewhere. |
-| While the user is speaking | Sentences already closed at a pause stay valid. The host keeps the audio since the last pause (a few seconds) and replays it on another node, or reports `node_lost`. |
-| During a job, the link drops but the node keeps working | The job goes on. The host gives its last known state with `"stale": true`, not `failed`. On return the node reports its jobs and events resume. |
-| During a job, the node lost it (restart, power) | `failed`, code `node_lost`. Never restarted by itself, as spec v2 rules: the client decides. |
+| While the user is speaking | Nothing is lost if another machine can listen: the session and its audio are on the host, which has the passage transcribed elsewhere. Otherwise the session ends with the error and the text heard until then. |
+| During a job (planned), the link drops but the node keeps working | The job goes on. The host gives its last known state with `"stale": true`, not `failed`. On return the node reports its jobs and events resume. |
+| During a job (planned), the node lost it (restart, power) | `failed`, code `node_lost`. Never restarted by itself, as spec v2 rules: the client decides. |
 | No node left | `503 no_node_available`, saying why each node was ruled out. |
 
 ### When an address changes
@@ -470,25 +470,31 @@ any node can leave and serve alone again.
 
 ### Audio while speaking
 
-Spec v2 proposes a session made of ordinary requests (open, add a piece of
-audio, close), with its events read as a stream that can be resumed. Through
-a host, each of these is relayed like any other request. The host adds two
-things:
+A session is made of ordinary requests ([spec-v2.md](spec-v2.md), "Speech to
+text while speaking"), and **it stays on the host**, the machine the client
+talks to. The host cuts at the pauses and gives each passage to the node as an
+ordinary transcription. The node knows nothing of sessions.
 
-- **One session, one node.** The host remembers which node a session was
-  opened on and sends every piece there, until the session closes (by
-  itself after 60 seconds without audio, in spec v2). The node cuts at pauses, as on one
-  machine; the host cuts nothing.
-- Each piece is delayed by the relay's 1 to 10 ms, nothing more.
+- **Where the model runs is asked for each passage.** A node can leave in the
+  middle of a session: with a `fallback`, the passage it held and the next ones
+  are transcribed elsewhere, and the client sees nothing.
+- The link carries whole passages, not the small pieces as they are recorded,
+  and the previews of the sentence being spoken. A passage in clear audio is
+  about 32 kB per second.
 
 If `/v1/realtime` (WebSocket) is offered one day, it is the host, the
 gateway the client talks to, that ends the WebSocket. The link needs none.
 
 ### Jobs: image, video, music, sound
 
-Spec v2 defines jobs: `GET /moawee/v1/jobs/<id>`, its `events` resumed with
-`Last-Event-ID`, its `content` fetched with `Range`. They were shaped to
-cross a host, which adds little:
+**Not done yet.** A machine makes images, videos, music and sounds with its own
+connections only. A host does not list its nodes' models for them, and
+answers `400 model_not_supported` to a request that names one: ask that
+machine itself, which a node allows from itself only.
+
+What follows is the plan. Spec v2 defines jobs: `GET /moawee/v1/jobs/<id>`,
+its `events` resumed with `Last-Event-ID`, its `content` fetched with `Range`.
+They were shaped to cross a host, which adds little:
 
 - **Starting** is a short relayed request. The job's id is the node's,
   unchanged.
@@ -689,7 +695,7 @@ the previous one working.
 | 2 | **The network at home**, in pieces (below). The TLS port, node keys, discovery, pairing, the link, nodes closed to everyone but their host. A PC can join through its own connections. | Security 2 for what the panel shows; its own part of Security 3 |
 | 3 | **The panel.** The star view, assigning models, states per node, measuring a node from the host, proposals from the profiles. | Step 2 (profile and benchmark); step 3 for `awake` |
 | 4 | **Internet.** The TLS port opened on the router, hardened; by fingerprint for MoaWee's clients and nodes, then a public name for other programs. The VPN documented as the alternative. | Security 3 only |
-| 5 | **The rest, as the plan delivers it.** Audio while speaking through the host; a phone or an x86 machine running its own engines; jobs on a node; downloads on a click. | Step 4; step 5 (the launcher); step 6; none |
+| 5 | **The rest, as the plan delivers it.** Audio while speaking through the host (done); a phone or an x86 machine running its own engines; jobs on a node; downloads on a click. | Step 4; step 5 (the launcher); step 6; none |
 
 The local network comes first; the Internet (stage 4) waits.
 

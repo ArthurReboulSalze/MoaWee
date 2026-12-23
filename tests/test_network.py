@@ -7,6 +7,7 @@ import contextlib
 import http.client
 import io
 import json
+import math
 import os
 import shutil
 import socket
@@ -1205,6 +1206,17 @@ class Gateways(Encrypted):
         models = [one["id"] for one in json.loads(self.ask("host", "GET", "/v1/models")[1])["data"]]
         self.assertEqual(sorted(set(models)), sorted(models))
 
+        # Someone dictates while the node leaves: a silence, a voice of 6 s, a pause, twice.
+        voice = b"".join(int(9000 * math.sin(i / 6)).to_bytes(2, "little", signed=True) for i in range(6 * 16000))
+        said = json.loads(self.ask("host", "POST", "/moawee/v1/transcriptions", {"model": "stt", "partials": False})[1])
+        session, quiet = "/moawee/v1/transcriptions/" + said["id"], bytes(2 * 16000)
+        sound = quiet + voice + quiet
+        self.ask("host", "POST", session + "/audio", sound, "application/octet-stream")
+        with contextlib.closing(http.client.HTTPConnection("127.0.0.1", self.ports["host"], timeout=30)) as events:
+            events.request("GET", session + "/events")
+            answer = events.getresponse()
+            until(lambda: b"Bonjour" in answer.fp.readline())
+
         with contextlib.closing(http.client.HTTPConnection("127.0.0.1", self.ports["host"], timeout=30)) as client:
             SUITE.clear()  # the node holds its answer: it is killed with the request in its hands
             self.addCleanup(SUITE.set)
@@ -1216,6 +1228,9 @@ class Gateways(Encrypted):
             self.assertEqual((answer.status, answer.read()), (200, b"HOST"))  # and nothing is lost
             SUITE.set()
         self.assertEqual((heard(), spoken("piper")), ("HOST", b"HOST"))
+        self.ask("host", "POST", session + "/audio", sound, "application/octet-stream")
+        self.assertEqual(json.loads(self.ask("host", "POST", session + "/close", b" ")[1])["text"],
+                         "Bonjour. Il fait beau. HOST")
 
     def test_a_host_and_its_node(self):
         self.ports, self.tls_port = {}, free_port()
