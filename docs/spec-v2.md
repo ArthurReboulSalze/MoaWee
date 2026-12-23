@@ -205,7 +205,7 @@ OpenAI's shape plus:
 |---|---|
 | `channels` | channels the model can serve, e.g. `["llm"]` or `["stt", "llm", "tts"]` |
 | `memory_mb` | memory needed at the loading peak |
-| `installed` | its files are on the machine; false only for a channel's default model that is missing |
+| `installed` | its files are on the machine: always true here, a model that is missing is not listed |
 | `active` | channels it is the active model of |
 | `loaded` | in memory now |
 | `exclusive` | on this machine it only fits alone |

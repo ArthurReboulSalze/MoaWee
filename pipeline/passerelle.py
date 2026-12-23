@@ -381,6 +381,15 @@ def connecte(canal, nom=None):
     return (offerts[0][0], offerts[0][1]["id"]) if offerts else None
 
 
+def servi(canal):
+    """connecte(), for a request. On a machine that has no model of its own for the channel, a node that
+    is away is the reason to give, not the files this machine lacks."""
+    lie = connecte(canal)
+    if not lie and not any(canal in m["channels"] and installe(modele) for modele, m in MODELES.items()):
+        reseau().absent(canal)
+    return lie
+
+
 def nom_relie(lie):
     """A connected model as clients name it: « lmstudio/gemma-4-e4b »."""
     return lie[1] if lie[0].get("node") else f"{lie[0]['id']}/{lie[1]}"
@@ -482,7 +491,7 @@ def formulaire_relie(champs, modele):
 
 def entendre(audio, nom, langue, clean):
     """The step of /v1/pipeline that listens: the stt channel's active model, a connected one or not."""
-    return entendre_par(connecte("stt"), audio, nom, langue, clean)
+    return entendre_par(servi("stt"), audio, nom, langue, clean)
 
 
 def entendre_par(lie, audio, nom, langue, clean):
@@ -582,7 +591,7 @@ def video_openai(travail):
 
 def prononcer(texte, voix="", langue=""):
     """The step of /v1/pipeline that speaks, in Ogg/Opus: the tts channel's active model."""
-    lie = connecte("tts")
+    lie = servi("tts")
     if not lie:
         return synthetiser(texte, "opus", voix, langue)
     corps = {"model": lie[1], "input": texte, "response_format": "opus",
@@ -751,7 +760,8 @@ def commande(unite):
     if not nom:
         raise launcher.EngineError(f"{fichier_discussion()} is not a model of the catalogue")
     if not installe(nom):
-        raise launcher.EngineError(f"the files of {nom} are not in {dossier(nom)}")
+        print(f"{nom}: its files are not in {dossier(nom)}", flush=True)  # here only: a client gets no path
+        raise launcher.EngineError(f"the files of {nom} are not on this machine")
     return depart_de(nom, urlsplit(SERVICES[ROLE[canal]]).port, voix_reglee() if canal == "tts" else "")
 
 
@@ -1343,7 +1353,7 @@ def veiller():
 
 def generer(role, demande, sur_morceau=None):
     """Fait écrire un modèle de texte ; rend (texte, coupé). `sur_morceau` reçoit le flux."""
-    lie = connecte(CANAL[role])
+    lie = servi(CANAL[role])
     if lie:  # another program writes: nothing of the machine's own is loaded or unloaded for it
         return ecrire(lie[0], dict(demande, model=lie[1]), sur_morceau)
     with VERROU_TEXTE:
@@ -1458,7 +1468,7 @@ def relie(modele, attendu):
         return (*trouve, attendu, "")
     role, langue, _ = modele_de(modele, attendu)
     nomme_ici = nom.lower().partition(":")[0]
-    lie = reseau().placed(nomme_ici) if nomme_ici in MODELES else connecte(CANAL[role])
+    lie = reseau().placed(nomme_ici) if nomme_ici in MODELES else servi(CANAL[role])
     if lie:
         return (*lie, role, langue)
     if not MOTEURS:
@@ -1670,7 +1680,8 @@ def liste_modeles():
     # Les modèles réels. Les rôles (« discussion », « traduction:en »…) restent acceptés.
     # « lourd » : chargé seul, il arrête la transcription et la voix le temps de servir.
     # The machine's own, or none; a role only where something serves it: a new machine may have one engine only.
-    noms = [role for role in ("transcription", "voix") if fiche_canal(CANAL[role])] + [MODELE_TRADUCTION] if MOTEURS else []
+    noms = [role for role in ("transcription", "voix") if fiche_canal(CANAL[role])] if MOTEURS else []
+    noms += [MODELE_TRADUCTION] if MOTEURS and installe(MODELE_TRADUCTION) else []
     noms += [nom for nom in MODELES_DISCUSSION if installe(nom)]
     # Version 2: the models of the other channels, after the entries of version 1.
     noms += [nom for nom in MODELES if nom not in CATALOGUE and installe(nom)]

@@ -280,7 +280,8 @@ class Launcher:
         except OSError:
             lines = []
         last = next((line for line in reversed(lines) if line), "it said nothing")
-        return f"it stopped with code {code}: {last[:300]} (see {self.log(unit)})"
+        said = f"it stopped with code {code}: {last[:300]} (see {self.log(unit)})"
+        return said.replace(str(Path.home()), "~")  # clients read it: not the name of the machine's user
 
     def memory(self, unit):
         """MB an engine holds now, with what it started; None when it does not run or cannot be read."""
