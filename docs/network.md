@@ -214,6 +214,35 @@ The host refuses a node whose `spec` differs from its own.
 | During a job, the node lost it (restart, power) | `failed`, code `node_lost`. Never restarted by itself, as spec v2 rules: the client decides. |
 | No node left | `503 no_node_available`, saying why each node was ruled out. |
 
+### When an address changes
+
+Neither machine keeps the address of a node: it calls, so it can call from
+anywhere. But when a device changes network, its open connections lead
+nowhere and nothing tells either end so.
+
+- **The node's address.** Its sign of life gets no answer within 10 s: it
+  calls the host again and says so (`"fresh": true`). The host then drops the
+  idle lines it had, and those in use from another address, whose requests
+  fail at once (`node_lost`, or are done elsewhere if the model has a
+  `fallback`). The node opens new lines. About 20 s at worst, during which it
+  is still shown as online.
+- **The host's address.** Nothing answers where it was: the node asks the
+  local network, and keeps a new address only after finding the host's key
+  there. The fingerprint is no secret, so an answer that merely repeats it
+  is not enough. Outside the local network nobody can answer: the host needs
+  a fixed address or a name.
+
+Both were tried on one PC, with connections that stop without a word; not
+yet with a phone that changes network.
+
+### A host without any model
+
+A host may have no model at all and leave everything to its nodes. Its
+channels and models are then those of the nodes that are there. When the only
+node that serves a channel is away, a request gets `503 node_offline`, « Phone
+is not connected, last heard 40 s ago », and the channel is not listed until
+the node is back. The assignments are kept, and nothing is to be done again.
+
 ## Routes
 
 OpenAI's routes are unchanged, and MoaWee's own are under `/moawee/v1/`, as
@@ -245,7 +274,7 @@ added to capabilities, `"role": "host"` and `"nodes": 3`. Answers carry an
 {"proof": "41d0…", "node": "pc", "key": "mwn_Xk3…", "status": "online", "heartbeat_s": 10}
 ```
 ```json
-{"capabilities": {"spec": 2, "machine": {"memory_free_mb": 21400}, "channels": {}}, "models": [], "rtt_ms": 3.1}
+{"capabilities": {"spec": 2, "machine": {"memory_free_mb": 21400}, "channels": {}}, "models": [], "rtt_ms": 3.1, "quick": true, "fresh": false}
 ```
 
 Free graphics memory travels with it as spec v2 names it: one entry per
@@ -394,6 +423,27 @@ None of the 50 short requests of that series took more than 2.03 s. The phone
 frozen in the middle of a transcription, the Pi took it back and answered
 after 9.8 s in all, and no request failed.
 
+One transcription, before a silent node was noticed quickly, took 10.5 s
+instead of 1.9 s (22 December, 20:56:02). The phone's own test connection to
+the router, unrelated to MoaWee, failed at 20:56:08: a cut of the Wi-Fi is
+the most likely cause, not a proven one. On one PC, a link that stops for 2,
+5, 9 or 12 s during a request adds exactly that time and nothing of
+MoaWee's, so the delay is not made here. A node that has a replacement is
+now given up after 8 s of silence.
+
+**A phone with its screen off.** From 19:12 on 22 December to 1:13 the next
+day, the Galaxy A70 tried a connection to the router 2159 times, screen off:
+one failure (the one above), 30 ms at the median, 1154 ms at worst, no delay
+that a sleeping phone would explain. MoaWee ran on it until 1:16. This says
+that its network stays awake; it does not say how long a model takes to
+answer after hours of idleness, which was not measured. The rest of the
+night (until 5:12) was disturbed by other programs, and its results are not
+in yet.
+
+**A node that is switched on again** comes back by itself: seen on the A70 on
+23 December at 3:42, after two and a half hours off, with nothing done on
+either machine. Its address was the same.
+
 In short: well under 1 % on a text answer, a few percent on a short
 dictation, and a real wait only for big files over Wi-Fi.
 
@@ -507,6 +557,26 @@ MoaWee's own is how keys are made, scoped, stored and revoked.
   itself on the administration routes, where keys are made. On the TLS port
   a key is always required.
 
+### What the encrypted port refuses
+
+Reviewed on 23 December 2026: pairing, keys, the TLS port. Each line has its
+test in `tests/test_network.py`.
+
+| Someone who… | gets |
+|---|---|
+| uses a code twice, late, or at the same moment as another machine | one machine is paired, the others are refused |
+| tries codes or network passwords | after 10 wrong ones in 10 minutes, `429 too_many_tries` for that address; the others are still heard |
+| sits between a node and its host while they pair, or poses as the host | nothing: the proofs name the host's key |
+| repeats the host's fingerprint to a node that looks for it | nothing: the node checks the key before it keeps the address |
+| pairs under the name of another node | another id; and a name that a revoked node had comes without its models |
+| has the key of a revoked node, or a client key | 401 everywhere on this port; a node's key opens nothing on the plain port |
+| opens many connections, or speaks very slowly | 24 connections at most for one address out of 64; 20 s to say who it is, then it is cut |
+| sends a malformed discovery packet | no answer, and the next ones are heard |
+
+What it does not protect from: whoever copies a node's files has its key,
+until that node is revoked. And a paired node is trusted: it hears what it is
+sent, and says itself which models it has.
+
 ### In clear at home, encrypted outside
 
 | Path | Encryption |
@@ -564,9 +634,10 @@ production. Two layers answer that.
      and the body is not read;
    - only the client routes and the node link exist on it; the admin routes
      are not there at all;
-   - limits on simultaneous connections, on the time to send a request, on
-     sizes (already there), and on requests in progress per key;
-   - an address that presents wrong keys is ignored for a while;
+   - limits on simultaneous connections, on the time to say who one is and
+     on sizes (all done), and on requests in progress per key;
+   - an address that presents wrong codes or passwords is ignored for a while
+     (done);
    - no software version in the answers;
    - it refuses to start without a certificate and at least one key.
 
@@ -649,7 +720,7 @@ named error, with no other node taking over.
 **Without a second machine**, two gateways on one computer (their own ports,
 state files and fake engines) test everything but the network itself. Two
 devices are needed for: real delays over Wi-Fi, discovery, firewalls, a node
-that sleeps or changes address, and what the relay costs a weak host.
+that sleeps or really changes network, and what the relay costs a weak host.
 
 ## Still open
 

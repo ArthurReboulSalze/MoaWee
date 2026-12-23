@@ -154,6 +154,50 @@ def until(true, seconds=8):
         time.sleep(0.02)
 
 
+class Road:
+    """What is between a node and its host: it passes everything on, and can lead somewhere else."""
+
+    def __init__(self, test, port, source="127.0.0.1"):
+        self.to, self.source, self.ends = port, source, []
+        self.door = socket.create_server(("127.0.0.1", 0))
+        self.port = self.door.getsockname()[1]
+        test.addCleanup(self.close)
+        threading.Thread(target=self.serve, daemon=True).start()
+
+    def serve(self):
+        with contextlib.suppress(OSError):
+            while True:
+                one = self.door.accept()[0]
+                other = socket.create_connection(("127.0.0.1", self.to), 5, (self.source, 0))
+                other.settimeout(None)
+                dead = threading.Event()
+                self.ends.append((one, other, dead))
+                for way in ((one, other, dead), (other, one, dead)):
+                    threading.Thread(target=self.carry, args=way, daemon=True).start()
+
+    @staticmethod
+    def carry(one, other, dead):
+        with contextlib.suppress(OSError):
+            while True:
+                data = one.recv(65536)
+                if dead.is_set():
+                    return  # nobody is told: that is what a machine that changes network does
+                if not data:
+                    return other.shutdown(socket.SHUT_WR)
+                other.sendall(data)
+
+    def lose(self):
+        """The connections of now lead nowhere any more, without a word to either end."""
+        for *_, dead in self.ends:
+            dead.set()
+
+    def close(self):
+        self.door.close()
+        for one, other, _ in self.ends:
+            tls.cut(one)
+            tls.cut(other)
+
+
 class Temporary(unittest.TestCase):
     def setUp(self):
         self.folder = Path(tempfile.mkdtemp(prefix="moawee-network-"))
@@ -338,6 +382,45 @@ class Tls(Encrypted):
         tls.cut(first)
         until(lambda: self.opens(host))
 
+    def test_one_address_does_not_take_every_place(self):
+        with unittest.mock.patch.object(tls, "EACH", 1):
+            host = self.machine("host")
+            host.network.become_host()
+            first = tls.connect("127.0.0.1", host.network.port)
+            self.assertFalse(self.opens(host))
+            with socket.create_connection(("127.0.0.1", host.network.port), 5, ("127.0.0.2", 0)) as other:
+                context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+                context.check_hostname, context.verify_mode = False, ssl.CERT_NONE
+                context.wrap_socket(other).close()
+            tls.cut(first)
+            until(lambda: self.opens(host))
+        until(lambda: not host.network.host.server.callers)
+
+    def test_a_caller_that_does_not_say_who_it_is_is_cut_however_it_speaks(self):
+        with unittest.mock.patch.object(tls, "STRANGER", 1):
+            host, node = self.machine("host"), self.machine("node")
+            self.pair(host, node)
+            slow = [tls.connect("127.0.0.1", host.network.port), socket.create_connection(("127.0.0.1", host.network.port))]
+            slow[0].sendall(b"POST /moawee/v1/link/join HTTP/1.1\r\nX: ")
+            slow[1].sendall(b"\x16\x03\x01\x02\x00")
+            started, left = time.monotonic(), list(slow)
+            while left and time.monotonic() - started < 8:
+                for one in list(left):
+                    try:
+                        one.sendall(b"a" if one is slow[0] else b"\x01")  # always a sign, never the end
+                        one.settimeout(0.1)
+                        if not one.recv(1):
+                            left.remove(one)
+                    except socket.timeout:
+                        pass
+                    except OSError:
+                        left.remove(one)
+            self.assertEqual(left, [])
+            for one in slow:
+                one.close()
+        self.assertEqual(node.network.link.status, "online")  # a node is known: it stays
+        self.assertGreater(time.monotonic() - started, 0.5)
+
     @staticmethod
     def opens(host):
         try:
@@ -394,6 +477,84 @@ class Pairing(Encrypted):
         host.network.host.codes = [(of, time.monotonic() - 1, name) for of, _, name in host.network.host.codes]
         self.refused("pairing_refused", node.network.join,
                      {"code": code, "address": f"127.0.0.1:{host.network.port}"})
+
+    def test_a_code_used_by_two_machines_at_once_pairs_one(self):
+        host = self.machine("host")
+        code, nodes = host.network.become_host().code({})["code"], [self.machine(name) for name in "abcd"]
+        said = []
+
+        def one(node):
+            try:
+                said.append(node.network.join({"code": code, "address": f"127.0.0.1:{host.network.port}"})["role"])
+            except connections.Error as error:
+                said.append(error.code)
+        together = [threading.Thread(target=one, args=(node,)) for node in nodes]
+        for thread in together:
+            thread.start()
+        for thread in together:
+            thread.join(20)
+        self.assertEqual(sorted(said), ["node"] + ["pairing_refused"] * 3)
+        self.assertEqual(len(host.network.host.nodes), 1)
+
+    def test_a_machine_that_guesses_is_no_longer_heard(self):
+        host, node = self.machine("host"), self.machine("node")
+        right = {"code": host.network.become_host().code({})["code"], "address": f"127.0.0.1:{host.network.port}"}
+        with unittest.mock.patch.object(network, "TRIES", 3):
+            for _ in range(3):
+                self.refused("pairing_refused", node.network.join, dict(right, code="AAAA-BBBB-CCCC"))
+            self.assertEqual(self.refused("too_many_tries", node.network.join, right).http, 429)
+            wrong = host.network.host.wrong
+            self.assertEqual(list(wrong), ["127.0.0.1"])
+            wrong["127.0.0.2"] = wrong.pop("127.0.0.1")  # another machine's faults are not this one's
+            self.assertEqual(node.network.join(right)["role"], "node")
+
+    def test_a_machine_that_takes_the_name_of_another_takes_nothing_else(self):
+        host, one, other = self.machine("host"), self.machine("one", model("piper", "tts")), self.machine("other")
+        self.pair(host, one, "Phone")
+        put = {"assigned": [{"model": "piper", "node": "phone", "fallback": False}]}
+        self.assertEqual(host.ask("PUT", "/moawee/v1/placement", put), (200, put))
+        nodes = host.network.host.nodes
+        other.network.join({"code": host.network.host.code({})["code"], "address": f"127.0.0.1:{host.network.port}",
+                            "name": "Phone"})
+        self.assertEqual(sorted(nodes_id for nodes_id in host.network.host.nodes), ["phone", "phone-2"])
+        self.assertIs(host.network.host.nodes["phone"], nodes["phone"])
+        self.assertEqual(host.network.placed("piper")[0]["id"], "phone")
+        other.network.leave()  # it can only leave for itself
+        self.assertEqual(list(host.network.host.nodes), ["phone"])
+        host.network.host.revoke("phone")
+        self.pair(host, other, "Phone")  # and the name, once free, comes without what it had
+        self.assertEqual((list(host.network.host.nodes), host.network.placed("piper")), (["phone"], None))
+
+    def test_a_key_opens_one_door_only(self):
+        host, node = self.machine("host"), self.machine("node")
+        self.pair(host, node)
+        client, own = host.network.keys.add({"name": "Handy"})["key"], node.network.settings["host"]["key"]
+        with contextlib.closing(tls.connect("127.0.0.1", host.network.port)) as sock:
+            self.assertEqual(network.post(sock, "/moawee/v1/link/heartbeat", {"models": []}, client)[0], 401)
+        self.refused("invalid_api_key", host.network.keys.check, {"Authorization": "Bearer " + own})
+        host.network.host.revoke("pc")
+        for path in ("heartbeat", "line", "leave"):  # and a revoked one opens none
+            with contextlib.closing(tls.connect("127.0.0.1", host.network.port)) as sock:
+                self.assertEqual(network.post(sock, "/moawee/v1/link/" + path, {"models": []}, own)[0], 401)
+
+    def test_a_machine_that_became_a_host_meanwhile_is_not_made_a_node(self):
+        host, node = self.machine("host"), self.machine("node")
+        password = "a long enough one"
+        host.network.change({"password": password})
+        with unittest.mock.patch.object(network, "ASK_AGAIN", 0.3):
+            node.network.join({"password": password, "address": f"127.0.0.1:{host.network.port}"})
+            post = network.post
+
+            def late(sock, path, *said):  # the click on one side, the first pairing code on the other
+                answer = post(sock, path, *said)
+                if path.endswith("join") and answer[0] == 200:
+                    node.network.become_host()
+                return answer
+            with unittest.mock.patch.object(network, "post", late):
+                host.network.host.accept(host.network.host.cards()["asking"][0]["id"])
+                until(lambda: node.network.trying["status"] == "refused")
+        self.assertEqual((node.network.role, node.network.link), ("host", None))
+        self.assertEqual(host.network.host.nodes, {})
 
     def test_a_machine_that_poses_as_the_host_gets_nothing(self):
         """It sits between the two and passes everything on: the proofs name another key than the host's."""
@@ -608,6 +769,21 @@ class Lines(Encrypted):
         self.place({"model": "piper", "node": "pc", "fallback": False})
         self.assertFalse(network_.replaced(failure))
 
+    def test_a_channel_that_only_an_absent_node_serves(self):
+        network_ = self.host.network
+        node = network_.host.nodes["pc"]
+        network_.absent("tts")  # it is there: nothing to say
+        self.place({"model": "piper", "node": "pc", "fallback": True})
+        with network_.host.changed:  # it failed, and no sign of life came since: it is not asked again
+            network_.replaced(network.lost(node, OSError("gone")))
+            self.assertEqual(self.elsewhere.listed("tts"), [])
+            self.refused("node_offline", network_.absent, "tts")
+        self.node.stop()
+        node.seen = None
+        self.assertEqual(self.refused("node_offline", network_.absent, "llm").message, "pc is not connected")
+        network_.absent("image")  # no node ever had it: that is another reason
+        self.machine("alone").network.absent("tts")
+
     def test_a_placement_that_cannot_be_is_refused_and_changes_nothing(self):
         for code, wrong in (("node_not_found", [{"model": "piper", "node": "no"}]),
                             ("model_not_found", [{"model": "missing", "node": "pc"}]),
@@ -748,6 +924,49 @@ class Lines(Encrypted):
         self.assertTrue(self.elsewhere.loaded(*self.elsewhere.find("piper")))
         until(lambda: "kokoro" in (self.host.folder / "network" / "nodes.json").read_text(encoding="utf-8"))
 
+    def test_a_node_whose_address_changes_is_served_again_at_once(self):
+        """Its connections lead nowhere any more, and nothing tells either end so."""
+        road = Road(self, self.host.network.port, "127.0.0.2")
+        third = self.machine("third", model("kokoro", "tts"), model("slow", "llm"))
+        code = self.host.network.host.code({})["code"]
+        third.network.join({"code": code, "address": f"127.0.0.1:{road.port}", "name": "third"})
+        node, link = self.host.network.host.nodes["third"], third.network.link
+        until(lambda: node.online and len(node.idle) == network.LINES)
+        connect = link.connect
+
+        def impatient():  # a sign of life is not waited for 10 s
+            sock = connect()
+            sock.settimeout(1)
+            return sock
+        link.connect = impatient
+        entry, failed = dict(node.entry, again=False), []
+        third.gate.clear()
+
+        def one():
+            try:
+                self.host.network.host.open(entry, "/chat/completions", b'{"model": "slow"}', timeout=60).read()
+            except connections.Error as error:
+                failed.append(error.code)
+        waiting = threading.Thread(target=one)
+        waiting.start()
+        until(lambda: node.busy)
+        before = set(node.idle) | set(node.busy)
+
+        road.lose()
+        road.source = "127.0.0.3"
+        waiting.join(12)  # the request in hand is lost, and known to be so
+        self.assertEqual(failed, ["node_lost"])
+        until(lambda: len(node.idle) == network.LINES)
+        self.assertEqual({network.comes_from(line) for line in node.idle}, {"127.0.0.3"})
+        self.assertFalse(before & set(node.idle))
+        third.gate.set()
+        until(lambda: not link.work)
+        started = time.monotonic()
+        for _ in range(3):
+            self.host.network.host.open(entry, "/audio/speech", b'{"model": "kokoro"}').read()
+        self.assertLess(time.monotonic() - started, 2)
+        self.assertEqual({line.calls for line in link.ready}, {link.calls})  # no dead line is counted as a good one
+
     def test_a_host_that_restarts_finds_its_nodes_again(self):
         port = self.host.network.port
         self.host.network.stop()
@@ -850,15 +1069,47 @@ class Discovery(Encrypted):
             self.assertEqual(host.network.host.nodes, {})  # heard is not accepted
             node.network.join({"code": host.network.host.code({})["code"]})
             self.connected(host, node)
-            # The host's address changed: whoever answers with its key is it.
-            link = node.network.link
-            link.host["address"] = "127.0.0.9"
-            link.search()
-            self.assertEqual(link.host["address"], "127.0.0.1")
-            link.host["fingerprint"] = "0" * 64
-            link.host["address"] = "127.0.0.9"
-            link.search()  # another machine is not believed
-            self.assertEqual(link.host["address"], "127.0.0.9")
+            self.assertEqual(len(network.look("probe", host.network.port)), 1)
+            # A question made to stop who hears it: the next ones are answered all the same.
+            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as door:
+                door.sendto(b"[" * 1900, ("127.0.0.1", host.network.port))
+                door.sendto(json.dumps({"moawee": "looking for a host", "name": "a\x1b[2J\nb"}).encode(),
+                            ("127.0.0.1", host.network.port))
+            until(lambda: host.network.host.cards()["detected"][0]["name"] == "a[2Jb")
+            until(lambda: here("probe", host.network.port))
+
+    def test_a_host_whose_address_changes_is_found_by_its_key(self):
+        host, node = self.machine("host", model("piper", "tts")), self.machine("node", model("kokoro", "tts"))
+        host.network.become_host()
+        before, road = Road(self, host.network.port), Road(self, host.network.port)
+        node.network.join({"code": host.network.host.code({})["code"], "address": f"127.0.0.1:{before.port}"})
+        self.connected(host, node)
+        link = node.network.link
+        liar = tls.Server(("127.0.0.1", 0), BaseHTTPRequestHandler, self.other_key())
+        threading.Thread(target=liar.serve_forever, daemon=True).start()
+        self.addCleanup(liar.server_close)
+        self.addCleanup(liar.shutdown)
+        true = {"name": "host", "address": "127.0.0.1", "port": road.port, "fingerprint": link.host["fingerprint"]}
+        false = dict(true, port=liar.server_address[1])  # it repeats the host's fingerprint, which is no secret
+        heard = [false]
+        with unittest.mock.patch.object(network, "answers", lambda *a: heard):
+            before.close()  # where the host was, nothing answers
+            until(lambda: link.status == "unreachable", 20)
+            time.sleep(3)
+            self.assertEqual(link.host["port"], before.port)  # the liar is not believed, nor kept
+            heard.append(true)
+            until(lambda: link.status == "online", 20)
+        self.assertEqual(link.host["port"], road.port)
+        self.assertEqual(json.loads(node.network.path.read_text(encoding="utf-8"))["host"]["port"], road.port)
+        self.connected(host, node)
+        self.open(host, "kokoro").read()
+
+    def other_key(self):
+        folder = self.folder / "liar"
+        folder.mkdir()
+        with unittest.mock.patch.dict(os.environ, MOAWEE_OPENSSL=OPENSSL):
+            tls.certificate(folder)
+        return folder
 
     def test_nobody_answers(self):
         with unittest.mock.patch.object(network, "look", lambda *a: []):
