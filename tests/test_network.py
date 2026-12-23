@@ -192,6 +192,8 @@ class Road:
             dead.set()
 
     def close(self):
+        with contextlib.suppress(OSError):  # on Linux, a closed door still lets one more in
+            self.door.shutdown(socket.SHUT_RDWR)
         self.door.close()
         for one, other, _ in self.ends:
             tls.cut(one)
