@@ -1,7 +1,11 @@
 """Is a text heard while the user speaks as good as the one of the whole recording? Measured on synthetic speech.
 
     python outils/live_quality.py [--gateway http://127.0.0.1:8884] [--folder /tmp/live] [--only fr] [--pause 0.7 ...]
-    python outils/live_quality.py --live      # through the sessions, at the speed of speech: the delays
+    python outils/live_quality.py --live      # through the sessions, at the speed of speech
+    python outils/live_quality.py --delays    # from the last word to the text, for 5, 15 and 30 seconds of speech
+
+Every line gives the free memory and the temperature, where the machine tells them. The measure stops by
+itself below 400 MB or above 80 degrees, and rests between two recordings (--rest, seconds).
 
 The sentences below are ours, spoken by the gateway's own voices, with pauses between and inside sentences,
 in silence, in a noisy room and from far away. Each recording is transcribed whole, then cut by live.Cutter,
@@ -122,7 +126,10 @@ def transcriber(gateway, language):
 
 
 def in_pieces(pcm, hear, options):
+    pace, options = options.get("pace"), {name: value for name, value in options.items() if name != "pace"}
     cutter, text, lengths = live.Cutter(RATE, **options), "", []
+    if pace:
+        cutter.hurry(pace)
     passages = [p for at in range(0, len(pcm), 6400) for p in cutter.feed(pcm[at:at + 6400])]
     passages += [p for p in (cutter.flush(),) if p]
     for passage in passages:
@@ -158,6 +165,46 @@ def while_speaking(gateway, pcm, language):
     return text, round(waited, 2), round(previews[0], 1) if previews else None, len(previews), delays
 
 
+def in_two_seconds(pcm, hear):
+    """Pieces of two seconds cut anywhere, at the speed of speech: what a client without sessions does.
+    Seconds from the last sound to the text."""
+    started = time.monotonic()
+    for at in range(0, len(pcm), 4 * RATE):
+        piece = pcm[at:at + 4 * RATE]
+        time.sleep(max(0, started + (at + len(piece)) / 2 / RATE - time.monotonic()))
+        hear(live.Passage(0, piece, 0, 0, 0).wav(RATE))
+    return round(time.monotonic() - started - len(pcm) / 2 / RATE, 2)
+
+
+def health():
+    """What the machine says of itself, and whether to go on."""
+    try:
+        free = next(int(line.split()[1]) // 1024 for line in open("/proc/meminfo") if line.startswith("MemAvailable"))
+        zones = [int(path.read_text()) / 1000 for path in Path("/sys/class/thermal").glob("thermal_zone*/temp")]
+    except (OSError, ValueError, StopIteration):
+        return "", True
+    hot = max(zones, default=0)
+    return f"[{free} MB free, {hot:.0f} C]", free >= 400 and hot <= 80
+
+
+def delays(gateway, rest):
+    for name in ("fr-letter", "fr-story", "en-work"):
+        language, voice, said = SPOKEN[name]
+        sentences = [spoken(gateway, language, voice, text) for text, _ in said]
+        for pause in (0.9, 0.0):  # without a pause, only the breath of each sentence is left
+            whole = np.concatenate([part for sound in sentences for part in (sound, np.zeros(int(pause * RATE)))])
+            whole = np.concatenate([whole] * 3)
+            for seconds in (5, 15, 30):
+                pcm, state = heard_in(whole[:seconds * RATE], "quiet"), health()
+                if not state[1]:
+                    raise SystemExit(f"stopped to spare the machine {state[0]}")
+                live_delay = while_speaking(gateway, pcm, language)[1]
+                pieces = in_two_seconds(pcm, transcriber(gateway, language))
+                print(f"{name:10} {seconds:3} s {'pauses' if pause else 'no pause':9} session {live_delay:5.2f} s   "
+                      f"two-second pieces {pieces:5.2f} s   {health()[0]}", flush=True)
+                time.sleep(rest)
+
+
 def main():
     options = argparse.ArgumentParser()
     options.add_argument("--gateway", default="http://127.0.0.1:8884")
@@ -166,10 +213,14 @@ def main():
     options.add_argument("--rooms", default=",".join(ROOMS))
     options.add_argument("--live", action="store_true")
     options.add_argument("--texts", action="store_true", help="show what was heard")
-    for name in ("pause", "least", "long_pause", "longest"):
+    for name in ("pause", "least", "long_pause", "longest", "pace"):
         options.add_argument("--" + name, type=float)
+    options.add_argument("--delays", action="store_true")
+    options.add_argument("--rest", type=float, default=5)
     given = options.parse_args()
-    cuts = {name: getattr(given, name) for name in ("pause", "least", "long_pause", "longest") if getattr(given, name)}
+    if given.delays:
+        return delays(given.gateway, given.rest)
+    cuts = {name: getattr(given, name) for name in ("pause", "least", "long_pause", "longest", "pace") if getattr(given, name)}
     given.folder.mkdir(parents=True, exist_ok=True)
     total = np.zeros(6, int)
     for name, (language, _, said) in SPOKEN.items():
@@ -194,7 +245,10 @@ def main():
                       len(written(truth)), distance(written(truth), written(whole)), distance(written(truth), written(text))]
             total += counts
             print(f"{name:10} {room:6} words: whole {counts[1]}, live {counts[2]} of {counts[0]}   "
-                  f"written: whole {counts[4]}, live {counts[5]} of {counts[3]}   {more}", flush=True)
+                  f"written: whole {counts[4]}, live {counts[5]} of {counts[3]}   {more} {health()[0]}", flush=True)
+            time.sleep(given.rest)
+            if not health()[1]:
+                raise SystemExit(f"stopped to spare the machine {health()[0]}")
             if given.texts:
                 print("  whole:", whole, "\n  live: ", text, flush=True)
     print(f"total             words: whole {total[1]}, live {total[2]} of {total[0]}   written: whole {total[4]}, live {total[5]} of {total[3]}")

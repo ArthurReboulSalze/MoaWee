@@ -112,6 +112,10 @@ Rules:
 
 - **Finals come first.** A preview is only computed while nothing final waits,
   and less often on a slow machine. The preview may lag, never the text.
+- **The end is quick on a slow machine too.** The server knows the pace of the
+  model. When a long passage would keep the user waiting once silent, it cuts
+  at a breath instead of a pause, and at `close` only what follows the last
+  breath is left to transcribe.
 - **Nothing is made up from silence**: a passage with no voice in it is not
   given to the model.
 - **60 seconds without audio** close a session as `close` does: its text is

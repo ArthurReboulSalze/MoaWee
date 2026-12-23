@@ -134,10 +134,10 @@ class Speaking(unittest.TestCase):
 
     def test_a_preview_comes_first_and_becomes_the_text_when_nothing_more_was_said(self):
         session = self.session(partials=True)
-        session.add(noise(1) + voice(3))
+        session.add(noise(1) + voice(1.5))
         (number, event), = session.follow(0, 5)[0]
         self.assertEqual(event, {"type": "transcript.text.partial", "text": "<1>"})
-        session.add(voice(3) + noise(0.4))  # a breath
+        session.add(voice(4) + noise(0.4))  # a breath
         (number, event), = session.follow(number, 5)[0]
         self.assertEqual(event["text"], "<2>")  # it takes the place of the first
         session.add(noise(0.6))
@@ -153,6 +153,36 @@ class Speaking(unittest.TestCase):
         session.add(noise(1) + voice(6) + noise(1) + voice(1))
         session.close()
         self.assertEqual([e["type"].rpartition(".")[2] for e in self.events(session)], ["delta", "delta", "delta", "done"])
+
+    def test_a_slow_machine_cuts_sooner_and_the_next_session_knows(self):
+        sound, paces = noise(1) + (voice(4) + noise(0.3)) * 3, {}
+        for pace, passages in ((0.01, 1), (0.3, 3)):
+            session = self.session(paces={"m": pace}, model="m")
+            session.add(sound)
+            session.close()
+            session.result()
+            self.assertEqual(sum(e["type"].endswith("delta") for e in self.events(session)), passages, pace)
+        self.assertLess(session.paces["m"], 0.3)  # as seen: this model answers at once
+        cutter = live.Cutter(RATE)
+        cutter.hurry(50)  # however slow, a passage keeps a few words
+        self.assertTrue(all(p.end - p.start >= live.SHORTEST for p in cutter.feed(sound)))
+
+    def test_at_the_end_only_what_follows_the_last_breath_is_left_to_do(self):
+        for pace, texts in ((0.3, ["<1>", " <2>"]), (0.01, ["<2>"])):  # quick enough: heard again as a whole
+            self.heard.clear()
+            session = self.session(partials=True, paces={"m": pace}, model="m")
+            sound = noise(1) + voice(2.8) + noise(0.26)
+            session.add(sound)
+            (_, event), = session.follow(0, 5)[0]
+            self.assertEqual(event["text"], "<1>")
+            session.pace, session.partials = pace, False
+            session.add(voice(2))
+            session.close()
+            session.result()
+            deltas = [e for e in self.events(session) if e["type"].endswith("delta")]
+            self.assertEqual([e["delta"] for e in deltas], texts)
+            self.assertAlmostEqual(self.heard[-1][1], 2 if pace == 0.3 else 5.4, delta=0.3)
+            self.assertAlmostEqual(sum(e["end"] - e["start"] for e in deltas), 5.4, delta=0.3)  # nothing lost or twice
 
     def test_a_piece_sent_again_counts_once_and_a_gap_is_refused(self):
         session, sound = self.session(), noise(1) + voice(6) + noise(0.3)
