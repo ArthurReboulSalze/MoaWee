@@ -1,7 +1,7 @@
 # MoaWee network
 
 How several MoaWee machines work together behind one address. The network at
-home (stage 2) is being built, in `pipeline/network.py`, `keys.py` and
+home (stage 2) is written, in `pipeline/network.py`, `keys.py` and
 `tls.py`; [Stages](#stages-and-their-place-in-the-plan) says what exists. The
 rest is a design.
 
@@ -214,8 +214,8 @@ host's panel. Its owner chooses, on that machine:
 
 - An invitation is for one machine, once, for 15 seconds. After 10 wrong ones
   in 10 minutes a machine hears no more of them for a while.
-- The password has 12 characters at least. Only a scrypt hash of it is kept, on the machine it protects; the
-  host keeps nothing of it.
+- The password has 12 characters at least. Only a scrypt hash of it is kept, on
+  the machine it protects; the host keeps nothing of it.
 - A machine that has a host, or is one, is not free: nobody takes it. When its
   host removes it, it can be taken again.
 - `open` is a real choice at home, and means what it says: any program on
@@ -791,9 +791,9 @@ other way round, the PC's MoaWee can borrow every model of the board.
 
 **The smallest useful network is a to d**: the board as host, the PC as
 node, its models usable by every client of the board, LM Studio answering
-the PC only. Until placement exists (stage 3), a node's model is chosen as a
-channel's active model like a connected one, and a node that is away gives a
-named error, with no other node taking over.
+the PC only. Assigning a model to a node, with another machine taking over
+while it is away, came with piece e; choosing between several nodes and the
+proposals are left to stage 3.
 
 **Without a second machine**, two gateways on one computer (their own ports,
 state files and fake engines) test everything but the network itself. Two

@@ -7,8 +7,8 @@
 <p align="center"><b>Tiny AI server</b><br>It listens, translates, chats and speaks, on a 4 GB board.</p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/server-Linux%20ARM64-1F2126?logo=linux&logoColor=white" alt="Server: Linux ARM64">
-  <img src="https://img.shields.io/badge/board-Orange%20Pi%20Zero%203W-E55875" alt="Board: Orange Pi Zero 3W">
+  <img src="https://img.shields.io/badge/in%20service-Orange%20Pi%20Zero%203W-E55875?logo=linux&logoColor=white" alt="In service on an Orange Pi Zero 3W">
+  <img src="https://img.shields.io/badge/also%20tried-Windows%20%C2%B7%20Debian%20%C2%B7%20Termux-1F2126" alt="Also tried, in part: Windows, Debian, Termux">
   <img src="https://img.shields.io/badge/API-OpenAI%20compatible-1F2126" alt="API: OpenAI compatible">
   <img src="https://img.shields.io/badge/Python-3.9-1F2126?logo=python&logoColor=white" alt="Python 3.9">
   <img src="https://img.shields.io/badge/desktop%20app-Rust%20%2B%20Tauri-1F2126?logo=rust&logoColor=white" alt="Desktop app: Rust and Tauri">
@@ -16,8 +16,8 @@
 
 MoaWee is a self-hosted model server: speech-to-text, translation, chat and
 text-to-speech behind a single OpenAI-compatible address, on your own network.
-It runs on an Orange Pi Zero 3W: 8 small Cortex-A55 cores, 4 GB of RAM, no GPU.
-Only Linux on ARM64 is supported for now.
+It runs on an Orange Pi Zero 3W: 2 Cortex-A76 and 6 small Cortex-A55 cores,
+4 GB of RAM, no GPU used. Other machines are [partly tried](#where-it-runs).
 
 **Three models stay loaded at the same time:** one listens, one translates or
 chats, one speaks, each on the number of cores weighed for it on this board.
@@ -47,6 +47,20 @@ against 10.5 s one after the other. The gain is elsewhere: no request waits for
 a model to load, and a chain overlaps its steps, reading one sentence aloud
 while the next is being written.
 
+## Where it runs
+
+What was really tried, on 23 December 2026:
+
+| System | Tried |
+|---|---|
+| Orange Pi Zero 3W, Linux ARM64 | all the models above, in service |
+| Galaxy A70, Android with Termux, ARM64 | the gateway, the page and the four engines; serving models for the Orange Pi |
+| Windows 11, x86-64 | the gateway, the page, translation on the processor. **Not** dictation nor speech |
+| Debian 13, x86-64 | the gateway and the page. **No engine yet** |
+
+No graphics card was tried, nor macOS or another Linux. The details, and how to
+install: [docs/install.md](docs/install.md).
+
 ## Speed
 
 Measured on the board on 2026-12-21, median of 3. Transcription runs at
@@ -62,6 +76,24 @@ Measured on the board on 2026-12-21, median of 3. Transcription runs at
 
 ¹ Loads alone (3.0 and 2.8 GB).
 
+## Listening while you speak
+
+The strong point of a small machine is not to wait. A program can send the
+sound as it is recorded (`/moawee/v1/transcriptions`): the server cuts it where
+the speaker pauses, sends each passage's text at once, and a preview of the
+sentence being spoken. When you stop, most of the work is done.
+
+Measured on the Orange Pi on 2026-12-23, in French, **with a synthetic voice**:
+
+| | Text complete after the last word | Wrong words |
+|---|---|---|
+| speaking with pauses | 0.8 s at the median (0.5 to 1.3) | none |
+| speaking without a pause | 1.5 s at the median (0.7 to 2.0) | none |
+
+That is 132 words in all. Real voices, real microphones and other languages are
+still to be measured. The format:
+[Speech to text while speaking](docs/spec-v2.md#speech-to-text-while-speaking).
+
 ## What you can chain
 
 One call to `/v1/pipeline` ([FORMAT.md](FORMAT.md)) runs several models in a
@@ -70,9 +102,12 @@ row and streams each step. For a short sentence, models loaded:
 | Path | First result |
 |---|---|
 | speech → text | 1 s |
+| speech → text, sent while you speak ² | text during the speech, the last words 0.8 s after it |
 | speech → text → translation | 2 s |
 | speech → text → translation → speech | 3 s to the first spoken word |
 | speech → text → chat → speech | 1 s to the first word, 7 to 12 s to the first spoken sentence |
+
+² By its own route, [above](#listening-while-you-speak), not `/v1/pipeline`.
 
 Typed chat is streamed and can be read aloud too. From a cold start, the first
 translation chain takes 22 s.
@@ -86,8 +121,9 @@ starts and stops the engines behind it.
   server's administration page, from any browser on the network. One page
   shows the machine (memory, swap, temperature, load) and the four channels:
   start and stop each one, lock it or keep it warm, and choose its model.
-  It is also where a channel is connected to another program's API, such as
-  LM Studio.
+  It is also where a channel is connected to
+  [another program](#models-of-other-programs), and where
+  [other machines](#several-machines) are managed.
 - **Desktop app**, in [`interface/`](interface), written in Rust with
   [Tauri](https://tauri.app/): everything you use MoaWee for, chat, dictation,
   translation and text-to-speech. Hold the microphone button to talk, or tap it
@@ -111,43 +147,75 @@ Build and run it on the computer, not on the server (Windows; needs
 ## Installing
 
 See [docs/install.md](docs/install.md): the gateway and the administration
-page need only Python 3.9, on Linux, Windows or a phone under Termux. It says
-what was really tried on each system. The shortest way, on a PC where LM Studio
+page need only Python 3.9, on Linux, Windows or a phone under Termux. The
+shortest way, on a PC where LM Studio
 is installed, is to start the two programs and add a connection:
 
     python pipeline/passerelle.py
     python panneau/serveur.py
 
+## Models of other programs
+
+A channel can use the models of a program that is already installed: its
+address is added in the panel, under Connections, and its models join the
+others.
+
+| Program | Brings | State |
+|---|---|---|
+| LM Studio, or any OpenAI-compatible server | chat, translation | LM Studio's list of models read on Windows; no answer asked of one yet |
+| VoiceStudio | speech, dictation, sound effects | written, **not tried with the real program** |
+| WanGP | pictures, videos, music, sounds | written, **not tried with the real program** |
+| FreeVideo | videos, pictures | written, **not tried with the real program** |
+
+The last three are tested against programs that imitate them.
+
 ## Connecting a program
 
 MoaWee doesn't depend on any one program. In any program compatible with the
-OpenAI API: address `http://orangepizero3w.local:8884/v1`, any key, and a model
+OpenAI API: address `http://orangepizero3w.local:8884/v1`, any key as long as
+none was made on the server, and a model
 among `transcription`, `voix`, `plamo-3-translate`, `lfm3-1.7b`… or a role such
 as `traduction:en`.
 
-[Our version of Handy](https://github.com/ArthurReboulSalze/Handy), the dictation
-app by [cjpais](https://github.com/cjpais/Handy), is MoaWee's first client:
+MoaWee's first client is our version of Handy, the dictation app by
+[cjpais](https://github.com/cjpais/Handy). **The version that talks to MoaWee is
+not published yet.** With it:
 
-- dictation is transcribed by the server, streamed while you speak;
+- dictation is transcribed by the server, while you speak;
 - the text can then be translated by PLaMo or rephrased by a chat model;
 - when the server runs out of memory, Handy explains it in the user's language.
 
-Traffic to the gateway isn't encrypted and the services have no password: keep
-the server on your local network, don't expose it to the Internet.
+## Who can reach it
+
+MoaWee is made for a trusted home network. **Don't expose it to the Internet.**
+
+| Port | Who gets in | Encrypted |
+|---|---|---|
+| 8884, the gateway | the whole local network; once a key is made, only programs that have one | no |
+| 8890, the panel | the local network, or those who have [its password](#panel-password) once it is set | yes, once it has [a certificate](#panel-over-https) |
+| 8885, between machines | only machines paired with this one | always |
+| the engines | the machine itself | – |
+
+Keys are made one per program, from the machine itself, and revoked one by one,
+by [their routes](docs/network.md#keys): the panel does not show them. Port 8885
+opens the first time you add another machine.
 
 ## Roadmap
 
-MoaWee is being standardised around four channels (speech to text, text to
-speech, translation, chat) so that it runs on bigger machines and on Linux
-x86-64 and Windows: see [the plan](docs/standardisation.md) and
-[the target interface](docs/spec-v2.md).
+[The plan](docs/standardisation.md) says what is written, what was tried for
+real and what is left. Mainly:
 
-- **Interfaces:** polish the web panel and the desktop app, and add screenshots
-  here.
-- **Other machines:** other boards, and a phone, each measured and tuned core by
-  core.
-- **Later:** small companion devices with an avatar, and a more advanced chatbot
-  structure.
+- **Dictation:** real voices and microphones, other languages.
+- **Always ready:** a locked channel that answers as fast after hours of
+  silence (`awake`). Written, off, and not measured yet.
+- **Other machines:** dictation and speech on Windows and Linux x86-64, graphics
+  cards, other boards, each measured and tuned core by core.
+- **A phone as a second machine:** it works; how fast it answers after hours
+  asleep is not known.
+- **Pictures, videos, music, sounds:** the first trials with the real programs.
+- **Access from outside:** a VPN for now; the encrypted port later.
+- **Later:** screenshots here, small companion devices with an avatar, and a
+  more advanced chatbot structure.
 
 ## Contents
 
@@ -166,13 +234,12 @@ to `serviceictl`.
 
 ## Memory safety
 
-Nothing loads until it is asked for, except the channels kept warm. Before each load, the gateway reads the machine's free memory and the model's
-entry (`catalogue/models.json`, memory measured at the loading peak). If the model doesn't fit alongside transcription and speech, it unloads
-them first; if it still doesn't fit, it refuses with an `insufficient_memory`
-error instead of freezing the machine. As a last resort, the model services
-have a memory cap (`MemoryMax`): the one that overflows is stopped on its own.
-`chat.service` doesn't start on its own, and starting the translator or the
-chat model by hand stops the other.
+Nothing loads until it is asked for, except the channels kept warm. Before each
+load, the gateway reads the machine's free memory and the model's entry
+(`catalogue/models.json`, memory measured at the loading peak). If the model
+doesn't fit, it unloads others first, never a locked one; if it still doesn't
+fit, it refuses with an `insufficient_memory` error instead of freezing the
+machine.
 
 ## Panel password
 
@@ -191,13 +258,13 @@ of the models. The apps keep talking to the first one, which passes the
 requests on. In the panel, under Machines:
 
 1. On the other machine, once: Managing this machine, and allow it, without a
-   password or with one of its own.
+   password or with one of its own (12 characters at least).
 2. On the machine the apps talk to: Add a machine. The other one is found on
    the network; Add takes it. Without step 1, the same window shows a code,
    good for ten minutes, to give there under Join another machine.
-3. Use it there, next to each model to hand over. You choose what happens
-   while the other machine is away: this one takes over, or the request is
-   refused.
+3. Use it there, next to each model to hand over. While the other machine is
+   away, any machine that has the same model takes over. You can turn that off,
+   then or later: the request is refused instead.
 
 From then on the other machine is managed from here: its load and free memory
 are shown, and under Settings each of its channels is loaded, locked, kept warm,
@@ -233,6 +300,8 @@ web panel in a real browser and needs Edge or Chrome, and Node 22 or later.
 ## Known issues
 
 - Until a password is set, any device on the network can use the panel.
+- The gateway is in clear: on the local network, what is said to it can be
+  listened to.
 
 ## Logo
 

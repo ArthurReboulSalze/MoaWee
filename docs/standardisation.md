@@ -45,10 +45,10 @@ what is not in that column is not known to work there.
 | **5. Speech engines on Windows and Linux x86-64** | the commands | **no** | install and try them |
 | **5. Accelerators** | the plan | no | everything |
 | **6. Pictures, videos, music, sounds** | yes, as jobs, through connections | **no** | the same trials as the connections; jobs on another machine of the network |
-| **Network: a host and its nodes** | yes | Orange Pi and Galaxy A70, 22 December | what was added since: an address that changes, a host without models, a dictation whose node leaves |
+| **Network: a host and its nodes** | yes | Orange Pi and Galaxy A70, 22 December; a machine taken and managed from the host, with its password, Orange Pi and a Windows PC, 23 December | an address that changes, a host without models, a dictation whose node leaves, another machine taking over by itself |
 | **7. Everything in English** | the page, the routes, the documents, every message and script | on the Orange Pi | comments and names inside the older code; `spec-v2.md` in place of `FORMAT.md` |
 
-The Orange Pi runs the version of 23 December (`617e436`), tried there:
+The Orange Pi runs the version of 23 December (`9d64b43`), tried there:
 dictation, translation, speech, a chained request, listening while someone
 speaks. It had stopped answering at 7:11 that day under a continuous load,
 cause unknown; the measures above were made afterwards in small series, never
@@ -79,8 +79,9 @@ as for several.
 2. **A password on the administration page.** Written on 22/12/2026,
    installed on the Orange Pi, where the owner has yet to set one: one password kept hashed on the machine, never in the
    repository, and a session per browser or app. It is optional for what the
-   page does today; the network's routes (nodes, keys, pairing) will not be
-   relayed by the page until one is set.
+   page does, nodes included: without one, the page says that whoever is on
+   the Wi-Fi can add a machine, and the owner decides. Keys are managed from
+   the machine itself, not from the page.
 3. **Keys and encryption on the gateway**, before any access from outside.
    The keys and the encrypted port exist for the nodes; clients from outside
    are left to do:
@@ -149,7 +150,8 @@ stay accepted.
      with the figures when the memory cannot be pinned.
    - No new layer: still one process per channel, started and stopped by the
      gateway. Anything added must be paid for by a measured gain.
-4. **Streaming quality** (written on 23/12/2026, to be measured)
+4. **Streaming quality** (written and measured on 23/12/2026, with a synthetic
+   voice)
    - Audio sent while the user is still speaking, cut at real pauses by the
      server, so every client gets the same quality. Partial results: a
      changing preview of the sentence being spoken, then its final text at

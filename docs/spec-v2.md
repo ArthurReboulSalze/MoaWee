@@ -1,7 +1,8 @@
 # MoaWee interface, version 2 (draft)
 
 Target of the [standardisation](standardisation.md). Version 1
-([`FORMAT.md`](../FORMAT.md)) is what runs today; everything in it stays valid.
+([`FORMAT.md`](../FORMAT.md)) stays valid in full. What this document adds runs
+too, except what is under [Planned](#planned).
 
 This document is the reference for **one machine**. Several machines behind
 one address are in [network.md](network.md), which builds on this one. Each
