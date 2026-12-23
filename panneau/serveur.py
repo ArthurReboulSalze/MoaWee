@@ -1238,7 +1238,8 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         chemin = self.path.split("?", 1)[0]
         if chemin == "/api/access":
-            return self.envoyer(200, {"password": ACCES.protected(), "open": ACCES.allows(self.jeton())}, cache="no-store")
+            return self.envoyer(200, {"password": ACCES.protected(), "open": ACCES.allows(self.jeton()),
+                                      "network": not self.server.server_address[0].startswith("127.")}, cache="no-store")
         if chemin.startswith("/api/") and self.ferme():
             return None
         if chemin == "/health":  # pour panneauctl, comme les autres services

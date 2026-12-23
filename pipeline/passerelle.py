@@ -1669,7 +1669,8 @@ def enchainer(demande, emettre, flux):
 def liste_modeles():
     # Les modèles réels. Les rôles (« discussion », « traduction:en »…) restent acceptés.
     # « lourd » : chargé seul, il arrête la transcription et la voix le temps de servir.
-    noms = ["transcription", "voix", MODELE_TRADUCTION] if MOTEURS else []  # the machine's own, or none
+    # The machine's own, or none; a role only where something serves it: a new machine may have one engine only.
+    noms = [role for role in ("transcription", "voix") if fiche_canal(CANAL[role])] + [MODELE_TRADUCTION] if MOTEURS else []
     noms += [nom for nom in MODELES_DISCUSSION if installe(nom)]
     # Version 2: the models of the other channels, after the entries of version 1.
     noms += [nom for nom in MODELES if nom not in CATALOGUE and installe(nom)]

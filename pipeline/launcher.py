@@ -160,6 +160,34 @@ class Job:
             process.kill()
             raise problem
 
+    def memory(self):
+        """Bytes in memory for all the processes of the job."""
+        import ctypes
+        from ctypes import wintypes
+
+        class List(ctypes.Structure):  # JOBOBJECT_BASIC_PROCESS_ID_LIST
+            _fields_ = [("assigned", wintypes.DWORD), ("listed", wintypes.DWORD), ("ids", ctypes.c_size_t * 64)]
+
+        class Counters(ctypes.Structure):  # PROCESS_MEMORY_COUNTERS
+            _fields_ = [("size", wintypes.DWORD), ("faults", wintypes.DWORD), ("peak", ctypes.c_size_t),
+                        ("working", ctypes.c_size_t), ("others", ctypes.c_size_t * 6)]
+
+        self.api.QueryInformationJobObject.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD,
+                                                       ctypes.c_void_p]
+        self.api.OpenProcess.restype = wintypes.HANDLE
+        self.api.K32GetProcessMemoryInfo.argtypes = [wintypes.HANDLE, ctypes.c_void_p, wintypes.DWORD]
+        found, total = List(), 0
+        if not self.api.QueryInformationJobObject(self.handle, 3, ctypes.byref(found), ctypes.sizeof(found), None):
+            return 0
+        for pid in found.ids[:found.listed]:
+            process = self.api.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+            if process:
+                counters = Counters(size=ctypes.sizeof(Counters))
+                if self.api.K32GetProcessMemoryInfo(process, ctypes.byref(counters), counters.size):
+                    total += counters.working
+                self.api.CloseHandle(process)
+        return total
+
     def end(self):
         self.api.TerminateJobObject(self.handle, 1)
         self.api.CloseHandle(self.handle)
@@ -255,10 +283,13 @@ class Launcher:
         return f"it stopped with code {code}: {last[:300]} (see {self.log(unit)})"
 
     def memory(self, unit):
-        """MB an engine holds now, with what it started (Linux); None when it does not run or cannot be read."""
-        if WINDOWS or not self.alive(unit):
-            return None
-        total, group = 0, self.running[unit][0].pid
+        """MB an engine holds now, with what it started; None when it does not run or cannot be read."""
+        with self.lock:  # stopped meanwhile, its job would be closed
+            if not self.alive(unit):
+                return None
+            if WINDOWS:
+                return self.running[unit][1].memory() // 1048576 or None
+            total, group = 0, self.running[unit][0].pid
         for folder in Path("/proc").glob("[0-9]*"):
             try:
                 if os.getpgid(int(folder.name)) == group:
