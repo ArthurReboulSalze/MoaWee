@@ -6,8 +6,9 @@ computer to a workstation, on Linux ARM64, Linux x86-64 and Windows.
 
 Everything is organised around **channels**, four today. Each channel has a
 catalogue of models, one of which is active. The list is open: MoaWee is
-meant to become the one place where a home's models live, so image
-generation, for instance, would be a fifth channel.
+meant to become the one place where a home's models live. Four more
+channels, `image`, `video`, `music` and `sound`, exist where a connected
+program serves them.
 
 | Channel | Does | Today's role name | Today's model |
 |---|---|---|---|
@@ -24,49 +25,44 @@ where it helps, and checks it on the machine.
 The target interface is in [spec-v2.md](spec-v2.md). Version 1, the one in
 service, stays in [`FORMAT.md`](../FORMAT.md) until version 2 is done.
 
-## What is missing
+## Where it stands, 23 December 2026
 
-**One catalogue.** Models are written in six places: `CATALOGUE` in the
-gateway, the `case` in `chat/demarrer.sh`, the nicknames in `bin/serviceictl`,
-the voices in `voix/server.py`, and the lists in the panel and in the app.
-Language lists are copied in the gateway, the voice server and the app.
+**Written** means in the repository, with tests against pretend engines and
+programs. **Tried for real** means with the real engine, program or machine;
+what is not in that column is not known to work there.
 
-**Channels in the API.** `GET /v1/models` gives a role and memory only for
-text models. Nothing says which model is active on a channel, which ones are
-installed, or lets a client change it. A model cannot serve several channels,
-which LFM3-Omni-2B does (listen, answer, speak).
+| | Written | Tried for real | Left to do |
+|---|---|---|---|
+| **1. Catalogue, channels, locked and warm** | yes | Orange Pi, with Handy | |
+| **1. Administration page** | yes, with its password | Orange Pi; Windows, with a text engine | the password is not set on the Orange Pi |
+| **1. Connections: LM Studio** | yes | its list of models, on Windows | |
+| **1. Connections: VoiceStudio, WanGP, FreeVideo** | yes | **no.** Only WanGP's protocol, against the library it uses | one trial with each program |
+| **2. Machine profile, benchmark, disk speed** | yes | Orange Pi, Galaxy A70 | graphics cards |
+| **3. Nothing loads until asked** | yes | Orange Pi | |
+| **3. Always ready (`awake`)** | no | no | code, then the measure after 3 hours of silence |
+| **4. Audio sent while speaking** | yes; Handy's side too, not released | the cutting only, on one recording in three rooms, on the Orange Pi: no wrong word, 9 marks and capitals wrong in 183 against 7 for the whole recording | the delay after the last word and the quality with today's cutting, on the Orange Pi |
+| **5. Launcher without systemd** | yes | Orange Pi, Galaxy A70, Windows (text engine only) | Linux x86-64 |
+| **5. Speech engines on Windows and Linux x86-64** | the commands | **no** | install and try them |
+| **5. Accelerators** | the plan | no | everything |
+| **6. Pictures, videos, music, sounds** | yes, as jobs, through connections | **no** | the same trials as the connections; jobs on another machine of the network |
+| **Network: a host and its nodes** | yes | Orange Pi and Galaxy A70, 22 December | what was added since: an address that changes, a host without models, a dictation whose node leaves |
+| **7. Everything in English** | the page, the new routes, the documents but `FORMAT.md` | | `FORMAT.md`, older error messages, the scripts |
 
-**The machine.** Everything assumes the Orange Pi: 4 GB (`COMBO_MO`,
-`RESERVE_MO`, "one text model at a time", `MemoryMax` in the units), thread
-counts measured on that board, `/proc` and `/sys` for memory and temperature,
-`os.sched_getaffinity`, `$HOME/llama.cpp/build/bin`.
+The Orange Pi runs the version of 22 December (`df058a7`). It has not
+answered since 7:11 on 23 December, cause unknown, so nothing written that
+night has been installed or measured on it.
 
-**Launching.** Services are systemd user units driven by bash scripts, so
-Linux only. There is no install procedure. Engines (llama.cpp, transcribe.cpp,
-onnxruntime with Piper and Kokoro) have not been tried on x86-64 or Windows.
-The desktop app is only built for Windows.
+Also left, whatever the step:
 
-**Names.** `plamo.service`, `chat.service`, `plamoctl`, `menu-pi` name a model
-or the board, not a channel.
-
-**The language.** MoaWee is a server: everything in it is in English, with no
-translation system. `FORMAT.md`, its identifiers (`lourd`, `memoire_mo`, the
-roles), the gateway's error messages, the code and the scripts' output are
-still in French. There is no server version, and no route that says what
-a machine can do.
-
-**Measuring and tuning.** Thread counts and load modes were measured by hand
-on one board. Nothing measures a model on another machine, nothing uses a
-graphics card, and at start two models load whether or not anyone needs them.
-
-**Streaming.** Text and speech stream, alone and chained in `/v1/pipeline`.
-Speech to text does not: the model returns its text in one piece, and audio
-cannot be sent while the user is still speaking. No test checks that a
-stream really arrives piece by piece.
-
-**Loose ends.** Audio sent while speaking (`/v1/realtime`); the API key Handy
-does not send; `transcriptionctl modele q8` and `voixctl choisir audio8` name
-models nothing else knows; no `LICENSE`.
+- **Older scripts.** `chat/demarrer.sh`, `bin/serviceictl` and
+  `voix/server.py` still hold their own lists of models, checked against the
+  catalogue by a test.
+- **Names.** `plamo.service`, `chat.service`, `plamoctl`, `menu-pi` name a
+  model or the board, not a channel.
+- **Install procedure.** There is none; the desktop app is only built for
+  Windows.
+- **Loose ends.** `/v1/realtime`; the API key Handy does not send; no
+  `LICENSE` yet, the choice is open.
 
 ## Security
 
@@ -78,12 +74,14 @@ as for several.
 1. **Engines answer the machine only.** Done on 22/12/2026: speech (8880)
    and speech to text (8882) listened on the whole network with no key; all
    four engines now bind to `127.0.0.1`, and only the gateway reaches them.
-2. **A password on the administration page.** Written on 22/12/2026, to be
-   installed: one password kept hashed on the machine, never in the
+2. **A password on the administration page.** Written on 22/12/2026,
+   installed on the Orange Pi, where the owner has yet to set one: one password kept hashed on the machine, never in the
    repository, and a session per browser or app. It is optional for what the
    page does today; the network's routes (nodes, keys, pairing) will not be
    relayed by the page until one is set.
-3. **Keys and encryption on the gateway**, before any access from outside:
+3. **Keys and encryption on the gateway**, before any access from outside.
+   The keys and the encrypted port exist for the nodes; clients from outside
+   are left to do:
    the keys of network.md as they are, one per client (`mwc_…`) and per
    node (`mwn_…`), revocable, managed through `/moawee/v1/keys`, with TLS
    on its own port. `MOAWEE_CLE` keeps working as one client key.
@@ -149,19 +147,18 @@ stay accepted.
      with the figures when the memory cannot be pinned.
    - No new layer: still one process per channel, started and stopped by the
      gateway. Anything added must be paid for by a measured gain.
-4. **Streaming quality**
+4. **Streaming quality** (written on 23/12/2026, to be measured)
    - Audio sent while the user is still speaking, cut at real pauses by the
      server, so every client gets the same quality. Partial results: a
      changing preview of the sentence being spoken, then its final text at
-     the pause (see spec-v2, Planned).
+     the pause (see spec-v2, "Speech to text while speaking").
    - Quality first, speed kept where it costs nothing: the preview may lag,
      the final text must not be worse than sending the whole recording.
 5. **Linux x86-64, Windows and accelerators**
    - One launcher in Python that starts and stops the engines itself; systemd
      becomes optional. Written on 22/12/2026, ahead of its step: a phone
      (Galaxy A70, Termux) needs it, and so does the benchmark, which has to
-     start the engines with other settings. Tried with the real engines on
-     the Orange Pi; the phone and Windows are next.
+     start the engines with other settings.
    - Services and commands named by channel.
    - Each engine checked on both platforms, an install guide, the app built
      for Linux.
@@ -171,8 +168,8 @@ stay accepted.
 6. **Models for bigger machines**
    - Multi-channel models, starting with LFM3-Omni-2B (too slow on the
      Orange Pi: 82 s against 19 s for the same request).
-   - New channels, kept separate: `image`, `video`, `music` and `sound`.
-     First served through connections to programs that already do it (WanGP
+   - New channels, kept separate: `image`, `video`, `music` and `sound`
+     (written on 23/12/2026). Served through connections to programs that already do it (WanGP
      for all four, FreeVideo for video and image), each model placed in its
      channel from the program's own description of it.
 7. **Spec version 2 published**
@@ -184,7 +181,6 @@ stay accepted.
 
 Several machines behind one address, a host and its nodes, is a track of its
 own, designed in [network.md](network.md) with its stages and what each one
-needs from the steps above. Its first stage, two machines at home, is a
-connection from one MoaWee to another and needs nothing more than step 1.
-The administration page keeps room for its window: the host in the centre,
-its nodes around, and pairing.
+needs from the steps above. Pairing a machine, giving it models and going on
+without it are done; the star view, with the host in the centre and its nodes
+around, is left, and so is access from the Internet.
