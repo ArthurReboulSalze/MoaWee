@@ -29,7 +29,7 @@ The whole picture: [docs/architecture.md](docs/architecture.md).
 | `pipeline/live.py` | audio sent while speaking |
 | `pipeline/connections.py`, `studios.py`, `jobs.py` | other programs' models; long work (pictures, videos…) |
 | `pipeline/network.py`, `keys.py`, `tls.py` | several machines, keys, encryption |
-| `panneau/` | the administration page: `serveur.py` (its API), `index.html` (the page), `access.py` (password), `machines.py` |
+| `panneau/` | the administration page: `serveur.py` (its API), `index.html` (the page), `access.py` (password), `machines.py`; `machines.js` and `machines.css` (the star of machines, shared with the app) |
 | `transcription/server.py`, `voix/server.py` | the speech engines |
 | `catalogue/models.json` | every model: files, memory, channels, settings |
 | `interface/` | the app: `ui/` (pages), `src/` (Rust), `android/` |

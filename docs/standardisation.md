@@ -40,7 +40,7 @@ what is not in that column is not known to work there.
 | **2. Machine profile, benchmark, disk speed** | yes | Orange Pi, Galaxy A70 | graphics cards |
 | **3. Nothing loads until asked** | yes | Orange Pi | |
 | **3. Always ready (`awake`)** | yes, off everywhere | pinning memory, on Debian x86-64 with a small test program; no engine | the measure after 3 hours of silence, on the Orange Pi: it decides whether the page offers it |
-| **4. Audio sent while speaking** | yes; Handy's side too, its code [public](https://github.com/ArthurReboulSalze/Handy), no download with it yet | Orange Pi: no wrong word of 132; the text comes 0.5 to 1.3 s after the last word (median 0.8), 0.7 to 2.0 s when the speaker never paused (median 1.5). Pieces of two seconds: 0.3 to 0.7 s, but 3 wrong words of 66. All this with a synthetic voice. With a real voice and microphone, in French, through Handy, 25 December: 24 dictations of 24 gave their text, about 1 s after the recording stopped (not after the last word), wrong words not counted | the wrong words of a real voice, other languages |
+| **4. Audio sent while speaking** | yes; Handy's side too, in its [download](https://github.com/ArthurReboulSalze/Handy/releases/latest) since v0.10.4 (Windows and Linux) | Orange Pi: no wrong word of 132; the text comes 0.5 to 1.3 s after the last word (median 0.8), 0.7 to 2.0 s when the speaker never paused (median 1.5). Pieces of two seconds: 0.3 to 0.7 s, but 3 wrong words of 66. All this with a synthetic voice. With a real voice and microphone, in French, through Handy, 25 December: 24 dictations of 24 gave their text, about 1 s after the recording stopped (not after the last word), wrong words not counted | the wrong words of a real voice, other languages |
 | **5. Launcher without systemd** | yes, with [the install guide](install.md) | Orange Pi, Galaxy A70, Windows (text engine only); on Debian x86-64 the gateway and the page, no engine | an engine on Linux x86-64 |
 | **5. Speech engines on Windows and Linux x86-64** | the commands | **no** | install and try them |
 | **5. Accelerators** | the plan | no | everything |
@@ -186,5 +186,6 @@ stay accepted.
 Several machines behind one address, a host and its nodes, is a track of its
 own, designed in [network.md](network.md) with its stages and what each one
 needs from the steps above. Pairing a machine, giving it models and going on
-without it are done; the star view, with the host in the centre and its nodes
-around, is left, and so is access from the Internet.
+without it are done. The star view, with the host in the centre and its nodes
+around, is written and not yet installed on the machines in service. Access from
+the Internet is left.

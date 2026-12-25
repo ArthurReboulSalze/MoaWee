@@ -17,7 +17,7 @@ machine that runs MoaWee, on your local network.
 
 | Page | What you do there |
 |---|---|
-| Status | see the memory, start and stop models, choose the server's voice |
+| Status | see the machines and the memory, start and stop models, choose the server's voice |
 | Chat | talk with a character, in writing or aloud |
 | Dictation | speak, and get the text |
 | Translation | type or speak, and read or hear the translation |
@@ -53,8 +53,11 @@ Open `https://<machine>:8890` in any browser on the network, for instance
 `http://`, and on Windows it answers that computer only, at
 `http://127.0.0.1:8890`.
 
-**Machine** shows the memory, model by model, then swap, temperature, load and
-uptime. A figure the system does not give is left out.
+**Machines** draws them as a star: the main one in the middle, those that help it
+around. Choose one to open its settings: [Several machines](machines.md).
+
+**This machine** shows the memory, model by model, then swap, temperature, load
+and uptime. A figure the system does not give is left out.
 
 **Channels** are the kinds of work: speech to text, text to speech,
 translation, chat. Each has its model and its buttons:
@@ -75,9 +78,6 @@ shared](architecture.md#memory) explains why.
 
 **Connections** bring in the models of other programs, such as LM Studio:
 [Models of other programs](connect.md#models-of-other-programs).
-
-**Machines** gives part of the work to other machines:
-[Several machines](machines.md).
 
 **Password.** Until you set one, anybody on your network can use this page.
 It is one button, at the top: [The page's password](security.md#the-pages-password).

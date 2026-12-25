@@ -14,11 +14,13 @@ one chatting.*
 MoaWee must run on both: see [Installation](install.md). Then, in the
 administration page, under **Machines**:
 
-1. **On the other machine, once:** *Managing this machine*, and allow it,
-   without a password or with one of its own (12 characters at least).
+1. **On the other machine, once:** *Change*, beside the sentence that says who may
+   manage it, and allow it, without a password or with one of its own (12
+   characters at least).
 2. **On the machine your apps talk to:** *Add a machine*. The other one is
    found on the network; **Add** takes it.
-3. **Choose what it does:** *Use it there*, next to each model to hand over.
+3. **Choose what it does:** click the machine in the star, then *Use it there*,
+   next to each model to hand over.
 
 Without step 1, the same window shows a code, good for ten minutes and one
 machine, to give on the other one under *Join another machine*.
@@ -33,8 +35,12 @@ The same from a terminal, on the machine itself:
 
 ## Managing it from the main machine
 
-From then on the other machine is managed from the main one. Its processor load
-and free memory are shown where its system gives them, and under **Settings**
+The star shows the main machine in the middle and the others around it: what each
+one serves, its free memory, and whether it is there. A dashed, grey branch is a
+machine that is away. The app shows the same star on its Status page.
+
+Choose a machine to open its settings. Its processor load is there when its
+system gives it, and under **Settings**
 each of its channels can be loaded, locked, kept warm, given another model, or
 closed when the machine has too much to do.
 

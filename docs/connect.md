@@ -39,9 +39,18 @@ The full format is in [FORMAT.md](../FORMAT.md), and what version 2 adds in
 MoaWee's first client is
 [our version of Handy](https://github.com/ArthurReboulSalze/Handy), the
 dictation app by [cjpais](https://github.com/cjpais/Handy).
-Its code is public, on the `main` branch. **There is no download with MoaWee
-yet:** the v0.10.3 offered there does not have it, so
-[build it](https://github.com/ArthurReboulSalze/Handy/blob/main/BUILD.md). With it:
+**[Download it](https://github.com/ArthurReboulSalze/Handy/releases/latest)**
+(MoaWee is in it since v0.10.4, 25 December 2026):
+
+| System | Download |
+|---|---|
+| Windows, x64 and ARM64 | yes, not signed: Windows may warn before installing. x64 is the one used every day |
+| Linux, x86-64 and ARM64 | yes, not signed; not tried by hand |
+| macOS | not yet: GitHub had no Mac free to build it |
+
+Or [build it from its source](https://github.com/ArthurReboulSalze/Handy/blob/main/BUILD.md).
+MoaWee is off in Handy until you turn it on, on its Models page, and give the
+server's address. With it:
 
 - dictation is transcribed by the server, while you speak;
 - the text can then be translated by PLaMo or rephrased by a chat model;
