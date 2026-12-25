@@ -46,7 +46,7 @@ dictation app by [cjpais](https://github.com/cjpais/Handy).
 |---|---|
 | Windows, x64 and ARM64 | yes, not signed: Windows may warn before installing. x64 is the one used every day |
 | Linux, x86-64 and ARM64 | yes, not signed; not tried by hand |
-| macOS | not yet: GitHub had no Mac free to build it |
+| macOS, Apple Silicon (M1 and later) and Intel | yes, not signed: macOS may refuse to open it until you allow it in its Privacy & Security settings; not tried by hand |
 
 Or [build it from its source](https://github.com/ArthurReboulSalze/Handy/blob/main/BUILD.md).
 MoaWee is off in Handy until you turn it on, on its Models page, and give the
