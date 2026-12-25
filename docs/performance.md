@@ -27,6 +27,14 @@ against 10.5 s one after the other. The gain is elsewhere: no request waits for
 a model to load, and a chain overlaps its steps, reading one sentence aloud
 while the next is being written.
 
+MoaWee itself is small beside them: on 2026-12-25, on this board, its gateway
+held 36 MB of memory and its administration page 23 MB.
+
+A model that listens, answers and speaks by itself, LFM3-Omni-2B, was tried on
+this board before the channels were kept separate: 82 s, against 19 s for the
+same request ([the plan](standardisation.md)). How that trial was run was not
+written down.
+
 ## Speed of each model
 
 Measured by hand on 2026-12-21, median of 3. Transcription runs at **3.4× real
