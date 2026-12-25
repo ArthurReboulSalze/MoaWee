@@ -810,13 +810,14 @@ class Host:
             if then and not fallback:
                 raise Error(400, "invalid_body", "« then » needs « fallback »: without it, no other machine takes over")
             for ident in (one["node"], *(then or ())):
-                if one["model"] not in self.get(ident).models:
+                # One that was already next and lost the model is only passed over: it blocks no other choice.
+                if one["model"] not in self.get(ident).models and not (known and ident in known.get("then", ())):
                     raise Error(404, "model_not_found", f"{self.get(ident).name} has no model « {one['model']} »")
             if then is None and known and fallback:
                 then = [ident for ident in order_of(known) if ident != one["node"] and ident != known["node"]]
             node = self.get(one["node"])
-            card = node.models[one["model"]]
-            for channel in () if card.get("connection") else card["channels"]:
+            card = node.models.get(one["model"], {})
+            for channel in () if card.get("connection") else card.get("channels", ()):
                 if (node.id, channel) in held:
                     raise Error(400, "invalid_body", f"{node.name} keeps one model per channel: two are given for {channel}")
                 held.add((node.id, channel))

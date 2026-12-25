@@ -137,6 +137,34 @@ await capture(`${BENCH}/many.png`);
 await clic("[data-noeud=machine-10]"); await pause(250);
 check("ten machines with settings open: drawn right", !(await drawn()).length, await drawn());
 
+// Several machines have a model: who is asked first, and who comes next.
+await show("order");
+const rows = () => js("[...document.querySelectorAll('#m-ordre li')].map(l => l.querySelector('.rang').textContent + ' ' + l.querySelector('b').textContent)").then(r => r.join(", "));
+const placed = async () => (await asked()).filter(a => a[1] === "placement").pop()?.[2].assigned;
+await clic("[data-noeud=old-phone]"); await pause(200); await clic("[data-cle='regler:old-phone:llm']"); await pause(150);
+check("it says who takes over now", /While Old phone is away, this machine takes over\./.test(await js("$('volet').innerText")), await js("$('volet').innerText"));
+await again();  // the buttons are those from before this reading
+await clic("[data-cle='relais:old-phone:llm']"); await pause(200);
+check("the order as it is: this machine answers before the others", (await rows()) === "1 Old phone, 2 This machine, – Desk PC, – Study PC", await rows());
+check("the first cannot go up, nor this machine above it", await js("[...document.querySelectorAll('#m-ordre button')].map(b => b.disabled).join()") === "true,true,false,false", null);
+await clic("[data-cle='monter:desk-pc']"); await pause(100);
+check("one goes up, and keeps the focus", (await rows()) === "1 Old phone, 2 Desk PC, 3 This machine, – Study PC" && (await focus()) === "monter:desk-pc", [await rows(), await focus()]);
+await capture(`${BENCH}/order.png`, false);
+await clic("[name=m-repli][value=non]"); await pause(100);
+check("without another machine, there is no order", await js("$('m-ordre-l').hidden"), null);
+await clic("[name=m-repli][value=oui]"); await pause(100); await clic("#m-valider"); await over();
+check("the order is sent", JSON.stringify(await placed()) === '[{"model":"lfm3-1.7b","node":"old-phone","fallback":true,"then":["desk-pc"]}]', await placed());
+check("and said", /While Old phone is away, Desk PC, then this machine take over\./.test(await js("$('volet').innerText")) && /Can also serve Chat \(2nd in line\)|Can serve Chat \(2nd in line\)/.test(await card("desk-pc")), [await js("$('volet').innerText"), await card("desk-pc")]);
+check("the channel's card says it too", /Served by Old phone now, then by Desk PC, and here when none of them can\./.test(await js("$('canaux').innerText")), await js("$('canaux').innerText"));
+await fetch(`${GATEWAY}/moawee/v1/nodes/old-phone`, { method: "PATCH", body: JSON.stringify({ status: "offline" }) }); await again();
+check("the next one serves while the first is away", /Serves\s+Chat/.test(await card("desk-pc")), await card("desk-pc"));
+await fetch(`${GATEWAY}/moawee/v1/nodes/old-phone`, { method: "PATCH", body: JSON.stringify({ status: "online" }) }); await again();
+await clic("[data-cle='relais:old-phone:llm']"); await pause(200); await clic("[data-cle='monter:desk-pc']"); await pause(100); await clic("#m-valider"); await over();
+check("another one can come first", JSON.stringify(await placed()) === '[{"model":"lfm3-1.7b","node":"desk-pc","fallback":true,"then":["old-phone"]}]', await placed());
+await show("order", 375, 812); await clic("[data-noeud=old-phone]"); await pause(250); await clic("[data-cle='regler:old-phone:llm']"); await pause(150); await clic("[data-cle='relais:old-phone:llm']"); await pause(200);
+check("the order fits a phone", await js("$('d-machine').scrollWidth <= $('d-machine').clientWidth && [...document.querySelectorAll('#m-ordre button')].every(b => b.getBoundingClientRect().height >= 40)"), await js("[...document.querySelectorAll('#m-ordre button')].map(b => b.getBoundingClientRect().height)"));
+await capture(`${BENCH}/order-375.png`, false); await ecran(1280, 900, false);
+
 // The page of a machine that works for another.
 await show("node");
 check("the other one is in the middle", /Main machine[^]*Living room board[^]*connected/.test(await card("centre")) && !/this machine/i.test(await card("centre")), await card("centre"));

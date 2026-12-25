@@ -134,7 +134,7 @@ await host.clic(away); await host.pause(200);
 check("and the dialog shows what was chosen", await host.js("document.querySelector('[name=m-repli]:checked').value === 'non'"), null);
 await host.capture(`${BENCH}/away.png`, false);
 await host.clic("[name=m-repli][value=oui]"); await host.clic("#m-valider"); await over(host);
-check("and on again", (await get("/placement")).assigned[0].fallback === true && await answers(STT_THERE), await toast(host));
+check("and on again", (await get("/placement")).assigned[0].fallback === true && await answers(STT_THERE), [await toast(host), await host.js("$('m-erreur').textContent")]);
 await host.ecran(390, 844, true); await host.pause(300);
 check("no sideways scrolling on a phone", await host.js("document.documentElement.scrollWidth <= innerWidth"), await host.js("[document.documentElement.scrollWidth, innerWidth]"));
 await host.capture(`${BENCH}/assigned-390.png`); await host.ecran(1280, 900, false);

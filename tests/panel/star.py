@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """A fake gateway with as many machines as a test wants, behind the real panel: for the star view.
 
-What it plays is chosen by GET /__show?<name>: alone, one, several, many, node, silent. It keeps what it is asked to
+What it plays is chosen by GET /__show?<name>: alone, one, several, many, order, node, silent. It keeps what it is asked to
 change (GET /__asked) and does it, so that a setting shows which machine it reached. The names are made up.
 """
 import copy
@@ -48,6 +48,10 @@ def show(mode):
                                {"model": "plamo-3-translate", "node": "study-pc", "fallback": True}])
     elif mode == "many":
         WORLD.update(nodes=many, assigned=[{"model": "cohere-transcribe-2.0-nano", "node": "machine-1", "fallback": True}])
+    elif mode == "order":  # three machines have the chat model, this one included
+        phone["capabilities"]["channels"]["llm"].update(loaded=False)
+        WORLD.update(nodes=[phone, node("desk-pc", "Desk PC", "windows", ["llm"]), away],
+                     assigned=[{"model": "lfm3-1.7b", "node": "old-phone", "fallback": True}])
     elif mode == "node":
         WORLD.update(host={"name": "Living room board", "address": "192.0.2.10", "status": "online", "error": None})
 

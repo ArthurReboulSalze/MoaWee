@@ -781,6 +781,10 @@ class Order(Encrypted):
         self.assertEqual(self.place({"model": "chat", "node": "desk", "then": ["phone"]})[1]["error"]["code"],
                          "model_not_found")
         self.assertEqual(self.host.ask("GET", "/moawee/v1/placement")[1]["assigned"], [order])
+        self.desk.models = [one for one in self.desk.models if one["id"] != "piper"]
+        until(lambda: "piper" not in self.nodes["desk"].models)
+        self.assertEqual(self.place(order)[0], 200)  # the next one lost the model: other choices still pass
+        self.assertEqual(self.who("en-us"), None)
         self.assertEqual(self.place({"model": "piper", "node": "phone", "fallback": False})[1]["assigned"],
                          [{"model": "piper", "node": "phone", "fallback": False}])
 

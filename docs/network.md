@@ -388,23 +388,35 @@ case is one small device carrying one model. An assigned model becomes the
 active model of its channel on that node and is kept `warm` there, through
 the route above: the node says no itself when it lacks the room, and then
 nothing changes. A node keeps one model per channel. A host that has the
-model too no longer serves it, except, with `fallback`, while the node is
-away. Without an assignment, a host serves by itself every model it has.
+model too no longer serves it, except, with `fallback`, when the node cannot.
+Without an assignment, a host serves by itself every model it has.
+
+**Several nodes may have the model**: `then` lists those that come next, in
+order, such as `"node": "pc", "then": ["phone"]`. The first one that is there
+answers, then the host if it has the model. Only the first one keeps the model
+in memory; the others load it when they are asked. A node that is removed
+leaves its place to the next. `then` needs `fallback`, and sent without it, the
+order chosen before is kept.
+
+**A voice asked for chooses too.** A request to speak that names a voice, or a
+language, goes to the first of them that has it. A node without it is passed
+over, and keeps the rest of its work: nothing failed there. With `fallback`
+off, the request is refused and the answer names the missing voice.
 
 **`fallback` is on unless the user turns it off** (the owner's decision of
-2026-12-23): while the node is away, any machine that has the model takes over,
-and with none the request is refused (`node_offline`). The panel asks when a
+2026-12-23): while the node is away, the next machine that has the model takes
+over, and with none the request is refused (`node_offline`). The panel asks when a
 model is assigned, and later under the channel's Settings. In
 `PUT /moawee/v1/placement`, a model sent without `fallback` keeps the choice it
 had, and gets `true` when it had none.
 
-Built so far: `assigned` and that `fallback`. A node that closes its lines is
+Built so far: `assigned`, `fallback` and `then`. A node that closes its lines is
 replaced at once; one that vanishes without a word (Wi-Fi lost) is replaced
 after 30 s. A request it had is done again without it, unless its answer had
 begun to reach the client. While it works on a request, a node gives a sign
 of life every 2 s instead of 10: after 8 s without one, a request that
 another machine can do is taken back. `suggested`, and choosing between
-several nodes, come with stage 3.
+nodes by their room or their speed, come with stage 3.
 
 **MoaWee only proposes**, for whatever the user has not assigned, and always
 shows it as a proposal. It reads each node's profile:
@@ -426,8 +438,8 @@ shows it as a proposal. It reads each node's profile:
 
 **Routing a request.** Candidates are `online` nodes that have the model.
 
-1. The node the model is assigned to (or proposed for).
-2. If it cannot answer and `fallback` is on: a node where the model is
+1. The node the model is assigned to (or proposed for), then those of `then`.
+2. If none can answer and `fallback` is on: the host, or a node where the model is
    already loaded, then one where it fits in free memory, then one where it
    fits after unloading what is neither `locked` nor in use.
 3. Between equals: the node this client last used for this model (a chat
@@ -533,7 +545,7 @@ Debian computer while the other three machines had the same model:
 | Back online | the next request goes to it, none was lost | the request that waited was answered, in 4 to 6 s |
 
 It was always the Pi that took over, never another node with the same
-model: choosing between nodes is still to be written.
+model: `then`, the order between nodes, was written after this trial.
 
 **A phone with its screen off.** From 19:12 on 22 December to 1:13 the next
 day, the Galaxy A70 tried a small connection to the router every 10 s, 2159

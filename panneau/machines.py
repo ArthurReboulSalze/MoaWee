@@ -13,7 +13,7 @@ The gateway keeps all of it: this file asks, relays, and puts it in the shape of
   PUT    /api/machines/<id>/channels/<channel>
                                      one of {"loaded"}, {"locked"}, {"warm"}, {"off"}, true or false, or {"model"}
   DELETE /api/machines/<id>          its key stops working
-  PUT    /api/placement              {"model", "node" or null[, "fallback"]}: who serves a model
+  PUT    /api/placement              {"model", "node" or null[, "fallback"][, "then"]}: who serves a model, who comes next
 Every change answers {"ok", "sortie"}, a refusal in the gateway's own words.
 
 Without a password on the page, whoever is at home can do all of this, as everything else here: the page
@@ -47,6 +47,10 @@ def table(value):
 
 def rows(value):
     return [one for one in value if isinstance(one, dict)] if isinstance(value, list) else []
+
+
+def texts(value):
+    return [one for one in value if isinstance(one, str)] if isinstance(value, list) else []
 
 
 def channels_kept(cards):
@@ -123,7 +127,8 @@ class Machines:
                 found.update(machines=[machine_read(node) for node in rows(nodes.get("nodes"))],
                              asking=[kept(one, "id", "name") for one in rows(nodes.get("asking"))],
                              detected=[kept(one, "id", "name", "address", "adoption") for one in rows(nodes.get("detected"))],
-                             assigned=[kept(one, "model", "node", "fallback") for one in rows(placement.get("assigned"))])
+                             assigned=[dict(kept(one, "model", "node", "fallback"), **({"then": texts(one["then"])} if one.get("then") else {}))
+                                       for one in rows(placement.get("assigned"))])
         except self.failures:
             return dict(found, status="absent", message=ABSENT)
         self.names = {one["id"]: one["name"] for one in found["machines"]}
@@ -218,10 +223,11 @@ class Machines:
 
     def place(self, data):
         model, node = data["model"], data.get("node")
-        chosen = {"fallback": data["fallback"]} if "fallback" in data else {}  # not said: the gateway decides
+        chosen = {key: data[key] for key in ("fallback", "then") if key in data}  # not said: the gateway decides
         if (not isinstance(model, str) or not (node is None or isinstance(node, str))
-                or not all(type(value) is bool for value in chosen.values())):
-            raise ValueError("expected: « model », « node » (or null), and « fallback » true or false if it is given")
+                or type(chosen.get("fallback", True)) is not bool or texts(chosen.get("then", [])) != chosen.get("then", [])):
+            raise ValueError("expected: « model », « node » (or null), « fallback » true or false and « then », a list of "
+                             "machines, if they are given")
         with self.lock:
             known = self.read()
             if known["status"] != "ok":
@@ -237,9 +243,9 @@ class Machines:
             _, refusal = self.relay("PUT", "/placement", {"assigned": assigned}, LOADING)
         if refusal:
             return refusal
-        if before and node == before["node"] and chosen:
+        if before and node == before["node"] and "fallback" in chosen:
             return {"ok": True, "sortie": f"While {self.names.get(node, node)} is away, "
-                                          + ("another machine takes over." if chosen["fallback"] else "requests for "
+                                          + ("the next machine that has the model takes over." if chosen["fallback"] else "requests for "
                                              f"{self.title(model)} are refused.")}
         return {"ok": True, "sortie": f"{self.title(model)} is served by "
                                       f"{'this machine again' if node is None else self.names.get(node, node)}."}

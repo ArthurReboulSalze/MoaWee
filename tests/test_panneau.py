@@ -118,6 +118,17 @@ class MachinesOfTheNetwork(unittest.TestCase):
             with self.assertRaises(ValueError):
                 self.machines.change("PUT", ["placement"], lambda: wrong)
 
+    def test_the_order_of_the_others_is_kept(self):
+        ear = {"model": "ear", "node": "pc", "fallback": True, "then": ["a70", 3]}
+        self.host([ear])
+        self.assertEqual(self.machines.read()["assigned"], [dict(ear, then=["a70"])])
+        give = {"model": "small", "node": "a70", "fallback": True, "then": ["pc"]}
+        self.machines.change("PUT", ["placement"], lambda: give)
+        self.assertEqual(self.sent[-1][2], {"assigned": [dict(ear, then=["a70"]), give]})
+        for wrong in ("pc", [1], None):
+            with self.assertRaises(ValueError):
+                self.machines.change("PUT", ["placement"], lambda: dict(give, then=wrong))
+
     def test_the_owner_decides_whether_a_password_is_needed(self):
         self.password = False  # said by the page, not imposed
         self.host([])

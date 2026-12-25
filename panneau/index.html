@@ -605,7 +605,7 @@ function afficherCanal(c, s, e) {
   const marque = !lies.length ? "" : lies.some(m => m.machine)
     ? "Models under another name are served by that program or machine: their memory is not this machine's."
     : "Models under a connection's name are served by another program: their memory is not MoaWee's.";
-  c.aide.textContent = confie ? `Served by ${confie.nom} now` + (confie.repli ? ", and here while it is away." : ": here, it is not used.") :
+  c.aide.textContent = confie ? `Served by ${confie.nom} now` + (confie.repli ? `${confie.apres}.` : ": here, it is not used.") :
     via ? `Served by ${via.titre}, ${autre(via)}: its memory is not ${aQui(via)}'s.` +
       (propres.length ? " Choose one of this machine's models to come back." : "")
     : !options.length ? "No model in the catalogue for this channel."

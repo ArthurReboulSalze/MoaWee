@@ -28,6 +28,7 @@ const TRAITS = {
   oeil: '<path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12z"/><circle cx="12" cy="12" r="2.8"/>',
   oeilbarre: '<path d="M4 4l16 16"/><path d="M9.9 5.8A8.6 8.6 0 0 1 12 5.5c6 0 9.5 6.5 9.5 6.5a17 17 0 0 1-2.9 3.7"/>' +
     '<path d="M6.3 7.4A16.5 16.5 0 0 0 2.5 12S6 18.5 12 18.5a8.7 8.7 0 0 0 4-1"/><path d="M10 10a2.8 2.8 0 0 0 4 4"/>',
+  haut: '<path d="M12 19V5"/><path d="M6 11l6-6 6 6"/>',
   chevron: '<path d="M9 6l6 6-6 6"/>',
   croix: '<path d="M6 6l12 12"/><path d="M18 6L6 18"/>',
   // The machines: the one the others are tied to, then what they are.
@@ -154,6 +155,9 @@ const STRUCTURE = `
         <small id="m-repli-qui"></small></span></label>
       <label class="option"><input type="radio" name="m-repli" value="non"><span><b>The request is refused</b>
         <small>No other machine loads the model.</small></span></label>
+    </fieldset>
+    <fieldset class="champ" id="m-ordre-l"><legend>Who answers: the first one that can</legend>
+      <ol class="ordre" id="m-ordre"></ol>
     </fieldset>
     <fieldset class="champ" id="m-accueil-l"><legend>Another MoaWee on your network may manage this machine</legend>
       <label class="option"><input type="radio" name="m-accueil" value="off"><span><b>Only with a code</b>
@@ -283,11 +287,29 @@ function monter(racine, hote) {
     if (hote.apres) hote.apres();
   }
 
-  // The model of a channel that another machine serves: {nom, repli, enligne}, or null.
+  // The machines a model was given to, in the order they are asked, and the one that answers now.
+  const ordreDe = un => [un.node, ...(un.then || [])].map(id => reseau.machines.find(m => m.id === id)).filter(Boolean);
+  const repondant = un => ordreDe(un).find(m => m.online) || ordreDe(un)[0];
+  const aLeModele = (m, modele) => m.channels.some(c => (c.own || []).includes(modele));
+  const jaiLeModele = modele => mesCanaux().some(([, s]) => s.modeles.some(m => m.id === modele && m.installed));
+
+  // Who takes over from the machine that serves a model, in a sentence.
+  function relais(un) {
+    if (!un.fallback) return "requests are refused";
+    const suite = ordreDe(un).slice(1).map(m => m.name);
+    if (jaiLeModele(un.model)) suite.push(hote.ici || "this machine");
+    else suite.push(...reseau.machines.filter(m => !ordreDe(un).includes(m) && aLeModele(m, un.model)).map(m => m.name));
+    return suite.length ? `${suite.join(", then ")} ${suite.length > 1 ? "take" : "takes"} over` : "no other machine has this model";
+  }
+
+  // The model of a channel that another machine serves: {nom, repli, enligne, apres}, or null.
   function confieDe(s) {
     const un = reseau && reseau.assigned.find(a => a.model === s.modele);
-    const la = un && reseau.machines.find(m => m.id === un.node);
-    return la ? {nom:la.name, repli:un.fallback, enligne:la.online} : null;
+    const la = un && repondant(un);
+    if (!la) return null;
+    const suite = ordreDe(un).slice(ordreDe(un).indexOf(la) + 1).map(m => m.name);
+    return {nom:la.name, repli:un.fallback, enligne:la.online,
+      apres:suite.length ? `, then by ${suite.join(", ")}, and here when none of them can` : ", and here while it is away"};
   }
 
   const mesCanaux = () => Object.entries((etat() || {}).canaux || {}).filter(([, s]) => sorte(s) !== "absent");
@@ -302,7 +324,14 @@ function monter(racine, hote) {
   // ---------------------------------------------------------------- the star
 
   const rang = Object.keys(VERBES);
-  const verbes = canaux => canaux.map(c => [rang.includes(c.id) ? rang.indexOf(c.id) : rang.length, VERBES[c.id] || c.name])
+  const ordinal = i => ["1st", "2nd", "3rd"][i - 1] || `${i}th`;
+  // The place of a machine in the order of a model: 2 for the first one to take over, 0 when it is not in it.
+  const rangDe = (m, modele) => {
+    const un = reseau.assigned.find(a => a.model === modele);
+    return un ? ordreDe(un).findIndex(x => x.id === m.id) + 1 : 0;
+  };
+  const verbes = canaux => canaux.map(c => [rang.includes(c.id) ? rang.indexOf(c.id) : rang.length,
+    (VERBES[c.id] || c.name) + (c.rang ? ` (${ordinal(c.rang)} in line)` : "")])
     .sort((a, b) => a[0] - b[0]).map(c => c[1]);
   const delai = m => m.rtt_ms === null ? "" : ` · ${n(Math.max(1, Math.round(m.rtt_ms)))} ms`;
   const dernierSigne = m => m.last_seen_s === null ? "not heard since the main machine started" : `last heard ${depuis(m.last_seen_s)} ago`;
@@ -330,11 +359,11 @@ function monter(racine, hote) {
         autour:[{...moi_, cle:"ici", ici:true, sert:null, peut:[...moi_.sert, ...moi_.peut], etat:bien ? "connected" : "not connected", classe:bien ? "enligne" : "absente"}]};
     }
     const autour = reseau.machines.map(m => {
-      const assignes = m.channels.filter(c => !c.off && reseau.assigned.some(a => a.node === m.id && a.model === c.model));
+      const assignes = m.channels.filter(c => !c.off && reseau.assigned.some(a => a.model === c.model && (a.node === m.id || repondant(a) === m)));
       return {cle:m.id, nom:m.name, icone:FORMES[m.os] || "boite", etat:m.online ? "online" + delai(m) : `away · ${dernierSigne(m)}`,
         classe:m.online ? "enligne" : "absente", occupee:m.online && m.requests > 0,
         memoire:m.memory_mb === null || m.memory_free_mb === null ? null : [m.memory_free_mb, m.memory_mb],
-        sert:verbes(assignes), peut:verbes(m.channels.filter(c => !c.off && !assignes.includes(c)))};
+        sert:verbes(assignes), peut:verbes(m.channels.filter(c => !c.off && !assignes.includes(c)).map(c => ({...c, rang:rangDe(m, c.model)})))};
     });
     for (const a of reseau.asking)
       autour.push({cle:"demande:" + a.id, nom:a.name || "A machine", icone:"boite", etat:"asks to join", classe:"trouvee",
@@ -488,13 +517,32 @@ function monter(racine, hote) {
     $("m-repli-titre").textContent = o.repli || "";
     document.querySelectorAll("[name=m-repli]").forEach(r => { r.checked = r.value === (o.garde === false ? "non" : "oui"); });
     $("m-repli-qui").textContent = o.qui || "";
+    let rangs = o.ordre || [];
+    const ordonner = () => {
+      $("m-ordre-l").hidden = !rangs.length || document.querySelector("[name=m-repli][value=non]").checked;
+      const ici = rangs.findIndex(r => r.ici);
+      $("m-ordre").replaceChildren(...rangs.map((r, i) => {
+        const vain = ici >= 0 && i > ici, monter = outil("haut", "", {"data-cle":`monter:${r.id}`, "aria-label":`Ask ${r.nom} sooner`}, () => {
+          rangs = rangs.map((un, k) => k === i - 1 ? r : k === i ? rangs[i - 1] : un);
+          ordonner();
+          const la = [...$("m-ordre").querySelectorAll("button")];
+          (la.find(b => b.dataset.cle === `monter:${r.id}` && !b.disabled) || la.find(b => !b.disabled) || $("m-valider")).focus();
+        });
+        monter.disabled = !i || r.ici && i === 1;  // for this machine to come first, the model is taken back
+        return el("li", vain ? {class:"inutile"} : {}, el("span", {class:"rang", text:vain ? "–" : String(i + 1)}),
+          el("span", {class:"nom"}, el("b", {text:r.nom}), el("small", {text:!i ? "keeps the model in memory" : r.ici ? "answers when those above cannot"
+            : vain ? `never asked: ${rangs[ici].nom} answers before` : "loads the model when it is needed"})), monter);
+      }));
+    };
+    ordonner();
+    document.querySelectorAll("[name=m-repli]").forEach(r => { r.onchange = ordonner; });
     $("m-valider").textContent = o.valider;
     $("m-erreur").hidden = true;
     $("m-form").onsubmit = ev => {
       ev.preventDefault();
       const repli = document.querySelector("[name=m-repli]:checked");
       faire({code:$("m-code").value.trim(), adresse:$("m-adresse").value.trim(), nom:$("m-nom").value.trim(),
-        repli:repli && repli.value === "oui", passe:$("m-passe").value, accueil:$("m-form").elements["m-accueil"].value});
+        repli:repli && repli.value === "oui", ordre:rangs, passe:$("m-passe").value, accueil:$("m-form").elements["m-accueil"].value});
     };
     $("d-machine").showModal();
   }
@@ -562,14 +610,23 @@ function monter(racine, hote) {
   }
 
   function confier(m, canal) {
-    const nom = nomDuModele(canal.model), ici = mesCanaux().some(([, s]) => s.modeles.some(x => x.id === canal.model && x.installed));
+    const nom = nomDuModele(canal.model), ici = jaiLeModele(canal.model);
     const avant = reseau.assigned.find(a => a.model === canal.model), deja = !!avant && avant.node === m.id;
-    ouvrirMachine({titre:`${nom} on ${m.name}`, valider:deja ? "Save" : "Use it there",
+    // This machine always answers when it has the model: those under it in the list are never asked.
+    // Told apart by their id: a reading made since the button was drawn gave new objects.
+    const suite = avant ? ordreDe(avant).filter(x => x.id !== m.id) : [];
+    const autres = reseau.machines.filter(x => x.id !== m.id && !suite.includes(x) && aLeModele(x, canal.model));
+    const range = x => ({id:x.id, nom:x.name}), moi_ = {id:"", ici:true, nom:majuscule(hote.ici || "this machine")};
+    ouvrirMachine({titre:`${nom} on ${m.name}`, ...(suite.length || autres.length ? {ordre:[m, ...suite].map(range).concat(ici ? [moi_] : [], autres.map(range))} : {}), valider:deja ? "Save" : "Use it there",
       aide:deja ? `${m.name} serves ${nom}.` : `${m.name} loads ${nom} and keeps it in memory.` + (ici ? " This machine stops using its own." : ""),
       repli:`When ${m.name} is away`, garde:avant ? avant.fallback : true,
-      qui:ici ? "This one: nothing is lost, and its own model is loaded when that happens."
+      qui:suite.length || autres.length ? "In the order below: nothing is lost." : ici ? "This one: nothing is lost, and its own model is loaded when that happens."
         : "One that has this model, if there is one. This machine does not have it."},
-      donne => envoyerMachine("PUT", "/api/placement", {model:canal.model, node:m.id, fallback:donne.repli}));
+      donne => {
+        const fin = donne.ordre.findIndex(r => r.ici), ordre = donne.ordre.slice(0, fin < 0 ? undefined : fin).map(r => r.id);
+        envoyerMachine("PUT", "/api/placement", {model:canal.model, node:donne.repli && ordre[0] || m.id, fallback:donne.repli,
+          ...(donne.repli && ordre.length ? {then:ordre.slice(1)} : {})});
+      });
   }
 
   // ---------------------------------------------------------------- the settings of a machine
@@ -627,10 +684,10 @@ function monter(racine, hote) {
         presse:canal.off, corps:{off:!canal.off}, raison:muet || (canal.off ? "" : verrou),
         bulle:canal.off ? "Closed: it holds no memory and serves nothing. Click to open it." : "Unload it, and send it nothing until you open it again."})));
     if (un) boite.append(el("div", {class:"ligne"},
-      el("p", {class:"doux", text:`While ${m.name} is away, ` + (un.fallback ? "another machine takes over." : "requests are refused.")}),
+      el("p", {class:"doux", text:`While ${m.name} is away, ${relais(un)}.`}),
       outil("crayon", "Change", {"data-cle":`relais:${m.id}:${canal.id}`,
         "aria-label":`Change what happens to ${canal.name} while ${m.name} is away`}, () => confier(m, canal))));
-    if (canal.off && un) boite.append(el("p", {class:"doux", text:un.fallback ? `Another machine that has this model does the work meanwhile.`
+    if (canal.off && un) boite.append(el("p", {class:"doux", text:un.fallback ? `Meanwhile, ${relais(un)}.`
       : `Requests for ${nomDuModele(canal.model)} are refused meanwhile: open it, or take it back.`}));
     return boite;
   }
@@ -670,7 +727,7 @@ function monter(racine, hote) {
       return ligneCanal(m, {...canal, active:canal.model, choices:canal.own.map(id => ({value:id, text:nomDuModele(id)}))},
         // Its machine says what it holds every 10 s: just after the choice, nothing is claimed.
         [canal.past ? "" : canal.off ? "closed" : canal.loaded ? "in memory" : un ? "" : "not loaded", canal.locked ? "locked" : "", canal.warm ? "kept warm" : "",
-          mesureDite(canal.measured).replace(" here", ""), un ? (un.fallback ? "another machine takes over while it is away" : "refused while it is away") : ""],
+          mesureDite(canal.measured).replace(" here", ""), un ? `while it is away, ${relais(un)}` : rangDe(m, canal.model) ? `${ordinal(rangDe(m, canal.model))} in line` : ""],
         plus => [...(un && m.online ? [el("span", {class:"puce", text:"in use"})] : []), plus, bouton], un);
     });
     return fiche(m, quoi, m.online ? "repond" : "muet", m.online ? "online" + delai(m) : "away",
@@ -691,7 +748,7 @@ function monter(racine, hote) {
     const e = etat(), m = {ici:true, id:"ici", name:monNom(), online:true}, s = (e || {}).systeme || {};
     const lignes = canauxIci().map(canal => {
       const confie = canal.via ? null : confieDe({modele:canal.model});
-      return ligneCanal(m, canal, [confie ? `served by ${confie.nom} now` + (confie.repli ? ", and here while it is away" : "") : "",
+      return ligneCanal(m, canal, [confie ? `served by ${confie.nom} now` + (confie.repli ? confie.apres : "") : "",
         canal.off ? "closed" : canal.connected ? "served through a connection" : canal.loaded ? "in memory" : "not loaded",
         canal.locked ? "locked" : "", canal.warm ? "kept warm" : "", canal.measured ? mesureDite(canal.measured).replace(" here", "") : ""],
         plus => [plus, ...(confie ? [outil("relance", "Take it back", {"data-cle":`reprendre:${canal.id}`, "aria-label":`Take ${nomDuModele(canal.model)} back from ${confie.nom}`},
