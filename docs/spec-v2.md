@@ -217,7 +217,7 @@ OpenAI's shape plus:
 | `exclusive` | on this machine it only fits alone |
 | `locked`, `warm` | the state of the channel it is the active model of (see below) |
 | `languages` | languages it handles, when the list is closed |
-| `voices` | for `tts`: the voices that are on the machine, and their language. Asking for another one of the catalogue gives `service_unavailable` (503) |
+| `voices` | for `tts`: the voices that are on the machine, and their language. Asking for another one of the catalogue gives `service_unavailable` (503). A language is read by its default voice, or by another one of that language when the machine does not have it |
 
 Version 1 fields stay, with the same values: `role`, `memoire_mo`, `lourd`.
 The channel entries of version 1 (`transcription`, `voix`) stay in the list.

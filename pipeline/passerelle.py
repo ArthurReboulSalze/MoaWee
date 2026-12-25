@@ -375,24 +375,37 @@ def ailleurs():
     return reseau().elsewhere(connexions())
 
 
-def connecte(canal, nom=None):
+def connecte(canal, nom=None, voix="", langue=""):
     """(connection, its model's name) when another program serves the channel; None: the machine's own.
     It is the connected model made the channel's active model (`nom`, or the one the state file keeps),
     or, on a machine that has no model of its own for the channel, the first one a connection gives.
-    Nothing of the machine's own is started, stopped, locked or kept warm for such a channel."""
+    Nothing of the machine's own is started, stopped, locked or kept warm for such a channel.
+    `voix`, `langue`: what a text to read asks for, as voix_voulue() gives it. Machines without it are
+    passed over."""
     relies = ailleurs()
     if not relies.all():
         return None
-    choisi = relies.find(etats()[canal].get("model", "") if nom is None else nom)
+    choisi = relies.find(etats()[canal].get("model", "") if nom is None else nom, voix, langue)
     if choisi and canal in relies.channels_of(*choisi):
         return choisi
-    ici = modele_actif(canal)
-    if ici in MODELES and installe(ici) and reseau().placed(ici):
-        return reseau().placed(ici)  # this machine has it too: the user put it on a node
+    ici = voix and modele_de_voix(voix) or modele_actif(canal)
+    place = reseau().placed(ici, voix, langue) if ici in MODELES and installe(ici) else None
+    if place:
+        return place  # this machine has it too: the user put it on a node
     if any(canal in m["channels"] and installe(modele) for modele, m in MODELES.items()):
         return None
     offerts = sorted(relies.listed(canal), key=lambda offert: not offert[1]["loaded"])  # in memory first
-    return (offerts[0][0], offerts[0][1]["id"]) if offerts else None
+    lies = [(connexion, fiche["id"]) for connexion, fiche, _ in offerts]
+    if voix or langue:  # each model is offered once, by one of the nodes that have it: another may have the voice
+        lies = [lie[0].get("node") and relies.find(lie[1], voix, langue) or lie for lie in lies]
+        lies.sort(key=lambda lie: not parle(lie, voix, langue))
+    return lies[0] if lies else None
+
+
+def parle(lie, voix, langue):
+    """Can what connecte() found read this? A connected program has its own voices: it is not judged."""
+    noeud = reseau().host.nodes.get(lie[0]["id"]) if lie[0].get("node") else None
+    return not noeud or network.speaks(noeud.models.get(lie[1], {}), voix, langue)
 
 
 def ferme(canal):
@@ -407,11 +420,11 @@ def ouvert(canal):
                                          "page opens it")
 
 
-def servi(canal):
+def servi(canal, voix="", langue=""):
     """connecte(), for a request. On a machine that has no model of its own for the channel, a node that
     is away is the reason to give, not the files this machine lacks."""
     ouvert(canal)
-    lie = connecte(canal)
+    lie = connecte(canal, None, voix, langue)
     if not lie and not any(canal in m["channels"] and installe(modele) for modele, m in MODELES.items()):
         reseau().absent(canal)
     return lie
@@ -537,15 +550,19 @@ def entendre_par(lie, audio, nom, langue, clean):
 
 def refaire(etape, encore=lambda: True):
     """Runs one step of a longer work. When a node failed it, and another machine may do its work, the step
-    alone is done again: what was done before it stays, and may be at the client's already. `encore`: can
-    it still be, or did the client receive a part of its answer?"""
-    try:
-        return etape()
-    except connections.Error as erreur:
-        if not encore() or not reseau().replaced(erreur):
-            raise
-        print(f"network: {erreur.message}: this step is done again without it", flush=True)
-        return etape()
+    alone is done again: what was done before it stays, and may be at the client's already. The machines are
+    tried in turn, until one of them fails a second time. `encore`: can the step still be done again, or
+    did the client receive a part of its answer?"""
+    vus = set()
+    while True:
+        try:
+            return etape()
+        except connections.Error as erreur:
+            noeud = getattr(erreur, "node", None)
+            if noeud in vus or not encore() or not reseau().replaced(erreur):
+                raise
+            vus.add(noeud)
+            print(f"network: {erreur.message}: done again without it", flush=True)
 
 
 def oreille(modele, langue, clean):
@@ -632,7 +649,7 @@ def video_openai(travail):
 def prononcer(texte, voix="", langue=""):
     """The step of /v1/pipeline that speaks, in Ogg/Opus: the tts channel's active model. The voice is as
     the client gave it: only this machine's own is looked for among the voices of the catalogue."""
-    lie = servi("tts")
+    lie = servi("tts", *voix_voulue(voix, langue))
     if not lie:
         return synthetiser(texte, "opus", *voix_et_langue(voix, langue))
     corps = {"model": lie[1], "input": texte, "response_format": "opus",
@@ -657,7 +674,7 @@ def _transcrire(audio, langue, clean):
 
 
 def synthetiser(texte, fmt, voix="", langue="", vitesse=1.0):
-    voix_presente(voix, langue)
+    voix, langue = voix_presente(voix, langue)
     with utiliser("voix"):
         return _synthetiser(texte, fmt, voix, langue, vitesse)
 
@@ -898,14 +915,37 @@ def voix_presentes(nom):
     return {une: v for une, v in voix.items() if ici.joinpath(v["file"] + ".onnx").is_file()}
 
 
+def modele_de_voix(voix):
+    """The model a voice belongs to: the voice server picks its engine from the voice it is asked for."""
+    return next((nom for nom, m in MODELES.items() if voix in m.get("voices", {})), None)
+
+
+def voix_de_langue(noms, langue):
+    """The voice of these models that reads a language here: the default one, or another one when this
+    machine does not have it. None: it has no voice for this language."""
+    presentes = {voix: v for nom in noms for voix, v in voix_presentes(nom).items()}
+    for nom in noms:
+        if MODELES[nom].get("default_voices", {}).get(langue) in presentes:
+            return MODELES[nom]["default_voices"][langue]
+    return next((voix for voix, v in presentes.items() if v["language"] == langue), None)
+
+
 def voix_presente(voix, langue):
-    """Raises, before anything is loaded, when a machine has some voices but not the one a request needs.
-    For a host this is work that was not done, not a refusal: another machine may have the voice."""
-    voix = voix or next((m["default_voices"][langue] for m in MODELES.values()
-                         if langue in m.get("default_voices", {})), "")
-    nom = next((nom for nom, m in MODELES.items() if voix in m.get("voices", {})), None)
+    """(voice, language) to ask the voice server for. Raises, before anything is loaded, when a machine has
+    some voices but not the one a request needs. For a host this is work that was not done, not a refusal:
+    another machine may have the voice."""
+    if not voix and langue:
+        defaut = next((m["default_voices"][langue] for m in MODELES.values()
+                       if langue in m.get("default_voices", {})), "")
+        ici = voix_de_langue([nom for nom, m in MODELES.items() if m.get("voices")], langue)
+        if ici and ici != defaut:
+            return ici, ""  # the voice server would look for its default one
+        voix_presente(defaut, "")
+        return voix, langue
+    nom = modele_de_voix(voix)
     if nom and voix_presentes(nom) and voix not in voix_presentes(nom):
         raise Erreur(503, "service_unavailable", f"{CANAUX['tts']['name']}: the voice « {voix} » is not on the machine")
+    return voix, langue
 
 
 def modele_du_service(canal):
@@ -913,8 +953,7 @@ def modele_du_service(canal):
     if PILOTE and canal == "llm":
         return nom_du_fichier(fichier_discussion())  # None: a file the catalogue does not know
     if PILOTE and canal == "tts":
-        voix = voix_reglee()
-        return next((nom for nom, m in MODELES.items() if voix in m.get("voices", {})), CANAUX[canal]["default"])
+        return modele_de_voix(voix_reglee()) or CANAUX[canal]["default"]
     return CANAUX[canal]["default"]
 
 
@@ -1629,23 +1668,24 @@ def modele_de(modele, attendu):
     return role, langue, fichier
 
 
-def relie(modele, attendu):
+def relie(modele, attendu, voix="", langue=""):
     """relie_a(), for a request: a channel that its owner closed is refused here, by any name."""
-    lie = relie_a(modele, attendu)
+    lie = relie_a(modele, attendu, voix, langue)
     if any(ferme(canal) for canal in CANAUX):
         ouvert(CANAL[lie[2] if lie else modele_de(modele, attendu)[0]])
     return lie
 
 
-def relie_a(modele, attendu):
+def relie_a(modele, attendu, voix="", langue=""):
     """What another program serves of a request, as (connection, its model's name, role, language):
-    « model » names a connected model, or a channel whose active model is one. None: the machine's own."""
+    « model » names a connected model, or a channel whose active model is one. None: the machine's own.
+    `voix`, `langue`: see connecte()."""
     relies = ailleurs()
     if not relies.all() and MOTEURS:
         return None
     nom = str(modele or "").strip()
     ici = nom.lower() in MODELES and installe(nom.lower())  # a catalogue model may be on a node only
-    trouve = None if ici else relies.find(nom)
+    trouve = None if ici else relies.find(nom, voix, langue)
     if trouve:
         permis = ("llm", "translation") if attendu == "discussion" else (CANAL[attendu],)
         if not set(permis) & set(relies.channels_of(*trouve)):
@@ -1655,11 +1695,14 @@ def relie_a(modele, attendu):
         if not relies.lists(*trouve):
             raise Erreur(404, "model_not_found", f"{trouve[0]['name']} has no model « {trouve[1]} »")
         return (*trouve, attendu, "")
-    role, langue, _ = modele_de(modele, attendu)
+    role, cible, _ = modele_de(modele, attendu)
     nomme_ici = nom.lower().partition(":")[0]
-    lie = reseau().placed(nomme_ici) if nomme_ici in MODELES else servi(CANAL[role])
+    if nomme_ici in MODELES:
+        lie = reseau().placed(nomme_ici, voix, langue)
+    else:
+        lie = servi(CANAL[role], voix, langue)
     if lie:
-        return (*lie, role, langue)
+        return (*lie, role, cible)
     if not MOTEURS:
         raise Erreur(503, "service_unavailable", f"nothing serves {CANAUX[CANAL[role]]['name']} on this machine: "
                      "connect a program to it from the administration page")
@@ -1698,14 +1741,20 @@ def langue_traduction(langue, modele=None):
     return langue
 
 
-def voix_et_langue(voix, langue):
-    """Choisit entre un nom de voix et la voix d'une langue, sans repli muet sur le français."""
+def voix_voulue(voix, langue):
+    """What a request asks for: a voice, or else a language (« fr » for « fr-FR »), or neither. The names of
+    OpenAI's voices are none of ours."""
     if voix and voix.lower() not in VOIX_OPENAI:
         return voix, ""
-    langue = (langue or "").strip().lower().split("-")[0]
+    return "", (langue or "").strip().lower().split("-")[0]
+
+
+def voix_et_langue(voix, langue):
+    """Choisit entre un nom de voix et la voix d'une langue, sans repli muet sur le français."""
+    voix, langue = voix_voulue(voix, langue)
     if langue and langue not in LANGUES_VOIX:
         raise Erreur(400, "unsupported_language", f"no voice speaks « {langue} »")
-    return "", langue
+    return voix, langue
 
 
 def voix_du_modele(nom, voix, langue):
@@ -1717,7 +1766,7 @@ def voix_du_modele(nom, voix, langue):
             raise Erreur(400, "voice_not_found", f"model « {nom} » has no voice « {voix} »")
         return voix, ""
     if langue:
-        voix = modele.get("default_voices", {}).get(langue) or next(
+        voix = voix_de_langue([nom], langue) or modele.get("default_voices", {}).get(langue) or next(
             (v for v, d in modele["voices"].items() if d["language"] == langue), None)
         if not voix:
             raise Erreur(400, "unsupported_language", f"model « {nom} » has no voice for « {langue} »")
@@ -2051,14 +2100,12 @@ class Handler(BaseHTTPRequestHandler):
                 route = routes.get(chemin) or reseau().route(self.command, chemin)
                 if not route:
                     raise Erreur(404, "not_found", "unknown path")
-                try:
-                    route(self)
-                except connections.Error as erreur:  # a node vanished: this machine does its work, if told so
-                    if self.commence or chemin not in routes or not reseau().replaced(erreur):
-                        raise
-                    print(f"network: {erreur.message}: done again without it", flush=True)
+
+                def servir():
                     self.partiel = {}
                     route(self)
+                # A node vanished: another machine does its work, if told so.
+                refaire(servir, lambda: not self.commence and chemin in routes)
             except (connections.Error, ConnectionError):
                 raise
             except Exception as erreur:  # une demande inattendue ne doit pas tuer la passerelle
@@ -2264,7 +2311,9 @@ class Handler(BaseHTTPRequestHandler):
 
     def parler(self):
         donnees = self.json()
-        lie = relie(donnees.get("model"), "voix")
+        voix = donnees.get("voice")
+        voulue = voix if isinstance(voix, str) else "", str(donnees.get("lang") or "")
+        lie = relie(donnees.get("model"), "voix", *voix_voulue(*voulue))
         if not lie:
             modele_de(donnees.get("model"), "voix")
         texte = str(donnees.get("input") or "").strip()
@@ -2281,8 +2330,7 @@ class Handler(BaseHTTPRequestHandler):
             vitesse = float(donnees.get("speed") or 1.0)
         except (TypeError, ValueError):
             raise Erreur(400, "invalid_body", "« speed » is not a number") from None
-        voix = donnees.get("voice")
-        choix = voix_et_langue(voix if isinstance(voix, str) else "", str(donnees.get("lang") or ""))
+        choix = voix_et_langue(*voulue)
         nom = str(donnees.get("model") or "").strip().lower()
         if nom in MODELES:
             choix = voix_du_modele(nom, *choix)

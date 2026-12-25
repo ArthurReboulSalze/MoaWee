@@ -1611,6 +1611,75 @@ class Gateways(Encrypted):
                     self.assertEqual([one for one in calls if one[1] in steps[:steps.index(engine)]],
                                      [("node", role) for role in steps[:steps.index(engine)]])
 
+    def three(self, **host):
+        """A host, a phone that reads French only and a desk that reads English too. Returns the engines
+        that fail, by machine, and what each one was asked to read."""
+        failing, calls = set(), []
+
+        def machine(name):
+            def make(role):
+                class Engine(faux_service(role)):
+                    def do_POST(self):
+                        if role == "voix":
+                            calls.append(name)
+                            if name in failing:
+                                self.rfile.read(int(self.headers["Content-Length"]))
+                                return self.rendre(500, {"error": "the synthesis failed"})
+                        super().do_POST()
+                return Engine
+            return make
+
+        def catalogue(name, *languages):
+            whole = json.loads((RACINE / "catalogue" / "models.json").read_text(encoding="utf-8"))
+            piper = whole["models"]["piper"]
+            piper["voices"] = {voice: one for voice, one in piper["voices"].items() if one["language"] in languages}
+            piper["default_voices"] = {one: voice for one, voice in piper["default_voices"].items() if one in languages}
+            path = self.folder / f"{name}.json"
+            path.write_text(json.dumps(whole), encoding="utf-8")
+            return str(path)
+
+        self.ports, self.tls_port = {}, free_port()
+        self.gateway("host", **host or self.engines(machine("host")))
+        for name, *languages in (("phone", "fr"), ("desk", "fr", "en")):
+            self.gateway(name, **self.engines(machine(name)), MOAWEE_CATALOGUE=catalogue(name, *languages))
+            code = self.command("host", "code", name)[1].splitlines()[0]
+            self.assertEqual(self.command(name, "join", code, f"127.0.0.1:{self.tls_port}")[0], 0)
+            until(lambda: f"{name}: online" in self.command("host", "status")[1])
+        return failing, calls
+
+    def read_by(self, calls, **asked):
+        calls.clear()
+        status, said = self.ask("host", "POST", "/v1/audio/speech", {"model": "tts", "input": "x", **asked})
+        self.assertEqual(status, 200, said)
+        return calls[:]
+
+    def test_the_voice_chooses_the_machine_and_each_one_is_tried(self):
+        failing, calls = self.three()
+        put = {"assigned": [{"model": "piper", "node": "phone", "fallback": True, "then": ["desk"]}]}
+        status, said = self.ask("host", "PUT", "/moawee/v1/placement", put)
+        self.assertEqual(status, 200, said)
+        for who, asked in (("phone", {}), ("phone", {"lang": "fr-FR", "voice": "alloy"}), ("desk", {"lang": "en"}),
+                           ("desk", {"voice": "en-us"}), ("desk", {"model": "piper", "lang": "en"}),
+                           ("host", {"lang": "ja"}), ("phone", {"voice": "siwis"})):
+            self.assertEqual(self.read_by(calls, **asked), [who], asked)
+        for language, who in (("en", "desk"), ("fr", "phone")):  # passed over, the phone keeps its other work
+            calls.clear()
+            body, mime = formulaire(text="Salut.", language=language, speak="1")
+            self.assertEqual(self.ask("host", "POST", "/v1/pipeline", body, mime)[0], 200)
+            self.assertEqual(calls, [who])
+
+        failing.update(("phone", "desk"))
+        self.assertEqual(self.read_by(calls, lang="fr"), ["phone", "desk", "host"])
+        for name in ("phone", "desk"):  # a change makes them give a sign of life
+            self.ask(name, "PUT", "/moawee/v1/channels/llm", {"locked": False})
+            self.ask(name, "PUT", "/moawee/v1/channels/llm", {"locked": True})
+        until(lambda: self.read_by(calls, lang="fr")[:2] == ["phone", "desk"])
+
+    def test_a_host_without_a_voice_model_asks_the_node_that_has_the_voice(self):
+        _, calls = self.three(MOAWEE_HOME=str(self.folder / "nothing"), MOAWEE_PILOTE="1", MOAWEE_LAUNCHER="own")
+        for asked in ({"lang": "en"}, {"voice": "en-us"}, {"model": "piper", "lang": "en"}):
+            self.assertEqual(self.read_by(calls, **asked), ["desk"], asked)
+
     def test_an_empty_host_says_that_its_node_is_away(self):
         """It has no model at all, everything is on the node. Both stop, and the host starts first."""
         self.ports, self.tls_port = {}, free_port()

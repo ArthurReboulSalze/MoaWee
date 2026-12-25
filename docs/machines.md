@@ -50,11 +50,16 @@ the rest of the network by itself. **Remove**, on the main machine, or
 
 ## When a machine is away
 
-The main machine does the work itself when it has the same model, unless you
-turn that off when you hand the model over, or later under Settings: requests
-are then refused instead. A machine that says it is leaving is replaced at once; one that
-vanishes, after up to 30 seconds. A text already being written cannot be
-resumed, and the program is told so.
+Several machines may have the same model: they are asked in the order you chose.
+When none of them can answer, the main machine does the work itself if it has
+the model, unless you turn that off when you hand the model over, or later under
+Settings: requests are then refused instead. A machine that says it is leaving
+is replaced at once; one that vanishes, after up to 30 seconds. A text already
+being written cannot be resumed, and the program is told so.
+
+A voice chooses the machine too. One that does not have the voice asked for, or
+none for the language, is passed over: the next one reads the text, and the first
+keeps its other work.
 
 If the **main** machine stops, everything stops, even if the others are fine.
 Make it the most reliable one, on a cable if you can.
@@ -67,7 +72,7 @@ Make it the most reliable one, on a cable if you can.
 | An Orange Pi with a Windows PC | on 23 December 2026: the PC taken and managed from the Orange Pi, with its password |
 | Four machines at once: an Orange Pi with a Galaxy A70, a Windows PC and a Debian computer | on 25 December 2026: one job each, then one request that crossed all four; a machine killed or frozen on purpose, and the Orange Pi did its work |
 | A phone that changes network | on 25 December 2026: the Galaxy A70 changed Wi-Fi, so address, three times; it served speech from its new address after the first change, and was online again after the third. How long it was away was not measured |
-| A third machine taking over, instead of the main one | not seen |
+| A third machine taking over, instead of the main one | in the automatic tests only, with fake engines |
 | A phone asleep for hours | not tried |
 
 Figures: [Performance](performance.md#several-machines).

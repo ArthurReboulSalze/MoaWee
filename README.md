@@ -72,7 +72,8 @@ interesting.
 Give dictation to one board, translation to the old phone in the drawer, chat to
 the computer that has the memory for it. Your apps still know a single address:
 the main machine passes each request to the right specialist. If one goes away,
-the main machine takes over, when it has the same model.
+the next machine you chose takes over, or the main one, when it has the same
+model.
 
 ```mermaid
 flowchart LR

@@ -862,6 +862,19 @@ class Passerelle(unittest.TestCase):
         self.assertEqual((reponse.status, json.loads(corps)["text"]), (503, "Salut."))
         self.assertEqual((RECU, commandes), ([], []))  # the engine was not even asked
 
+    def test_another_voice_of_the_language_reads_when_the_default_one_is_missing(self):
+        _, chat = self.piloter()
+        self.installer(chat.parent / "piper" / "voix" / "fr_FR-siwis-medium.onnx")
+        for asked in ({"model": "tts", "lang": "fr"}, {"model": "tts", "lang": "fr-FR", "voice": "alloy"},
+                      {"model": "piper", "lang": "fr"}):
+            RECU.clear()
+            self.assertEqual(self.json("/v1/audio/speech", dict(asked, input="x"))[0].status, 200)
+            self.assertEqual([one[2].get("voice") for one in RECU if one[0] == "voix"], ["siwis"], asked)
+        self.assertEqual(self.form("/v1/pipeline", text="Salut.", language="fr", speak="1")[0].status, 200)
+        # A voice asked for by its name is never replaced by another one.
+        self.erreur(self.json("/v1/audio/speech", {"model": "tts", "input": "x", "voice": "jessica"}), 503,
+                    "service_unavailable")
+
     def test_a_step_is_done_again_once_and_never_after_the_client_got_a_part_of_it(self):
         def step():
             tries.append(1)
@@ -872,6 +885,24 @@ class Passerelle(unittest.TestCase):
             with mock.patch.object(passerelle.reseau(), "replaced", return_value=replaced), \
                     self.assertRaises(passerelle.connections.Error):
                 passerelle.refaire(step, lambda: still)
+            self.assertEqual(len(tries), times)
+
+    def test_every_machine_is_tried_once(self):
+        def step():
+            tries.append(1)
+            if len(tries) > len(names):
+                return "done"
+            error = passerelle.connections.Error(502, "node_lost", "stopped answering")
+            error.node = names[len(tries) - 1]
+            raise error
+
+        for names, times in ((("phone", "desk", "pi"), 4), (("phone", "desk", "phone", "pi"), 3)):
+            tries = []
+            with mock.patch.object(passerelle.reseau(), "replaced", return_value=True):
+                if times > len(names):
+                    self.assertEqual(passerelle.refaire(step), "done")
+                else:  # it came back meanwhile, and failed again: this could last for ever
+                    self.assertRaises(passerelle.connections.Error, passerelle.refaire, step)
             self.assertEqual(len(tries), times)
 
     def test_translation_channel_unloads_the_chat_model(self):
