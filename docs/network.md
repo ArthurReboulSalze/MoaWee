@@ -279,8 +279,11 @@ nowhere and nothing tells either end so.
   is not enough. Outside the local network nobody can answer: the host needs
   a fixed address or a name.
 
-Both were tried on one PC, with connections that stop without a word; not
-yet with a phone that changes network.
+Both were tried on one PC, with connections that stop without a word. On
+25 December 2026 the Galaxy A70 changed Wi-Fi network by itself three times,
+and so address, while MoaWee ran on it. After the first change it served
+speech again from its new address, and after the third it was online again,
+with nothing done on either machine. How long it was cut off was not measured.
 
 ### A host without any model
 
@@ -513,8 +516,8 @@ through the Pi, with the same short sentences; medians of 8:
   1.4 to 1.5 s with one machine for each (3 tries of each).
 - **A chain** waits for one step before the next, so it gains little or
   loses. Transcribe, translate and say: 4.2 to 4.4 s on the Pi alone; with
-  the three steps on three machines, 5.3 to 7.0 s while the PC was busy and
-  3.6 to 5.1 s later. Transcribe, answer, translate and say on four machines:
+  the three steps on three machines, 5.3 to 7.0 s while the PC was busy, and
+  3.6 to 5.1 s later, with the PC freer and the phone on 5 GHz. Transcribe, answer, translate and say on four machines:
   6.9 to 8.4 s.
 
 **When one of them fails**, the same day, translation being given to the

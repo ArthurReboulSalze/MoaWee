@@ -45,7 +45,7 @@ what is not in that column is not known to work there.
 | **5. Speech engines on Windows and Linux x86-64** | the commands | speech with Piper on Debian x86-64, 25 December | dictation on both, speech on Windows |
 | **5. Accelerators** | the plan | no | everything |
 | **6. Pictures, videos, music, sounds** | yes, as jobs, through connections | **no** | the same trials as the connections; jobs on another machine of the network |
-| **Network: a host and its nodes** | yes | Orange Pi and Galaxy A70, 22 December; a machine taken and managed from the host, with its password, Orange Pi and a Windows PC, 23 December; four machines at once, the host taking over from one that is killed or frozen, 25 December ([figures](network.md#going-through-the-host)) | an address that changes, a host without models, a dictation whose node leaves, choosing between several nodes |
+| **Network: a host and its nodes** | yes | Orange Pi and Galaxy A70, 22 December; a machine taken and managed from the host, with its password, Orange Pi and a Windows PC, 23 December; four machines at once, the host taking over from one that is killed or frozen, 25 December ([figures](network.md#going-through-the-host)) | a host whose address changes, a host without models, a dictation whose node leaves, choosing between several nodes |
 | **7. Everything in English** | the page, the routes, the documents, every message and script | on the Orange Pi | comments and names inside the older code; `spec-v2.md` in place of `FORMAT.md` |
 
 The Orange Pi runs the gateway of 25 December (`2259e31`). Tried there on
