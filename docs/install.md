@@ -1,19 +1,21 @@
 # Installing MoaWee
 
-What was really tried, on 23 December 2026:
+What was really tried, from 23 to 25 December 2026:
 
 | | Windows 11 x86-64 | Debian 13 x86-64 | Orange Pi, Armbian ARM64 | Galaxy A70, Termux ARM64 |
 |---|---|---|---|---|
 | Gateway and administration page | yes | yes | in service | yes |
 | Kept running by the system | not tried | yes, systemd, for a moment | in service, systemd | not tried |
 | Connection to LM Studio | its list of models | not tried | – | – |
-| Text engine (llama.cpp) | yes, on the processor | not tried | in service | yes |
-| Dictation and voice engines | **not tried** | **not tried** | in service | yes |
+| Text engine (llama.cpp) | yes, on the processor | yes, on the processor | in service | yes |
+| Dictation engine | **not tried** | **not tried** | in service | yes |
+| Voice engine (Piper) | **not tried** | yes | in service | yes |
 | Graphics card | not tried | not tried | – | – |
 
 "Not tried" means just that: the commands exist and are tested against
-pretend engines, but nobody has seen them work there. Debian ran inside
-Windows (WSL 2). Fedora, Ubuntu and macOS were not tried.
+pretend engines, but nobody has seen them work there. The first trials on
+Debian ran inside Windows (WSL 2), its engines on a real machine. Fedora,
+Ubuntu and macOS were not tried.
 
 ## The gateway and the page
 

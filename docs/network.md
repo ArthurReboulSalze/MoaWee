@@ -496,6 +496,42 @@ the most likely cause, not a proven one. On one PC, a link that stops for 2,
 MoaWee's, so the delay is not made here. A node that has a replacement is
 now given up after 8 s of silence.
 
+**Four machines at home, 25 December 2026.** An Orange Pi as the host, and
+three nodes: a Galaxy A70 on 2.4 GHz Wi-Fi, a Windows PC in use for other
+things (Ryzen 9, 4 threads, low priority) and a Debian 13 computer
+(i7-6600U, 2 threads, low priority). No graphics card. Every request went
+through the Pi, with the same short sentences; medians of 8:
+
+| The same work | The Pi itself | Galaxy A70 | Windows PC | Debian |
+|---|---|---|---|---|
+| Translate a sentence, PLaMo 3 | 1.10 s | 1.01 s | 0.85 s | 0.58 s |
+| Say it, Piper | 0.72 s | 0.93 s | not tried | 0.31 s |
+| Transcribe it | 1.41 s | 1.44 s | not tried | not tried |
+
+- **Several requests at once** are what more machines help with. Speech,
+  translation and transcription asked together: 3.4 to 4.0 s on the Pi alone,
+  1.4 to 1.5 s with one machine for each (3 tries of each).
+- **A chain** waits for one step before the next, so it gains little or
+  loses. Transcribe, translate and say: 4.2 to 4.4 s on the Pi alone; with
+  the three steps on three machines, 5.3 to 7.0 s while the PC was busy and
+  3.6 to 5.1 s later. Transcribe, answer, translate and say on four machines:
+  6.9 to 8.4 s.
+
+**When one of them fails**, the same day, translation being given to the
+Debian computer while the other three machines had the same model:
+
+| | Another machine may take over | It may not |
+|---|---|---|
+| Its gateway killed between two requests | the next one was done by the Pi in 0.9 s | refused after 5 s, in case it comes back |
+| Killed in the middle of a whole answer | done again by the Pi, 14 s in all instead of 5 | not tried |
+| Killed in the middle of a stream | the text so far, then the error `node_lost` | not tried |
+| Frozen, so silent, during a whole answer | done again by the Pi, 21 s in all | not tried |
+| Frozen after a stream was opened, before its first word | the error `node_lost`, after 30 s | not tried |
+| Back online | the next request goes to it, none was lost | the request that waited was answered, in 4 to 6 s |
+
+It was always the Pi that took over, never another node with the same
+model: choosing between nodes is still to be written.
+
 **A phone with its screen off.** From 19:12 on 22 December to 1:13 the next
 day, the Galaxy A70 tried a small connection to the router every 10 s, 2159
 times, with the screen off almost all the time, partly on battery and partly

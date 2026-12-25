@@ -41,15 +41,15 @@ what is not in that column is not known to work there.
 | **3. Nothing loads until asked** | yes | Orange Pi | |
 | **3. Always ready (`awake`)** | yes, off everywhere | pinning memory, on Debian x86-64 with a small test program; no engine | the measure after 3 hours of silence, on the Orange Pi: it decides whether the page offers it |
 | **4. Audio sent while speaking** | yes; Handy's side too, in its [download](https://github.com/ArthurReboulSalze/Handy/releases/latest) since v0.10.4 (Windows and Linux) | Orange Pi: no wrong word of 132; the text comes 0.5 to 1.3 s after the last word (median 0.8), 0.7 to 2.0 s when the speaker never paused (median 1.5). Pieces of two seconds: 0.3 to 0.7 s, but 3 wrong words of 66. All this with a synthetic voice. With a real voice and microphone, in French, through Handy, 25 December: 24 dictations of 24 gave their text, about 1 s after the recording stopped (not after the last word), wrong words not counted | the wrong words of a real voice, other languages |
-| **5. Launcher without systemd** | yes, with [the install guide](install.md) | Orange Pi, Galaxy A70, Windows (text engine only); on Debian x86-64 the gateway and the page, no engine | an engine on Linux x86-64 |
-| **5. Speech engines on Windows and Linux x86-64** | the commands | **no** | install and try them |
+| **5. Launcher without systemd** | yes, with [the install guide](install.md) | Orange Pi, Galaxy A70, Windows (text engine only); on Debian x86-64 the gateway, the page and the text engine, 25 December | |
+| **5. Speech engines on Windows and Linux x86-64** | the commands | speech with Piper on Debian x86-64, 25 December | dictation on both, speech on Windows |
 | **5. Accelerators** | the plan | no | everything |
 | **6. Pictures, videos, music, sounds** | yes, as jobs, through connections | **no** | the same trials as the connections; jobs on another machine of the network |
-| **Network: a host and its nodes** | yes | Orange Pi and Galaxy A70, 22 December; a machine taken and managed from the host, with its password, Orange Pi and a Windows PC, 23 December | an address that changes, a host without models, a dictation whose node leaves, another machine taking over by itself |
+| **Network: a host and its nodes** | yes | Orange Pi and Galaxy A70, 22 December; a machine taken and managed from the host, with its password, Orange Pi and a Windows PC, 23 December; four machines at once, the host taking over from one that is killed or frozen, 25 December ([figures](network.md#going-through-the-host)) | an address that changes, a host without models, a dictation whose node leaves, choosing between several nodes |
 | **7. Everything in English** | the page, the routes, the documents, every message and script | on the Orange Pi | comments and names inside the older code; `spec-v2.md` in place of `FORMAT.md` |
 
-The Orange Pi runs the version of 23 December (`9d64b43`), tried there:
-dictation, translation, speech, a chained request, listening while someone
+The Orange Pi runs the gateway of 25 December (`2259e31`). Tried there on
+23 December: dictation, translation, speech, a chained request, listening while someone
 speaks. It had stopped answering at 7:11 that day under a continuous load,
 cause unknown; the measures above were made afterwards in small series, never
 above 64 degrees nor below 1200 MB free, with its kernel log recorded elsewhere.
