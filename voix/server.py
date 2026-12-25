@@ -24,9 +24,13 @@ from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-import numpy as np
-import onnxruntime as ort
-import soundfile as sf
+# onnxruntime tells Microsoft about the machine each time it starts: its system, its memory, the path of the
+# program. It reads this as it is imported; its disable_telemetry_events() did not stop it (1.32.0, 2026-12-25).
+os.environ["ORT_DISABLE_TELEMETRY"] = "1"
+
+import numpy as np  # noqa: E402
+import onnxruntime as ort  # noqa: E402
+import soundfile as sf  # noqa: E402
 
 HOME = Path(os.environ.get("MOAWEE_HOME") or Path.home())
 VOIX = os.environ.get("VOIX", "jessica")

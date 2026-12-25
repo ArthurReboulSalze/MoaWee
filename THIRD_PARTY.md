@@ -19,7 +19,7 @@ third-party code when it is distributed is the desktop app's executable.
 | phonemizer 3.6.0 | `tts` (through Piper and Kokoro) | GPL-3.0-or-later | dependency |
 | espeak-ng (through espeakng-loader 0.2.4) | `tts` | GPL-3.0-or-later | dependency; the loader's package states no license |
 | kokoro-onnx 0.6.1 | `tts` | MIT according to its project; **the installed package states none: to check** | imported by `voix/server.py` |
-| onnxruntime 1.32.0 | `tts` | MIT | imported by `voix/server.py` |
+| onnxruntime 1.32.0 | `tts` | MIT | imported by `voix/server.py`, with its reports to Microsoft [turned off](docs/security.md#who-can-reach-it) |
 | numpy | `stt`, `tts` | BSD-3-Clause and others, all permissive | imported |
 | soundfile (libsndfile) | `stt`, `tts` | BSD-3-Clause (LGPL-2.1-or-later) | imported |
 | soxr (libsoxr) | `stt` | LGPL-2.1-or-later | imported |

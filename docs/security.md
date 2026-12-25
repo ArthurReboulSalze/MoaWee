@@ -20,6 +20,11 @@ MoaWee keeps no log of what you say and write, and no engine sends it out. A
 [connection](connect.md#models-of-other-programs) to a public address would;
 it is refused unless you insist.
 
+onnxruntime, the library that runs the voices, reports to Microsoft by default
+each time it starts: the system, the memory, the path of the program and an
+identifier, not the text it reads. MoaWee turns this off
+(`ORT_DISABLE_TELEMETRY`). Versions before 25 December 2026 did not.
+
 ## Keys for programs
 
 With no key, any program on the local network can use the models. As soon as one

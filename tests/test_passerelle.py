@@ -2748,6 +2748,17 @@ class OlderScripts(unittest.TestCase):
         for texte in (*kokoro["files"], kokoro["voices"]["kokoro"]["voice"], 'voice == "kokoro"'):
             self.assertIn(texte, serveur)
 
+    def test_the_voice_engine_is_told_to_report_nothing_before_it_is_imported(self):
+        with tempfile.TemporaryDirectory() as folder:
+            for name in ("numpy", "soundfile"):
+                Path(folder, name + ".py").touch()
+            Path(folder, "onnxruntime.py").write_text(
+                "import os\nprint(os.environ.get('ORT_DISABLE_TELEMETRY'))\nos._exit(0)", encoding="utf-8")
+            env = {nom: v for nom, v in os.environ.items() if nom != "ORT_DISABLE_TELEMETRY"}
+            fait = subprocess.run([sys.executable, "-u", "-B", str(RACINE / "voix" / "server.py")],
+                                  env=dict(env, PYTHONPATH=folder), capture_output=True, text=True, timeout=30)
+        self.assertEqual(fait.stdout.strip(), "1", fait.stderr)
+
     def test_languages_offered_by_the_desktop_app(self):
         script, page = self.lire("interface", "ui", "app.js"), self.lire("interface", "ui", "index.html")
         voix = re.search(r"^const LANGUES_VOIX = (\[.*?\]);", script, re.M)
