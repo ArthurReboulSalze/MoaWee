@@ -1,111 +1,101 @@
 <p align="center">
-  <img src="assets/logo/icon-light-rounded.svg" alt="MoaWee logo" width="150">
+  <img src="assets/logo/icon-light-rounded.svg" alt="MoaWee logo" width="130">
 </p>
 
 <h1 align="center">MoaWee</h1>
 
-<p align="center"><b>Tiny AI server</b><br>All your AI models in one place, for every app on your network.</p>
+<p align="center"><b>Tiny AI server</b><br>Small machines. Small models. Together, a powerful AI.</p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/in%20service-Orange%20Pi%20Zero%203W-E55875?logo=linux&logoColor=white" alt="In service on an Orange Pi Zero 3W">
-  <img src="https://img.shields.io/badge/API-OpenAI%20compatible-1F2126" alt="API: OpenAI compatible">
-  <img src="https://img.shields.io/badge/cloud-not%20needed-1F2126" alt="No cloud needed">
+  <img src="docs/images/mesh.svg" alt="Your apps ask one address. Behind it, a small board listens, an old phone translates, an old laptop speaks and a desk computer chats." width="880">
 </p>
 
-<p align="center">
-  <img src="docs/images/app-chat.png" alt="The MoaWee app, in a chat" width="760">
-</p>
+Most AI bets on one giant model, in one giant machine, usually someone else's.
 
-One model to transcribe your voice, another to translate, one to chat, one to
-speak. Each comes with its own program, its own settings and its own address,
-and every app has to be connected to each of them.
+**MoaWee bets on a team.** Take the hardware nobody looks at any more: a board
+smaller than a credit card, the phone in the drawer, an old laptop. Give each one
+a small model that does a single job well. MoaWee links them into a mesh
+that your apps see as **one AI server**, at one address, in your own home.
 
-**MoaWee puts them all behind a single address.** Your computer, your phone and
-your programs ask MoaWee. It picks the right model, loads it, makes room for it
-in memory, and sends the answer back to whoever asked, anywhere on your network.
+Tiny, one by one. Together, they listen, translate, think and speak.
 
-It was built and tuned on a **4 GB board smaller than a credit card**, where it
-listens, translates and speaks with three models loaded at once. No graphics
-card, no subscription, and what you say stays at home.
-
-## What it does for you
-
-- **One address for every kind of model.** Speech-to-text, translation, chat and
-  text-to-speech today. Pictures, videos, music and sounds are next.
-- **Made for the apps you have.** MoaWee speaks the OpenAI API: a program that
-  lets you choose its server address can talk to it.
-- **Chains models together.** Speak, have it translated and hear the result: one
-  request goes through three models.
-- **Writes while you are still talking.** Your speech can be transcribed as you
-  say it, so the text is ready about a second after you stop.
-- **Looks after the memory.** Models load when they are needed and leave when
-  another one needs the room. Keep your favourites always ready, lock the ones
-  that must never leave.
-- **Welcomes models you already run.** LM Studio, or another OpenAI-compatible
-  server, joins the same address.
-
-## Small machines, well used
-
-Big AI usually means a big computer. MoaWee starts from the other end: how much
-can a tiny one do when every model is chosen, measured and tuned for it?
-
-On an Orange Pi Zero 3W, with 4 GB of memory and no graphics card used:
+## The proof, on small hardware
 
 | | |
 |---|---|
-| **3 models** | loaded together, with 1.9 GB still free |
-| **3.4× real time** | to transcribe speech: 18 seconds of audio in 5 |
-| **About 1 second** | from the end of a live dictation to its whole text |
-| **3 seconds** | from a short spoken sentence to the first word of its spoken translation |
+| **3 models in 4 GB** | One Orange Pi Zero 3W listens, translates and speaks, with all three models loaded and 1.9 GB still free |
+| **3 seconds** | From a short spoken sentence to the first word of its spoken translation, on that board alone |
+| **Over 2× faster together** | Three requests at once: 1.5 s with three machines, 3.4 s or more on the board alone |
+| **Old hardware keeps up** | A sentence translated in 1.1 s by the board, 1.0 s by a 2019 phone, 0.6 s by a computer with a 2015 laptop chip |
+| **4 machines, 1 address** | Those three and a Windows PC, tried together at home |
 
-Small models also do one thing well. A translation model of 0.8 billion
-parameters translates two sentences in 2.9 seconds on this board; a general chat
-model twice its size takes 5.3.
+No graphics card was used for any of it, and no cloud.
+[Every measure, and how it was made](docs/performance.md)
 
-[All the measures, and how they were made](docs/performance.md)
+## Why small specialists work
 
-## A mesh of small specialists
+**A specialist needs less.** To translate two sentences, a translation model of
+0.8 billion parameters takes 2.9 seconds on the board. A general chat model twice
+its size takes 5.3, and twice the memory.
 
-One small machine is useful. Several, each with its own speciality, get
-interesting.
+**A team works in parallel.** While one machine transcribes, another translates
+and a third speaks. Nobody waits for the big model to be free.
 
-Give dictation to one board, translation to the old phone in the drawer, chat to
-the computer that has the memory for it. Your apps still know a single address:
-the main machine passes each request to the right specialist. If one goes away,
-the next machine you chose takes over, or the main one, when it has the same
-model.
+**It grows piece by piece.** Need more? Add a machine, not a bigger one. The
+hardware you already own counts.
 
-```mermaid
-flowchart LR
-    A[Your apps] --> M((MoaWee))
-    P[Your phone] --> M
-    M --> S1[A small board<br>listens]
-    M --> S2[An old phone<br>translates]
-    M --> S3[A bigger computer<br>chats]
-```
+**It bends instead of breaking.** When a machine leaves, the next one that has the
+model does its work, or the main one.
 
-Adding a machine takes a click or a short code, and everything is then managed
-from the main one. It was tried for real with four machines: an Orange Pi, a 2019
-Galaxy A70, a Windows PC and a Linux one.
+## How the mesh works
 
-## And it grows with you
+1. **One main machine is the front door.** Your apps know its address and nothing
+   else. It can be the smallest of them all.
+2. **The others join as nodes,** in one click or with a short code. They need
+   MoaWee and your network; the link between machines is encrypted.
+3. **You give each one its job.** Dictation here, translation there, chat on the
+   computer that has the memory for it. Several can share a job, in the order you
+   choose.
+4. **Every request finds its specialist.** MoaWee picks the machine, loads the
+   model, makes room in memory, and sends the answer back to whoever asked.
+5. **Requests can cross several models.** Speak French, hear English: one request
+   goes through listening, translation and voice.
 
-The same MoaWee is made to go from a single-board computer to a workstation. A
-bigger machine keeps more models loaded, runs larger ones, and can serve the
-small ones around it. One click measures a model on the machine and keeps the
-settings that suit it: no size is assumed. So far it has run small models, on
-processors alone; graphics cards are on the [roadmap](#where-it-stands).
+Everything is run from the centre. One page shows the whole mesh; click a machine
+to see its memory, load a model, lock it or keep it ready.
 
-## See it
+<p align="center">
+  <img src="docs/images/machines.png" alt="The mesh in the control page: a main board, a desk computer and an old phone, with the settings of the phone open" width="820">
+</p>
+
+## Tiny is where it starts, not where it stops
+
+MoaWee was tuned on a tiny board because nothing can be wasted there: every model
+is measured, every core and every megabyte counted. The same MoaWee is made to go
+up to a workstation, which keeps more models loaded, runs larger ones and lends
+its strength to the small machines around it. One click measures a model on a
+machine and keeps the settings that suit it.
+
+So far it has run small models, on processors alone; graphics cards are on the
+[roadmap](#where-it-stands).
+
+## What your apps get
+
+- **One address for every kind of model.** Speech-to-text, translation, chat and
+  text-to-speech today. Pictures, videos, music and sounds are next.
+- **The API they already speak.** MoaWee is OpenAI-compatible: a program that lets
+  you choose its server address can talk to it.
+- **Text while you are still talking.** Speech can be transcribed as you say it,
+  so it is ready about a second after you stop.
+- **Models that are ready.** They load when needed and leave when another needs
+  the room. Keep your favourites warm, lock the ones that must never leave.
+- **Room for what you already run.** LM Studio, or another OpenAI-compatible
+  server, joins the same address.
 
 <table>
   <tr>
-    <td width="50%"><img src="docs/images/app-dictation.png" alt="Dictation in the app"><br><b>The app</b>, for Windows: chat, dictation, translation and voice.</td>
-    <td width="50%"><img src="docs/images/panel.png" alt="The administration page"><br><b>The control page</b>, in any browser: memory, models and machines at a glance.</td>
-  </tr>
-  <tr>
-    <td align="center"><img src="docs/images/phone.png" alt="The app on a phone" width="240"><br><b>The same app on Android.</b></td>
-    <td align="center"><img src="docs/images/machines.png" alt="Several machines managed from one page"><br><b>Several machines</b>, one page.</td>
+    <td width="68%"><img src="docs/images/app-dictation.png" alt="Dictation in the app"><br><b>The app</b>, for Windows: dictation, translation, voice and chat.</td>
+    <td align="center"><img src="docs/images/phone.png" alt="The app on a phone" width="220"><br><b>The same on Android.</b></td>
   </tr>
 </table>
 
@@ -118,8 +108,8 @@ MoaWee is young, and already used every day.
 | | |
 |---|---|
 | **In daily use** | The Orange Pi Zero 3W, and live dictation in French through [our version of Handy](https://github.com/ArthurReboulSalze/Handy/releases/latest) ([which systems](docs/connect.md#handy)) |
-| **Works, tried for real** | Four machines behind one address; the app on a Galaxy A70; translation on Windows and Linux PCs, and speech on the Linux one |
-| **Written, not tried for real yet** | Chat with LM Studio's models (their list is read); pictures, videos, music and sounds, through WanGP, FreeVideo and VoiceStudio |
+| **Works, tried for real** | Four machines behind one address, the main one doing the work of a machine that stops; the app on a Galaxy A70; translation on Windows and Linux PCs, and speech on the Linux one |
+| **Written, not tried for real yet** | The order between several machines that share a job; chat with LM Studio's models (their list is read); pictures, videos, music and sounds, through WanGP, FreeVideo and VoiceStudio |
 | **Next** | Dictation on Windows and Linux PCs, speech on Windows, graphics cards, a one-command installer |
 | **Later** | Safe access from the Internet, small companion devices with an avatar |
 

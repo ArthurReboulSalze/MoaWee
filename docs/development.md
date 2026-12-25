@@ -60,6 +60,9 @@ written in [`tests/panel/images.mjs`](../tests/panel/images.mjs). Never put a
 real conversation, name or address there. Look at each picture before
 committing it.
 
+`docs/images/mesh.svg`, the diagram that opens the README, is drawn by hand: edit
+the file itself.
+
 ## Logo
 
 The logo is in [`assets/logo`](../assets/logo): versions for light and dark
