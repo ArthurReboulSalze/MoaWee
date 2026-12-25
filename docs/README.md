@@ -45,10 +45,11 @@ them, the reference is right.
   languages than French.
 - **Always ready:** a locked channel that answers as fast after hours of
   silence (`awake`). Written, off, and not measured yet.
-- **Other machines:** dictation and speech on Windows and Linux x86-64,
+- **Other machines:** dictation on Windows and Linux x86-64, speech on Windows,
   graphics cards, other boards, each measured and tuned core by core.
-- **A phone as a second machine:** it works; how fast it answers after hours
-  asleep is not known.
+- **Several machines:** four work together; choosing the best of those that have
+  a model is still to be written, and how fast a phone answers after hours asleep
+  is not known.
 - **Pictures, videos, music, sounds:** the first trials with the real programs.
 - **Access from outside:** a VPN for now; the encrypted port later.
 - **Installing:** one command instead of a guide.

@@ -72,7 +72,7 @@ interesting.
 Give dictation to one board, translation to the old phone in the drawer, chat to
 the computer that has the memory for it. Your apps still know a single address:
 the main machine passes each request to the right specialist. If one goes away,
-another machine that has the same model takes over.
+the main machine takes over, when it has the same model.
 
 ```mermaid
 flowchart LR
@@ -84,16 +84,16 @@ flowchart LR
 ```
 
 Adding a machine takes a click or a short code, and everything is then managed
-from the main one. It was tried for real with an Orange Pi and a 2019 Galaxy
-A70.
+from the main one. It was tried for real with four machines: an Orange Pi, a 2019
+Galaxy A70, a Windows PC and a Linux one.
 
 ## And it grows with you
 
 The same MoaWee is made to go from a single-board computer to a workstation. A
 bigger machine keeps more models loaded, runs larger ones, and can serve the
 small ones around it. One click measures a model on the machine and keeps the
-settings that suit it: no size is assumed. So far only small machines have been
-put to work; graphics cards are on the [roadmap](#where-it-stands).
+settings that suit it: no size is assumed. So far it has run small models, on
+processors alone; graphics cards are on the [roadmap](#where-it-stands).
 
 ## See it
 
@@ -117,9 +117,9 @@ MoaWee is young, and already used every day.
 | | |
 |---|---|
 | **In daily use** | The Orange Pi Zero 3W, and live dictation in French through [our version of Handy](https://github.com/ArthurReboulSalze/Handy/releases/latest) ([which systems](docs/connect.md#handy)) |
-| **Works, tried for real** | A Galaxy A70 as a second machine, and the app on it; translation on a Windows PC |
+| **Works, tried for real** | Four machines behind one address; the app on a Galaxy A70; translation on Windows and Linux PCs, and speech on the Linux one |
 | **Written, not tried for real yet** | Chat with LM Studio's models (their list is read); pictures, videos, music and sounds, through WanGP, FreeVideo and VoiceStudio |
-| **Next** | Dictation and voice on Windows and Linux PCs, graphics cards, a one-command installer |
+| **Next** | Dictation on Windows and Linux PCs, speech on Windows, graphics cards, a one-command installer |
 | **Later** | Safe access from the Internet, small companion devices with an avatar |
 
 MoaWee is made for a trusted home network: **don't open it to the Internet

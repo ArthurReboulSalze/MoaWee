@@ -100,9 +100,9 @@ For a short sentence, with the models loaded:
 
 From a cold start, the first translation chain takes 22 s.
 
-## Two machines
+## Several machines
 
-Measured at home on 2026-12-22: a PC asking the Orange Pi, whose work was done
+**Two.** Measured at home on 2026-12-22: a PC asking the Orange Pi, whose work was done
 by a Galaxy A70, both on 2.4 GHz Wi-Fi. Medians:
 
 | Request | The Orange Pi alone | The phone, through the Orange Pi |
@@ -112,8 +112,19 @@ by a Galaxy A70, both on 2.4 GHz Wi-Fi. Medians:
 | Chat, LFM3 1.7B | 8.4 tokens/s | 9.0 to 10.3 pieces/s, the first after 0.7 to 1.0 s |
 
 With the phone frozen in the middle of a transcription, the Orange Pi took the
-work back and answered after 9.8 s in all. The details, the delays seen and what
-they do not prove: [network.md](network.md#going-through-the-host).
+work back and answered after 9.8 s in all.
+
+**Four.** On 2026-12-25, with a Windows PC and a Debian computer too, all on their
+processors alone:
+
+- three requests at once (speech, translation, transcription) took 3.4 to 4.0 s
+  on the Orange Pi alone, and 1.4 to 1.5 s with one machine for each;
+- a chain gains little or loses, since each step waits for the one before:
+  transcribe, translate and say took 4.2 to 4.4 s on the Orange Pi alone, 3.6 to
+  7.0 s on three machines.
+
+The details, the delays seen and what they do not prove:
+[network.md](network.md#going-through-the-host).
 
 ## Other machines
 

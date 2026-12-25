@@ -40,9 +40,9 @@ one serves, its free memory, and whether it is there. A dashed, grey branch is a
 machine that is away. The app shows the same star on its Status page.
 
 Choose a machine to open its settings. Its processor load is there when its
-system gives it, and under **Settings**
-each of its channels can be loaded, locked, kept warm, given another model, or
-closed when the machine has too much to do.
+system gives it, and under **Settings** each of its channels can be loaded,
+locked, kept warm, given another model, or closed when the machine has too much
+to do.
 
 A machine that works for another one answers only that one: it no longer serves
 the rest of the network by itself. **Remove**, on the main machine, or
@@ -50,9 +50,9 @@ the rest of the network by itself. **Remove**, on the main machine, or
 
 ## When a machine is away
 
-Any machine that has the same model takes over, unless you turn that off when
-you hand the model over, or later under Settings: requests are then refused
-instead. A machine that says it is leaving is replaced at once; one that
+The main machine does the work itself when it has the same model, unless you
+turn that off when you hand the model over, or later under Settings: requests
+are then refused instead. A machine that says it is leaving is replaced at once; one that
 vanishes, after up to 30 seconds. A text already being written cannot be
 resumed, and the program is told so.
 
@@ -65,9 +65,11 @@ Make it the most reliable one, on a cable if you can.
 |---|---|
 | An Orange Pi Zero 3W with a Galaxy A70 (2019, Android) | on 22 December 2026: dictation, speech and chat served by the phone; the phone frozen on purpose in the middle of a transcription, and the Orange Pi finished it |
 | An Orange Pi with a Windows PC | on 23 December 2026: the PC taken and managed from the Orange Pi, with its password |
-| More than two machines at once | not tried |
-| A phone asleep for hours, or that changes network | not tried |
+| Four machines at once: an Orange Pi with a Galaxy A70, a Windows PC and a Debian computer | on 25 December 2026: one job each, then one request that crossed all four; a machine killed or frozen on purpose, and the Orange Pi did its work |
+| A phone that changes network | on 25 December 2026: the Galaxy A70 changed Wi-Fi, so address, three times; it served speech from its new address after the first change, and was online again after the third. How long it was away was not measured |
+| A third machine taking over, instead of the main one | not seen |
+| A phone asleep for hours | not tried |
 
-Figures: [Performance](performance.md#two-machines).
+Figures: [Performance](performance.md#several-machines).
 
 How it works, its commands and its routes: [network.md](network.md).
