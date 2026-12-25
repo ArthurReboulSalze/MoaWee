@@ -90,8 +90,15 @@ Measured on the Orange Pi on 2026-12-23, in French, **with a synthetic voice**:
 | speaking with pauses | 0.8 s at the median (0.5 to 1.3) | none |
 | speaking without a pause | 1.5 s at the median (0.7 to 2.0) | none |
 
-That is 132 words in all. Real voices, real microphones and other languages are
-still to be measured. The format:
+That is 132 words in all.
+
+It is also in daily use, in French, with a real voice and a real microphone,
+through [Handy](#connecting-a-program). In its log of 2026-12-25, 24 dictations
+out of 24 gave their text, about 1 s after the recording stopped (median 1 s,
+2 s at most, in a log precise to the second); the longest lasted 57 s. This is
+not the measure of the table: it counts from the end of the recording, not from
+the last word, and nobody counted the wrong words. Other languages are still to
+be tried. The format:
 [Speech to text while speaking](docs/spec-v2.md#speech-to-text-while-speaking).
 
 ## What you can chain
@@ -179,9 +186,11 @@ none was made on the server, and a model
 among `transcription`, `voix`, `plamo-3-translate`, `lfm3-1.7b`… or a role such
 as `traduction:en`.
 
-MoaWee's first client is our version of Handy, the dictation app by
-[cjpais](https://github.com/cjpais/Handy). **The version that talks to MoaWee is
-not published yet.** With it:
+MoaWee's first client is [our version of Handy](https://github.com/ArthurReboulSalze/Handy),
+the dictation app by [cjpais](https://github.com/cjpais/Handy). Its code is
+public, on the `main` branch. **There is no download with MoaWee yet:** the
+v0.10.3 offered there does not have it, so
+[build it](https://github.com/ArthurReboulSalze/Handy/blob/main/BUILD.md). With it:
 
 - dictation is transcribed by the server, while you speak;
 - the text can then be translated by PLaMo or rephrased by a chat model;
@@ -207,7 +216,7 @@ opens the first time you add another machine.
 [The plan](docs/standardisation.md) says what is written, what was tried for
 real and what is left. Mainly:
 
-- **Dictation:** real voices and microphones, other languages.
+- **Dictation:** how many words are wrong with a real voice, and other languages.
 - **Always ready:** a locked channel that answers as fast after hours of
   silence (`awake`). Written, off, and not measured yet.
 - **Other machines:** dictation and speech on Windows and Linux x86-64, graphics

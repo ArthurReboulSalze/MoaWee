@@ -25,7 +25,7 @@ where it helps, and checks it on the machine.
 The target interface is in [spec-v2.md](spec-v2.md). Version 1, the one in
 service, stays in [`FORMAT.md`](../FORMAT.md) until version 2 is done.
 
-## Where it stands, 23 December 2026
+## Where it stands, 25 December 2026
 
 **Written** means in the repository, with tests against pretend engines and
 programs. **Tried for real** means with the real engine, program or machine;
@@ -40,7 +40,7 @@ what is not in that column is not known to work there.
 | **2. Machine profile, benchmark, disk speed** | yes | Orange Pi, Galaxy A70 | graphics cards |
 | **3. Nothing loads until asked** | yes | Orange Pi | |
 | **3. Always ready (`awake`)** | yes, off everywhere | pinning memory, on Debian x86-64 with a small test program; no engine | the measure after 3 hours of silence, on the Orange Pi: it decides whether the page offers it |
-| **4. Audio sent while speaking** | yes; Handy's side too, not released | Orange Pi: no wrong word of 132; the text comes 0.5 to 1.3 s after the last word (median 0.8), 0.7 to 2.0 s when the speaker never paused (median 1.5). Pieces of two seconds: 0.3 to 0.7 s, but 3 wrong words of 66 | real microphones, other languages |
+| **4. Audio sent while speaking** | yes; Handy's side too, its code [public](https://github.com/ArthurReboulSalze/Handy), no download with it yet | Orange Pi: no wrong word of 132; the text comes 0.5 to 1.3 s after the last word (median 0.8), 0.7 to 2.0 s when the speaker never paused (median 1.5). Pieces of two seconds: 0.3 to 0.7 s, but 3 wrong words of 66. All this with a synthetic voice. With a real voice and microphone, in French, through Handy, 25 December: 24 dictations of 24 gave their text, about 1 s after the recording stopped (not after the last word), wrong words not counted | the wrong words of a real voice, other languages |
 | **5. Launcher without systemd** | yes, with [the install guide](install.md) | Orange Pi, Galaxy A70, Windows (text engine only); on Debian x86-64 the gateway and the page, no engine | an engine on Linux x86-64 |
 | **5. Speech engines on Windows and Linux x86-64** | the commands | **no** | install and try them |
 | **5. Accelerators** | the plan | no | everything |
