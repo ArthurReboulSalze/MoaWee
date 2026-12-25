@@ -20,7 +20,7 @@ the **node** the user assigned each model to.
 
 This is worth more than spare memory. On one board, three models asked at the
 same time share the cores (12.2 s together against 10.5 s one after the
-other, see the README). On three machines the steps of a chain really overlap.
+other, see [performance.md](performance.md#three-models-at-once)). On three machines the steps of a chain really overlap.
 
 ## Principles
 
@@ -577,23 +577,35 @@ They were shaped to cross a host, which adds little:
 
 ## The star view
 
-A window of the administration page: the host in the centre, one node at the
-end of each branch.
+The entry of **Machines**, at the top of the administration page and in the
+Status view of the app: the main machine (the host) in the centre, one branch
+per other machine (a node). On a narrow screen the branches go down one side.
 
 | Shown | Where it comes from |
 |---|---|
-| Each node: name, kind of machine, accelerator, state (colour) | `GET /moawee/v1/nodes`: `status`, the profile |
-| Memory: a bar for the machine, one for the graphics card | profile and heartbeat |
-| Its models, with loaded, warm, locked, awake marks; a mark for models that come from a connection, which have none of these | heartbeat, and `placement` for what is assigned |
-| Requests in progress, running jobs with their progress | heartbeat |
-| The branch: solid when online, grey when offline, moving when a request passes; the delay written on it | `status`, `rtt_ms` |
-| Plugged in or on battery | heartbeat |
-| Detected, unpaired nodes: dashed outline, an **Add** button on those that allow it | `status: "detected"` and `adoption`, from discovery |
+| Each machine: name, kind, online or away and since when | `GET /moawee/v1/nodes`: `status`, `last_seen_s`, the profile |
+| Free memory; for a machine that is away, as it was when last heard | heartbeat |
+| What it serves (Listen, Translate, Chat, Speak), and what it could serve | `placement`, and the channels of its models |
+| The branch: solid when online, grey and dashed when away, moving while a request passes; the delay, next to the state | `status`, `requests`, `rtt_ms` |
+| Machines found but not added, or asking to join: dotted outline, **Add** or **Let it in** | `status: "detected"` and `adoption`, from discovery |
+| On the page of a node: its host in the centre, itself marked "this machine", and no other, since it knows of none | `GET /moawee/v1/network` |
 
-Clicking a node opens its actions: assign a model, set a channel's states,
-measure, drain, download, revoke. The page reads `nodes` and `placement`
-every two seconds; nothing else is needed. With one host and no node, the
-window shows the host alone and what was detected.
+Choosing a machine opens its settings, beside the star, under it, or over the
+whole screen of a phone: give it a model or take it back, set the states of
+its channels, rename it, remove it. The centre opens the host's own channels.
+A machine that is away can still be opened: what is known of it is shown, and
+what needs it is greyed, with the reason. Reading again changes neither what
+is open, nor the focus, nor a choice being made.
+
+Not shown, because nothing gives it yet: graphics cards, battery, running
+jobs, and the state of each model rather than of each channel.
+
+**One view for the page and the app**: `panneau/machines.js` and
+`machines.css`. The panel puts both in the page it serves, so it has no route
+more; the app is built with the same files (`interface/tauri.conf.json`,
+`interface/android/build.py`). Each gives `MACHINES.monter` its own way of
+reaching the panel. Drawn in SVG, without a library. Names come from other
+machines and are only ever written as text.
 
 ## Security
 

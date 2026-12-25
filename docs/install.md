@@ -42,7 +42,8 @@ and requests are refused with the reason.
 **Who can reach it.** The gateway answers the whole local network, without
 encryption or password; set `MOAWEE_HOST=127.0.0.1` to keep it to this
 machine. The page answers this machine alone on Windows, the local network on
-Linux (`MOAWEE_PANEL_HOST` changes it): set its password.
+Linux (`MOAWEE_PANEL_HOST` changes it): set its password. More in
+[security.md](security.md).
 
 ## The quick way: a program that already has models
 
@@ -50,7 +51,8 @@ On the page, under Connections, add LM Studio
 (`http://127.0.0.1:1234/v1`, once its local server is on). Its models join the
 chat and translation channels. On Windows, 11 models were listed this way; no
 answer was asked of one. VoiceStudio, WanGP and FreeVideo connect the same way
-and are tested only against programs that imitate them.
+and are tested only against programs that imitate them. More in
+[connect.md](connect.md#models-of-other-programs).
 
 ## MoaWee's own engines
 
