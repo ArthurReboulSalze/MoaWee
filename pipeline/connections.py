@@ -371,8 +371,9 @@ class Connections:
 
     # --- models
 
-    def find(self, name):
-        """(connection, its model name) for a name such as lmstudio/gemma-4-e4b; None for any other name."""
+    def find(self, name, voice="", language=""):
+        """(connection, its model name) for a name such as lmstudio/gemma-4-e4b; None for any other name.
+        The voice asked for changes nothing here: a connected program has its own."""
         head, slash, model = str(name).strip().partition("/")
         connection = self.all().get(head.lower()) if slash and model else None
         return (connection, model) if connection else None

@@ -326,7 +326,7 @@ class Nothing:
     def all(self):
         return {}
 
-    def find(self, name):
+    def find(self, name, voice="", language=""):
         return None
 
     def listed(self, channel=None):
@@ -697,6 +697,92 @@ class Pairing(Encrypted):
         (self.folder / "node" / "network" / "network.json").write_text('{"role": "node"}', encoding="utf-8")
         with self.assertRaises(SystemExit):
             network.Network(self.folder / "node", None, None)
+
+
+class Order(Encrypted):
+    """Several nodes have the same model: who is asked first, who comes next, and who has the voice."""
+
+    def setUp(self):
+        super().setUp()
+        self.host = self.machine("host")
+        french, both = {"siwis": {"language": "fr"}}, {"siwis": {"language": "fr"}, "en-us": {"language": "en"}}
+        self.phone = self.machine("phone", model("piper", "tts", voices=french))
+        self.desk = self.machine("desk", model("piper", "tts", voices=both), model("chat", "llm"))
+        self.pair(self.host, self.phone, "phone")
+        self.pair(self.host, self.desk, "desk")
+        self.nodes = self.host.network.host.nodes
+        until(lambda: all(len(node.idle) == network.LINES for node in self.nodes.values()))
+
+    def place(self, *assigned):
+        return self.host.ask("PUT", "/moawee/v1/placement", {"assigned": list(assigned)})
+
+    def who(self, *wanted):
+        placed = self.host.network.placed("piper", *wanted)
+        return placed and placed[0]["id"]
+
+    def test_the_next_one_answers_when_the_first_cannot(self):
+        order = {"model": "piper", "node": "phone", "fallback": True, "then": ["desk"]}
+        self.assertEqual(self.place(order), (200, {"assigned": [order]}))
+        self.assertEqual(self.desk.seen, [])  # it holds no memory for it: only the first one does
+        self.assertEqual(self.who(), "phone")
+        with self.host.network.host.changed:  # no sign of life meanwhile
+            self.assertTrue(self.host.network.replaced(network.lost(self.nodes["phone"], OSError("gone"))))
+            self.assertEqual(self.who(), "desk")
+            self.assertTrue(self.host.network.replaced(network.lost(self.nodes["desk"], OSError("gone"))))
+            self.assertIsNone(self.who())  # the host's turn, if it has the model
+        until(lambda: self.who() == "phone")
+        self.phone.stop()
+        until(lambda: self.who() == "desk")
+        saved = json.loads(self.host.network.host.path.read_text(encoding="utf-8"))
+        self.assertEqual(saved["assigned"], [order])
+
+    def test_the_order_is_read_again_at_the_start(self):
+        order = {"model": "piper", "node": "desk", "fallback": True, "then": ["phone"]}
+        self.place(order)
+        self.host.stop()
+        again = self.machine("host")
+        self.assertEqual(again.ask("GET", "/moawee/v1/placement"), (200, {"assigned": [order]}))
+
+    def test_a_node_removed_leaves_its_place_to_the_next(self):
+        self.place({"model": "piper", "node": "phone", "then": ["desk"]})
+        self.assertEqual(self.host.ask("DELETE", "/moawee/v1/nodes/phone")[0], 200)
+        self.assertEqual(self.host.ask("GET", "/moawee/v1/placement")[1]["assigned"],
+                         [{"model": "piper", "node": "desk", "fallback": True}])
+
+    def test_a_node_without_the_voice_is_passed_over(self):
+        self.place({"model": "piper", "node": "phone", "then": ["desk"]})
+        self.assertEqual([self.who("siwis"), self.who("", "fr"), self.who("en-us"), self.who("", "en")],
+                         ["phone", "phone", "desk", "desk"])
+        self.assertIsNone(self.who("", "ja"))
+        self.assertFalse(self.nodes["phone"].out)  # it failed nothing: it keeps the rest of its work
+        self.place({"model": "piper", "node": "phone", "then": []})
+        self.assertIsNone(self.who("", "en"))  # the host's turn
+        self.place({"model": "piper", "node": "phone", "fallback": False})
+        self.assertEqual(self.who("", "fr"), "phone")
+        said = self.refused("service_unavailable", self.who, "", "en")
+        self.assertEqual(said.message, "phone has no voice « en », and no other machine may take over")
+        self.assertFalse(self.host.network.replaced(said))
+
+    def test_a_host_without_the_model_asks_a_node_that_has_the_voice(self):
+        elsewhere = self.host.network.elsewhere(Nothing())
+        self.assertEqual(elsewhere.find("piper", "", "en")[0]["id"], "desk")
+        self.assertEqual(elsewhere.find("piper", "en-us")[0]["id"], "desk")
+        self.assertIsNotNone(elsewhere.find("piper", "", "ja"))  # nobody has it: a node says so itself
+
+    def test_an_order_not_said_is_kept_and_a_wrong_one_refused(self):
+        order = {"model": "piper", "node": "phone", "fallback": True, "then": ["desk"]}
+        self.place(order)
+        self.assertEqual(self.place({"model": "piper", "node": "phone"})[1]["assigned"], [order])  # an older page
+        for code, wrong in (("invalid_body", {"then": "desk"}), ("invalid_body", {"then": ["phone"]}),
+                            ("invalid_body", {"then": ["desk", "desk"]}), ("invalid_body", {"then": [1]}),
+                            ("invalid_body", {"then": ["desk"], "fallback": False}),
+                            ("node_not_found", {"then": ["no"]})):
+            self.assertEqual(self.place({"model": "piper", "node": "phone", **wrong})[1]["error"]["code"], code)
+        self.assertEqual(self.place({"model": "chat", "node": "desk", "then": ["phone"]})[1]["error"]["code"],
+                         "model_not_found")
+        self.assertEqual(self.host.ask("GET", "/moawee/v1/placement")[1]["assigned"], [order])
+        self.assertEqual(self.place({"model": "piper", "node": "phone", "fallback": False})[1]["assigned"],
+                         [{"model": "piper", "node": "phone", "fallback": False}])
 
 
 class Lines(Encrypted):

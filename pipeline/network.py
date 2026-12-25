@@ -173,6 +173,32 @@ def cards_of(models):
 
 # ---------------------------------------------------------------- the host
 
+def order_of(one):
+    """The nodes that serve an assigned model, in the order they are asked."""
+    return [one["node"], *one.get("then", ())]
+
+
+def assignment(order, fallback):
+    return {"node": order[0], "fallback": fallback, **({"then": order[1:]} if order[1:] else {})}
+
+
+def remaining(assigned, nodes):
+    """The assignments without the nodes that are no longer there: the next one of a model comes first."""
+    left = {model: ([ident for ident in order_of(one) if ident in nodes], one["fallback"] is True)
+            for model, one in assigned.items()}
+    return {model: assignment(*kept) for model, kept in left.items() if kept[0]}
+
+
+def speaks(card, voice="", language=""):
+    """Can a node's model read a text with this voice, or in this language? What lists no voice is not judged."""
+    voices = card.get("voices")
+    if not isinstance(voices, dict) or not voices:
+        return True
+    if voice:
+        return voice in voices
+    return not language or any(isinstance(one, dict) and one.get("language") == language for one in voices.values())
+
+
 def holds(line):
     """Is an idle line still open? A node says nothing on it: something to read is its end."""
     try:
@@ -280,7 +306,7 @@ class Host:
         self.network, self.path = network, network.folder / "nodes.json"
         self.changed = threading.Condition(threading.RLock())
         self.nodes = {}
-        self.assigned = {}   # model -> {"node", "fallback"}: where the user put it
+        self.assigned = {}   # model -> {"node", "fallback"[, "then"]}: where the user put it, and who comes next
         self.codes = []      # (secret, when it ends, name) of each code not used yet: never on the disk
         self.wrong = {}      # address -> when each of its last wrong codes or passwords came
         self.asking = {}     # nonce -> a node that proved the network password and waits for a click
@@ -308,8 +334,7 @@ class Host:
             for kept in whole["nodes"]:
                 self.nodes[kept["id"]] = Node(kept["id"], kept["name"], kept["sha256"], kept["joined"],
                                               cards_of(kept["models"]))
-            self.assigned = {one["model"]: {"node": one["node"], "fallback": one["fallback"] is True}
-                             for one in whole.get("assigned", []) if one["node"] in self.nodes}
+            self.assigned = remaining({one["model"]: one for one in whole.get("assigned", [])}, self.nodes)
         except FileNotFoundError:
             pass
         except (OSError, ValueError, LookupError, TypeError, AttributeError) as error:
@@ -317,8 +342,7 @@ class Host:
                   flush=True)
 
     def save(self, nodes, assigned=None):
-        assigned = {model: one for model, one in (self.assigned if assigned is None else assigned).items()
-                    if one["node"] in nodes}
+        assigned = remaining(self.assigned if assigned is None else assigned, nodes)
         try:
             keys.write_private(self.path, {"nodes": [node.stored() for node in nodes.values()],
                                            "assigned": [dict(one, model=model) for model, one in assigned.items()]})
@@ -560,7 +584,7 @@ class Host:
     def replaced(self, error):
         """After a request failed on a node: may the gateway do it again, elsewhere this time?"""
         node = self.nodes.get(getattr(error, "node", None))
-        if not node or not any(one["node"] == node.id and one["fallback"] for one in list(self.assigned.values())):
+        if not node or not any(node.id in order_of(one) and one["fallback"] for one in list(self.assigned.values())):
             return False
         node.out = True
         return True
@@ -650,25 +674,35 @@ class Host:
     def all(self):
         return self.nodes
 
-    def find(self, name):
+    def find(self, name, voice="", language=""):
         """(node, its model's name) for a name as clients give it, on a node that is there if one is."""
         name = str(name).strip().lower()
-        placed = self.placed(name)
+        placed = self.placed(name, voice, language)
         if placed:
             return placed
         found = [(node, model) for node in list(self.nodes.values()) for model in node.models if model.lower() == name]
-        found.sort(key=lambda one: (not one[0].online, one[0].out, one[0].models[one[1]].get("loaded") is not True))
+        found.sort(key=lambda one: (not one[0].online, one[0].out, not speaks(one[0].models[one[1]], voice, language),
+                                    one[0].models[one[1]].get("loaded") is not True))
         return (found[0][0].entry, found[0][1]) if found else None
 
-    def placed(self, name):
-        """(node, its model's name) when the user put a model on a node: it is served there, even by a host
-        that has the model too. None: not assigned, or its node is away and another may serve it."""
+    def placed(self, name, voice="", language=""):
+        """(node, its model's name) when the user put a model on nodes: the first of them that can answer
+        serves it, even when the host has the model too. A node without the voice asked for, or without one
+        for the language, is passed over: nothing failed there. None: not assigned, or none of its nodes can
+        answer and another machine may."""
         for model, one in list(self.assigned.items()):
-            node = self.nodes.get(one["node"])
-            if node and model.lower() == str(name).strip().lower():
-                # Without a channel, its owner closed the one it served there.
-                there = not one["fallback"] or bool(node.models.get(model, {}).get("channels")) and self.there(node)
-                return (dict(node.entry, again=one["fallback"]), model) if there else None
+            if model.lower() != str(name).strip().lower():
+                continue
+            nodes = [self.nodes[ident] for ident in order_of(one) if ident in self.nodes]
+            if nodes and not one["fallback"]:  # this node or nothing
+                if not speaks(nodes[0].models.get(model, {}), voice, language):
+                    raise Error(503, "service_unavailable", f"{nodes[0].name} has no voice « {voice or language} », and "
+                                "no other machine may take over")
+                return dict(nodes[0].entry, again=False), model
+            for node in nodes:
+                card = node.models.get(model, {})  # without a channel, its owner closed the one it served there
+                if card.get("channels") and speaks(card, voice, language) and self.there(node):
+                    return dict(node.entry, again=True), model
         return None
 
     def listed(self, channel=None):
@@ -756,26 +790,37 @@ class Host:
     def place(self, data):
         """Puts models on nodes. The whole list is given; a model that is not in it is served as if there
         were no choice. Each node loads what it receives and keeps it in memory, or refuses, and then
-        nothing changes on the host."""
+        nothing changes on the host. Those that come next load it at the first request they get: only the
+        first one holds its memory for it."""
         wanted, held, before = {}, set(), self.assigned
         if not isinstance(data.get("assigned"), list) or set(data) != {"assigned"}:
-            raise Error(400, "invalid_body", "expected: « assigned », a list of « model », « node », « fallback »")
+            raise Error(400, "invalid_body", "expected: « assigned », a list of « model », « node », « fallback », "
+                                             "« then »")
         for one in data["assigned"]:
             if (not isinstance(one, dict) or not isinstance(one.get("model"), str) or not isinstance(one.get("node"), str)
                     or type(one.get("fallback", False)) is not bool or one["model"] in wanted):
                 raise Error(400, "invalid_body", "each model is given once, with « model », « node », and "
                                                  "« fallback » true or false")
+            then, known = one.get("then"), before.get(one["model"])
+            if then is not None and (not isinstance(then, list) or not all(isinstance(ident, str) for ident in then)
+                                     or len({one["node"], *then}) != 1 + len(then)):
+                raise Error(400, "invalid_body", "« then » is the list of the nodes that come next, each one once")
+            # Not said: what the user chose for this model before, else another machine takes over.
+            fallback = one.get("fallback", known["fallback"] if known else True)
+            if then and not fallback:
+                raise Error(400, "invalid_body", "« then » needs « fallback »: without it, no other machine takes over")
+            for ident in (one["node"], *(then or ())):
+                if one["model"] not in self.get(ident).models:
+                    raise Error(404, "model_not_found", f"{self.get(ident).name} has no model « {one['model']} »")
+            if then is None and known and fallback:
+                then = [ident for ident in order_of(known) if ident != one["node"] and ident != known["node"]]
             node = self.get(one["node"])
-            card = node.models.get(one["model"])
-            if not card:
-                raise Error(404, "model_not_found", f"{node.name} has no model « {one['model']} »")
+            card = node.models[one["model"]]
             for channel in () if card.get("connection") else card["channels"]:
                 if (node.id, channel) in held:
                     raise Error(400, "invalid_body", f"{node.name} keeps one model per channel: two are given for {channel}")
                 held.add((node.id, channel))
-            # Not said: what the user chose for this model before, else another machine takes over.
-            wanted[one["model"]] = {"node": node.id,
-                                    "fallback": one.get("fallback", before.get(one["model"], {}).get("fallback", True))}
+            wanted[one["model"]] = assignment([node.id, *(then or ())], fallback)
         for model, one in wanted.items():
             if before.get(model, {}).get("node") != one["node"]:
                 self.hold(one["node"], model, True)
@@ -928,8 +973,8 @@ class Elsewhere:
     def all(self):
         return {**self.host.all(), **self.relies.all()}
 
-    def find(self, name):
-        return self.relies.find(name) or self.host.find(name)
+    def find(self, name, voice="", language=""):
+        return self.relies.find(name) or self.host.find(name, voice, language)
 
     def listed(self, channel=None):
         own = self.relies.listed(channel)
@@ -1346,9 +1391,9 @@ class Network:
         """The models served elsewhere: the connections alone, or with the nodes when there are some."""
         return Elsewhere(relies, self.host) if self.host and self.host.nodes else relies
 
-    def placed(self, model):
+    def placed(self, model, voice="", language=""):
         """What serves a model the user put on a node, as (node, model): see Host.placed."""
-        return self.host.placed(model) if self.host else None
+        return self.host.placed(model, voice, language) if self.host else None
 
     def replaced(self, error):
         """A node failed: may the request be done again without it? See Host.replaced."""
