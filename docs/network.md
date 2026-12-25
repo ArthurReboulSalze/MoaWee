@@ -588,7 +588,7 @@ per other machine (a node). On a narrow screen the branches go down one side.
 | What it serves (Listen, Translate, Chat, Speak), and what it could serve | `placement`, and the channels of its models |
 | The branch: solid when online, grey and dashed when away, moving while a request passes; the delay, next to the state | `status`, `requests`, `rtt_ms` |
 | Machines found but not added, or asking to join: dotted outline, **Add** or **Let it in** | `status: "detected"` and `adoption`, from discovery |
-| On the page of a node: its host in the centre, itself marked "this machine", and no other, since it knows of none | `GET /moawee/v1/network` |
+| On the page of a node: its host in the centre, itself marked "this machine" ("your server" in the app), and no other, since it knows of none | `GET /moawee/v1/network` |
 
 Choosing a machine opens its settings, beside the star, under it, or over the
 whole screen of a phone: give it a model or take it back, set the states of

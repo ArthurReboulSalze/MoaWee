@@ -71,6 +71,7 @@ check("a model that waits is not called disabled", (await js("$('services').inne
 const star = await js("$('s-machines').innerText");
 check("the machines are in the Status view, their names as text", /Main machine[^]*shelf-board[^]*<i>Old<\/i> tablet[^]*online · 21 ms[^]*Study PC[^]*last heard 2 h ago/.test(star), star);
 await clic("[data-noeud=tablet]"); await pause(250);
+check("the server is not called this machine, which is the phone", /your server/.test(await js("$('etoile').innerText")) && !/this machine/i.test(await js("$('etoile').innerText")), null);
 check("a machine's settings take the whole phone", await js("$('volet').matches(':modal') && $('volet').getBoundingClientRect().width === innerWidth && $('volet').getBoundingClientRect().height === innerHeight && $('volet').scrollWidth <= innerWidth"), await js("JSON.stringify($('volet').getBoundingClientRect())"));
 await clic("[data-cle='regler:tablet:llm']"); await pause(150);
 await capture(`${BENCH}/machine.png`, false);

@@ -252,6 +252,7 @@ async function agir(corps) {
 
 let dernier = null;   // the last /api/etat
 const machines = MACHINES.monter($("s-machines"), {
+  ici: "your server",
   async lire() {
     const vise = serveur;
     try {

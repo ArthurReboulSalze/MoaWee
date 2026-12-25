@@ -188,7 +188,8 @@ const STRUCTURE = `
      occupe()     is a change being sent? The buttons are then disabled
      toast(text, failed), adresse() (of the machine asked, for a code), visible() (is the section on screen?)
      apres()      called when the machines were read
-     canaux()     optional: shows the page's own cards for the channels of this machine */
+     canaux()     optional: shows the page's own cards for the channels of this machine
+     ici          optional: what to call this machine where the page is not on it, as in the app */
 function monter(racine, hote) {
   racine.classList.add("mw");
   racine.innerHTML = STRUCTURE;
@@ -361,7 +362,7 @@ function monter(racine, hote) {
       : el("div", {class:"noeud", "data-noeud":d.cle});
     if (clic) c.boite.onclick = () => choisie === d.cle ? volet.close() : ouvrir(d.cle);
     c.nom = el("span", {class:"nom"});
-    c.ici = el("span", {class:"ici", text:"this machine", hidden:""});
+    c.ici = el("span", {class:"ici", text:hote.ici || "this machine", hidden:""});
     c.etat = el("span", {class:"dit"});
     c.detail = el("span", {class:"peut", hidden:""});
     c.libre = el("span");
@@ -696,7 +697,7 @@ function monter(racine, hote) {
         plus => [plus, ...(confie ? [outil("relance", "Take it back", {"data-cle":`reprendre:${canal.id}`, "aria-label":`Take ${nomDuModele(canal.model)} back from ${confie.nom}`},
           () => changer("PUT", "/api/placement", {model:canal.model, node:null}, dire))] : [])]);
     });
-    return fiche(m, s.coeurs ? pluriel(s.coeurs, "core") : "", "repond", "this machine",
+    return fiche(m, s.coeurs ? pluriel(s.coeurs, "core") : "", "repond", hote.ici || "this machine",
       hote.canaux ? [outil("curseurs", "All about its channels", {"data-cle":"canaux", title:"Their cards on this page: restart, voices, connected models, benchmark"}, () => {
         if (volet.modal) volet.close();
         hote.canaux();
