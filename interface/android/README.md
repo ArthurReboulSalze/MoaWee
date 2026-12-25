@@ -38,7 +38,7 @@ Then, from this folder:
 The first build makes a signing key, `~/.moawee/android/key.p12`, with its password beside it. **Keep a copy of
 both**: Android updates an app only with the key that signed it. Neither belongs in the repository.
 
-The certificate of the [panel's authority](../../README.md#panel-over-https) goes into the app when it is at
+The certificate of the [panel's authority](../../docs/security.md#the-page-over-https) goes into the app when it is at
 `~/.moawee/ca/ca.crt`, so an app built here trusts this home's servers: build your own. Without it, the models
 work, and the Status page does not.
 

@@ -1,0 +1,67 @@
+# Several machines
+
+Another machine at home that runs MoaWee, a phone for example, can serve some
+of the models. Your apps keep talking to the first one, which passes the
+requests on.
+
+![Two other machines in the administration page](images/machines.png)
+
+*[Sample data](README.md#the-pictures): two other machines, one translating and
+one chatting.*
+
+## Adding a machine
+
+MoaWee must run on both: see [Installation](install.md). Then, in the
+administration page, under **Machines**:
+
+1. **On the other machine, once:** *Managing this machine*, and allow it,
+   without a password or with one of its own (12 characters at least).
+2. **On the machine your apps talk to:** *Add a machine*. The other one is
+   found on the network; **Add** takes it.
+3. **Choose what it does:** *Use it there*, next to each model to hand over.
+
+Without step 1, the same window shows a code, good for ten minutes and one
+machine, to give on the other one under *Join another machine*.
+
+The same from a terminal, on the machine itself:
+
+    python3 ~/pipeline/network.py adoption open   # on the other one: it may be taken (or: password, off)
+    python3 ~/pipeline/network.py add <machine>   # on the main one: takes it (--password if it has one)
+    python3 ~/pipeline/network.py code            # on the main one: a code instead
+    python3 ~/pipeline/network.py join <code>     # on the other one: uses that code
+    python3 ~/pipeline/network.py status          # the role of this machine, and the others
+
+## Managing it from the main machine
+
+From then on the other machine is managed from the main one. Its processor load
+and free memory are shown where its system gives them, and under **Settings**
+each of its channels can be loaded, locked, kept warm, given another model, or
+closed when the machine has too much to do.
+
+A machine that works for another one answers only that one: it no longer serves
+the rest of the network by itself. **Remove**, on the main machine, or
+**Leave**, on the other, ends it.
+
+## When a machine is away
+
+Any machine that has the same model takes over, unless you turn that off when
+you hand the model over, or later under Settings: requests are then refused
+instead. A machine that says it is leaving is replaced at once; one that
+vanishes, after up to 30 seconds. A text already being written cannot be
+resumed, and the program is told so.
+
+If the **main** machine stops, everything stops, even if the others are fine.
+Make it the most reliable one, on a cable if you can.
+
+## What was tried
+
+| | |
+|---|---|
+| An Orange Pi Zero 3W with a Galaxy A70 (2019, Android) | on 22 December 2026: dictation, speech and chat served by the phone; the phone frozen on purpose in the middle of a transcription, and the Orange Pi finished it |
+| An Orange Pi with a Windows PC | on 23 December 2026: the PC taken and managed from the Orange Pi, with its password |
+| More than two machines at once | not tried |
+| A phone asleep for hours, or that changes network | not tried |
+
+Figures: [Performance](performance.md#two-machines).
+
+How it works, its commands and its routes: [network.md](network.md).

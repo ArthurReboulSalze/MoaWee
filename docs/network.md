@@ -20,7 +20,7 @@ the **node** the user assigned each model to.
 
 This is worth more than spare memory. On one board, three models asked at the
 same time share the cores (12.2 s together against 10.5 s one after the
-other, see the README). On three machines the steps of a chain really overlap.
+other, see [performance.md](performance.md#three-models-at-once)). On three machines the steps of a chain really overlap.
 
 ## Principles
 
