@@ -863,6 +863,14 @@ class Lines(Encrypted):
             self.host.network.host.cut(node)
             self.assertIn("opened no line", self.refused("node_offline", self.open, self.host, "piper").message)
 
+    def test_a_node_that_left_is_not_said_to_be_busy(self):
+        with unittest.mock.patch.object(network, "WAIT_LINE", 0.2), \
+                unittest.mock.patch.object(self.node.network.link, "supply", lambda: None):
+            node = self.host.network.host.nodes["pc"]
+            node.gone = True  # its lines all closed, and none came back while the request waited
+            self.host.network.host.cut(node)
+            self.assertIn("is not connected", self.refused("node_offline", self.open, self.host, "piper").message)
+
     def test_lines_that_died_in_silence_are_replaced(self):
         node = self.host.network.host.nodes["pc"]
         self.host.network.host.cut(node)  # the node sees them end, and its next sign of life opens others

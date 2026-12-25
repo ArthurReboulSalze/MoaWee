@@ -544,6 +544,8 @@ class Host:
                     break
                 left = end - time.monotonic()
                 if left <= 0:
+                    if node.gone:  # it left, and did not come back in the meantime
+                        break
                     raise failed(node, 503, "node_offline", f"{node.name} is paired but opened no line in {WAIT_LINE} s: "
                                  "it is busy, or the network between them is failing")
                 self.changed.wait(left)
