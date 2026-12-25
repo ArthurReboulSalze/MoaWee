@@ -211,6 +211,7 @@ class Node:
         self.rtt_ms = None
         self.unsaved = False         # its models changed and the file does not say so yet
         self.out = False             # it failed a request: replaced where it can be, until its next sign of life
+        self.gone = False            # its lines all closed, as when it stops: away before its silence says so
         self.idle = collections.deque()
         self.busy = {}               # line -> (since when, may the request be taken back)
         self.quick = False           # it gives signs of life every WORKING seconds while it works
@@ -218,6 +219,10 @@ class Node:
     @property
     def online(self):
         return self.seen is not None and time.monotonic() - self.seen < AWAY
+
+    @property
+    def present(self):
+        return self.online and not self.gone
 
     @property
     def entry(self):
@@ -229,8 +234,8 @@ class Node:
                 "models": list(self.models.values())}
 
     def card(self):
-        return {"id": self.id, "name": self.name, "status": "online" if self.online else "offline",
-                "joined": self.joined, "rtt_ms": self.rtt_ms if self.online else None,
+        return {"id": self.id, "name": self.name, "status": "online" if self.present else "offline",
+                "joined": self.joined, "rtt_ms": self.rtt_ms if self.present else None,
                 "last_seen_s": None if self.seen is None else round(time.monotonic() - self.seen),
                 "requests": len(self.busy), "capabilities": self.capabilities,
                 "models": list(self.models.values())}
@@ -483,7 +488,7 @@ class Host:
                 for line in [*node.idle, *(line for line in node.busy if address and comes_from(line) != address)]:
                     tls.cut(line)
                 node.idle.clear()
-            node.out, node.quick = False, data.get("quick") is True
+            node.out, node.gone, node.quick = False, False, data.get("quick") is True
             node.seen, node.rtt_ms = time.monotonic(), rtt if isinstance(rtt, (int, float)) else None
             if isinstance(data.get("capabilities"), dict):
                 node.capabilities = data["capabilities"]
@@ -507,20 +512,36 @@ class Host:
         with self.changed:
             if self.nodes.get(node.id) is node and len(node.idle) + len(node.busy) < MOST_LINES + LINES:
                 node.idle.append(line)
+                node.gone = False
                 return self.changed.notify_all()
         tls.cut(line)
+
+    def prune(self, node):
+        """Drops the idle lines that the node has closed. When that was all it had, it has stopped."""
+        dead = [line for line in node.idle if not holds(line)]
+        for line in dead:
+            node.idle.remove(line)
+            tls.cut(line)
+        if dead:
+            self.left_with_nothing(node)
+
+    def left_with_nothing(self, node):
+        if not node.idle and not node.busy:
+            node.gone = True
+            self.changed.notify_all()  # who waits for a line may go elsewhere
 
     def take(self, node, again=False):
         """An idle line that still holds, waiting a little for one when all are busy."""
         end = time.monotonic() + WAIT_LINE
         with self.changed:
             while node.online and self.nodes.get(node.id) is node:
-                while node.idle:
+                self.prune(node)
+                if node.idle:
                     line = node.idle.popleft()
-                    if holds(line):
-                        node.busy[line] = (time.monotonic(), again)
-                        return line
-                    tls.cut(line)
+                    node.busy[line] = (time.monotonic(), again)
+                    return line
+                if again and node.gone:  # it has stopped, and another can do it: nothing to wait for
+                    break
                 left = end - time.monotonic()
                 if left <= 0:
                     raise failed(node, 503, "node_offline", f"{node.name} is paired but opened no line in {WAIT_LINE} s: "
@@ -531,9 +552,7 @@ class Host:
     def there(self, node):
         """A request can be sent to this node now: one that has just stopped is known by its lines."""
         with self.changed:
-            for line in [line for line in node.idle if not holds(line)]:
-                node.idle.remove(line)
-                tls.cut(line)
+            self.prune(node)
             return node.online and not node.out and bool(node.idle or node.busy)
 
     def replaced(self, error):
@@ -551,6 +570,8 @@ class Host:
             if whole and held:
                 node.idle.append(line)
                 return self.changed.notify_all()
+            if held:
+                self.left_with_nothing(node)
         tls.cut(line)
 
     @staticmethod
@@ -578,6 +599,7 @@ class Host:
             now = time.monotonic()
             with self.changed:
                 for node in self.nodes.values():
+                    self.prune(node)
                     if not node.online and (node.idle or node.busy):
                         self.cut(node)
                     for line, (since, again) in list(node.busy.items()) if node.quick else ():
@@ -614,6 +636,9 @@ class Host:
             try:
                 said = json.loads(answer.read())["error"]
                 error = Error(response.status, str(said["code"]), str(said["message"]), said.get("type"))
+                # Its engine did not do the work, as when the machine is being stopped: that is no refusal.
+                if response.status in (502, 503) and said["code"] in ("service_error", "service_unavailable"):
+                    error.node = node.id
             except (ValueError, LookupError, TypeError, AttributeError):
                 error = Error(502, "node_lost", f"{node.name} answered HTTP {response.status}")
         raise error

@@ -105,6 +105,8 @@ class Machine:
         asked = (data or {}).get("model")
         if asked == "refused":
             raise connections.Error(503, "insufficient_memory", "refused needs 900 MB: 100 MB are free")
+        if asked == "broken":
+            raise connections.Error(502, "service_error", "Chat: Remote end closed connection without response")
         if asked == "slow":
             self.gate.wait(5)
         if asked not in ("stream", "cut", "long"):
@@ -769,6 +771,11 @@ class Lines(Encrypted):
         with self.assertRaises(connections.Error) as refused:
             self.open(self.host, "refused")
         self.assertFalse(network_.replaced(refused.exception))  # it said no: that is an answer
+        with network_.host.changed:
+            with self.assertRaises(connections.Error) as broken:
+                network_.host.ask(network_.host.nodes["pc"], "POST", "/v1/chat/completions", b'{"model": "broken"}')
+            self.assertEqual(broken.exception.code, "service_error")
+            self.assertTrue(network_.replaced(broken.exception))  # its engine died, as when it is being stopped
         node = network_.host.nodes["pc"]
         failure = network.lost(node, OSError("gone"))
         with network_.host.changed:  # no sign of life meanwhile
@@ -1022,6 +1029,32 @@ class Lines(Encrypted):
         self.assertEqual(self.node.network.role, "node")
         self.assertEqual(self.node.ask("GET", "/moawee/v1/network")[1]["host"]["status"], "revoked")
         self.assertEqual(self.node.ask("POST", "/moawee/v1/network/leave")[1]["role"], "standalone")
+
+    def test_a_node_that_is_stopped_is_away_at_once(self):
+        card = lambda: self.host.ask("GET", "/moawee/v1/nodes")[1]["nodes"][0]  # noqa: E731
+        until(lambda: card()["status"] == "online" and self.host.network.host.nodes["pc"].idle)
+        self.node.stop()
+        until(lambda: card()["status"] == "offline")
+        self.assertTrue(self.host.network.host.nodes["pc"].online)  # its silence had not said it yet
+        self.assertIsNone(card()["rtt_ms"])
+        host, started = self.host.network.host, time.monotonic()
+        with self.assertRaises(connections.Error) as away:  # another machine can do it: it is not waited for
+            host.take(host.nodes["pc"], again=True)
+        self.assertEqual((away.exception.code, away.exception.node), ("node_offline", "pc"))
+        self.assertLess(card()["last_seen_s"], network.AWAY)
+        self.assertLess(time.monotonic() - started, network.WAIT_LINE / 2)
+
+    def test_a_node_that_stops_during_a_request_is_away_when_it_ends(self):
+        host = self.host.network.host
+        node = host.nodes["pc"]
+        until(lambda: node.idle)
+        line = host.take(node)
+        self.node.stop()
+        until(lambda: not node.idle)
+        self.assertFalse(node.gone)  # a request is still on its way
+        host.release(node, line, False)
+        self.assertTrue(node.gone)
+        self.assertFalse(host.there(node))
 
     def test_a_node_that_leaves_tells_its_host(self):
         self.assertEqual(self.node.ask("POST", "/moawee/v1/network/leave")[1]["role"], "standalone")

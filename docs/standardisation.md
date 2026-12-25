@@ -186,6 +186,6 @@ stay accepted.
 Several machines behind one address, a host and its nodes, is a track of its
 own, designed in [network.md](network.md) with its stages and what each one
 needs from the steps above. Pairing a machine, giving it models and going on
-without it are done. The star view, with the host in the centre and its nodes
-around, is written and not yet installed on the machines in service. Access from
-the Internet is left.
+without it are done, and so is the star view, with the host in the centre and
+its nodes around, in the administration page and in the app. Access from the
+Internet is left.
