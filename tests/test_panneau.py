@@ -290,5 +290,39 @@ class Password(unittest.TestCase):
         self.assertEqual(self.browser("/api/access/login", {"password": "another one"})[0], 200)
 
 
+class SharedView(unittest.TestCase):
+    """machines.js and machines.css: one copy, for the page and for the app on Windows and Android."""
+    FILES = ("machines.css", "machines.js")
+
+    def test_the_page_is_served_with_both_files_in_it(self):
+        page = charger(None).page().decode()
+        for name in self.FILES:
+            self.assertIn((DEPOT / "panneau" / name).read_text(encoding="utf-8"), page)
+            self.assertNotIn(f'"{name}"', page)  # nothing left to fetch: the panel has no route for it
+
+    def test_nothing_in_them_closes_its_own_tag(self):
+        for name in self.FILES:
+            self.assertNotRegex((DEPOT / "panneau" / name).read_text(encoding="utf-8").lower(), "</(script|style)")
+
+    def test_the_app_is_built_from_the_same_files(self):
+        app = DEPOT / "interface"
+        listed = json.loads((app / "tauri.conf.json").read_text(encoding="utf-8"))["build"]["frontendDist"]
+        page = (app / "ui" / "index.html").read_text(encoding="utf-8")
+        android = (app / "android" / "build.py").read_text(encoding="utf-8")
+        for name in self.FILES:
+            self.assertIn(f"../panneau/{name}", listed)
+            self.assertIn(f'"{name}"', page)
+            self.assertIn(f'"{name}"', android)
+            self.assertFalse((app / "ui" / name).exists(), "a second copy")
+
+    def test_a_machine_not_heard_yet_keeps_the_channels_of_its_models(self):
+        read = machines.machine_read({"id": "a", "status": "offline", "capabilities": {}, "models": [
+            {"id": "piper", "channels": ["tts"]}, {"id": "lfm", "channels": ["llm"]}, {"id": "qwen", "channels": ["llm"]},
+            {"id": "theirs", "channels": ["llm"], "connection": "studio"}, {"id": "odd", "channels": "llm"}]})
+        self.assertEqual([(c["id"], c["models"], c["past"], c["loaded"]) for c in read["channels"]],
+                         [("tts", ["piper"], True, False), ("llm", ["lfm", "qwen"], True, False)])
+        self.assertIsNone(read["memory_free_mb"])
+
+
 if __name__ == "__main__":
     unittest.main()

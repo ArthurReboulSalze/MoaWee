@@ -138,6 +138,11 @@ dialog::backdrop { background:rgba(0,0,0,.55); }
 #pcouleurs button { width:20px; height:20px; padding:0; border-radius:50%; background:var(--c); border:2px solid transparent; }
 #pcouleurs button.actif { border-color:#fff; }
 
+/* The machines (machines.css): that file's names for the colours above, and the few it needs besides. */
+.mw { --doux:var(--doucement); --creux:#191b20; --bouton:#262d35; --sur-rose:#1b0b10; --gris:#646b77; --ambre:#d29922; }
+#s-machines { margin-bottom:18px; }
+.mw .carte .doux { margin:0; }
+
 /* The administration password, asked in the Status view. */
 .porte { grid-column:1 / -1; max-width:460px; }
 .porte input { flex:1; }

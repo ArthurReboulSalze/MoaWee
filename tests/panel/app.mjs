@@ -13,9 +13,20 @@ const PHONE = `(() => {
   const service = (actif, rss) => ({ actif, auto: true, rss });
   const state = { memoire: { total: 3847, dispo: 1782, swap_total: 0 }, voix: "jessica", modele: "LFM3-1.7B.gguf",
     services: { transcription: service(true, 445), plamo: service(true, 707), chat: { ...service(false), auto: false, demande: true }, voix: service(true, 431) },
-    systeme: { temp: 46, charge: [0.2, 0.3, 0.4], uptime: 40000 } };
+    systeme: { temp: 46, coeurs: 4, charge: [0.2, 0.3, 0.4], uptime: 40000 }, catalogue: true, etats: true, passerelle: "ok" };
+  const model = (id, name) => ({ id, name, installed: true });
+  const own = (service, nom, on, ...modeles) => ({ service, nom, en_place: true, actif: on, verrou: false, arme: false, ferme: false, modeles, modele: modeles[0].id, choix: modeles.length > 1, connecte: null, connectes: [] });
+  state.canaux = { stt: own("transcription", "Speech to text", true, model("cohere", "Cohere Transcribe")), translation: own("plamo", "Translation", true, model("plamo", "PLaMo 3")),
+    llm: own("chat", "Chat", false, model("lfm", "LFM3 1.7B"), model("qwen", "Qwen3.5 2B")) };
+  const there = (id, name, ident) => ({ id, name, model: ident, models: [ident], own: [ident], loaded: true, warm: false, locked: false, off: false, managed: true, running: true, connected: false, measured: {} });
+  window.network = { status: "ok", message: "", role: "host", name: "shelf-board", host: null, joining: null, adoption: "off", asking: [], detected: [], protected: true,
+    assigned: [{ model: "lfm", node: "tablet", fallback: true }], machines: [
+      { id: "tablet", name: "<i>Old</i> tablet", online: true, joined: "2026-01-05", rtt_ms: 21, last_seen_s: 2, requests: 0, os: "android", cores: 8, load: 1, memory_mb: 5600, memory_free_mb: 3120,
+        channels: [there("llm", "Chat", "lfm"), there("stt", "Speech to text", "cohere")] },
+      { id: "study", name: "Study PC", online: false, joined: "2026-01-05", rtt_ms: null, last_seen_s: 7200, requests: 0, os: "windows", cores: 16, load: null, memory_mb: null, memory_free_mb: null, channels: [] }] };
   const word = t => ({ choices: [{ delta: { content: t } }] });
   const answers = {
+    "/api/machines": network,
     "/api/etat": state, "/health": { status: "ok" }, "/api/action": { ok: true, sortie: "Done" },
     "/moawee/v1/capabilities": { channels: { stt: {}, tts: {}, translation: {}, llm: {} } },
     "/v1/models": { data: [{ id: "lfm3-1.7b", channels: ["llm"] }, { id: "gemma-4-e2b", channels: ["llm"], exclusive: true }] } };
@@ -57,6 +68,28 @@ const fits = () => js(`(() => {
   return wrong; })()`);
 
 check("a model that waits is not called disabled", (await js("$('services').innerText")).includes("loads when needed"), await js("$('services').innerText"));
+const star = await js("$('s-machines').innerText");
+check("the machines are in the Status view, their names as text", /Main machine[^]*shelf-board[^]*<i>Old<\/i> tablet[^]*online · 21 ms[^]*Study PC[^]*last heard 2 h ago/.test(star), star);
+await clic("[data-noeud=tablet]"); await pause(250);
+check("a machine's settings take the whole phone", await js("$('volet').matches(':modal') && $('volet').getBoundingClientRect().width === innerWidth && $('volet').getBoundingClientRect().height === innerHeight && $('volet').scrollWidth <= innerWidth"), await js("JSON.stringify($('volet').getBoundingClientRect())"));
+await clic("[data-cle='regler:tablet:llm']"); await pause(150);
+await capture(`${BENCH}/machine.png`, false);
+await clic("[data-cle='verrouiller:tablet:llm']");
+await until("asked.some(a => a.methode === 'PUT')", "the setting is sent"); await until("!occupe", "and over");
+const put = await js("asked.find(a => a.methode === 'PUT')");
+check("a setting goes to that machine, through the panel", put.cible === "panneau" && put.chemin === "/api/machines/tablet/channels/llm" && JSON.stringify(put.corps) === '{"locked":true}', put);
+check("what is said is above the settings", await js("$('volet').contains(document.querySelector('.toast'))"), null);
+check("the back gesture closes the settings", (await js("[MoaWeeBack(), $('volet').open].join()")) === "true,false", null);
+await pause(200);
+await clic("[data-noeud=centre]"); await pause(250); await clic("[data-cle='regler:ici:llm']"); await pause(150);
+await js("document.querySelector(\"[data-cle='modele:ici:llm']\").value = 'qwen'"); await clic("[data-cle='choisir:ici:llm']");
+await until("asked.some(a => a.chemin === '/api/action')", "the choice is sent"); await until("!occupe", "and over");
+check("this machine's own channels are set there too", (await js("JSON.stringify(asked.findLast(a => a.chemin === '/api/action').corps)")) === '{"canal":"llm","modele":"qwen"}', await js("asked.findLast(a => a.chemin === '/api/action')"));
+await clic("#v-fermer"); await pause(200);
+check("and the messages go back to the page", await js("$('toasts').parentElement === document.body"), null);
+await js("network.status = 'absent', network.message = 'The gateway is not answering.'"); await js("await machines.rafraichir()");
+check("when nothing answers, what was known stays", /not answering[^]*tablet/.test(await js("$('s-machines').innerText")), await js("$('s-machines').innerText"));
+await js("network.status = 'ok'"); await js("await machines.rafraichir()");
 check("the page talks through the phone's bridge", (await js("asked.map(a => a.chemin)")).includes("/api/etat"), await js("asked"));
 for (const [view, title] of [["etat", "status"], ["discussion", "chat"], ["dictee", "dictation"], ["traduction", "translation"], ["voix", "speech"], ["reglages", "settings"]]) {
   await clic(`nav [data-vue=${view}]`);

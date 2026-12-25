@@ -137,7 +137,8 @@ def package(built):
     with zipfile.ZipFile(OUT / "base.apk", "a", zipfile.ZIP_DEFLATED) as apk:
         apk.write(OUT / "dex" / "classes.dex", "classes.dex")
         apk.write(built, "lib/arm64-v8a/libmoawee.so")
-        for file in sorted((HERE.parent / "ui").iterdir()):
+        shared = [HERE.parents[1] / "panneau" / name for name in ("machines.css", "machines.js")]  # as in tauri.conf.json
+        for file in sorted((HERE.parent / "ui").iterdir()) + shared:
             apk.write(file, f"assets/ui/{file.name}")
         authority = MINE / "ca" / "ca.crt"  # the certificate, public; its key stays where it is
         if authority.exists():

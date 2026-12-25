@@ -125,6 +125,7 @@ let lecture = false;
 /** The panel wants its password: a card asks for it, in place of the services. */
 function demanderMotDePasse() {
   $("pilule").textContent = "Sign in needed";
+  oublierMachines();
   if ($("motdepasse")) return;   // it is being typed
   cartes = "";
   $("services").innerHTML = `
@@ -169,6 +170,7 @@ async function rafraichir() {
     const acces = await panneau("GET", "/api/access").catch(() => null);
     if (vise !== serveur) return;
     if (acces && acces.password && !acces.open) return demanderMotDePasse();
+    if (!$("s-machines").hidden) machines.rafraichir();   // what was known stays, said to be old
     $("services").innerHTML = "";
     cartes = "";
     const carte = document.createElement("div");
@@ -181,6 +183,11 @@ async function rafraichir() {
 }
 
 function afficher(e) {
+  dernier = e;
+  if ($("s-machines").hidden) {
+    $("s-machines").hidden = false;
+    machines.rafraichir();
+  } else machines.afficher();
   const util = e.memoire.total - e.memoire.dispo;
   const pct = Math.round(100 * util / e.memoire.total);
   historique.push(pct);
@@ -225,7 +232,8 @@ function afficher(e) {
 
 async function agir(corps) {
   occupe = true;
-  document.querySelectorAll("#vue-etat button").forEach(b => b.disabled = true);
+  document.querySelectorAll("#vue-etat button:not(.mw *)").forEach(b => b.disabled = true);
+  machines.afficher(true);
   try {
     const r = await panneau("POST", "/api/action", corps);
     toast(r.sortie || (r.ok ? "Done" : "Failed"), !r.ok);
@@ -235,8 +243,51 @@ async function agir(corps) {
     occupe = false;
     cartes = "";
     document.querySelectorAll("#vue-etat > .haut button, #choisirvoix").forEach(b => b.disabled = false);
+    machines.afficher(true);
     rafraichir();
   }
+}
+
+// ---- the machines: the administration page's own view (panneau/machines.js), which asks the panel through here
+
+let dernier = null;   // the last /api/etat
+const machines = MACHINES.monter($("s-machines"), {
+  async lire() {
+    const vise = serveur;
+    try {
+      const lu = await panneau("GET", "/api/machines");
+      return vise === serveur ? lu : null;
+    } catch (erreur) {
+      if (String(erreur).includes("unknown path"))
+        return { status: "old", message: "This server's administration page does not know about other machines yet: update it." };
+      throw erreur;
+    }
+  },
+  async changer(methode, chemin, corps, apres) {
+    if (occupe) return;
+    occupe = true;
+    machines.afficher(true);
+    let r;
+    try {
+      r = await panneau(methode, chemin, corps);
+      r = { ...r, ok: r.ok === true, sortie: r.sortie || (r.ok ? "Done" : "Failed") };
+    } catch (erreur) {
+      r = { ok: false, sortie: String(erreur) };
+    }
+    apres(r);
+    cartes = "";
+    await Promise.all([machines.rafraichir(), rafraichir()]);
+    occupe = false;
+    machines.afficher(true);
+    rafraichir();
+  },
+  etat: () => dernier, occupe: () => occupe, toast, adresse: () => serveur,
+  visible: () => !document.hidden && !$("vue-etat").hidden && !$("s-machines").hidden,
+});
+function oublierMachines() {
+  $("s-machines").hidden = true;
+  dernier = null;
+  machines.oublier();
 }
 
 $("services").onclick = e => {
@@ -807,6 +858,7 @@ $("enregistrer").onclick = async () => {
   localStorage.setItem("serveur", serveur);
   historique.length = 0;
   cartes = "";
+  oublierMachines();
   $("modelechat").innerHTML = "";
   $("essai").textContent = "Testing…";
   const essayer = (nom, appel) => appel.then(

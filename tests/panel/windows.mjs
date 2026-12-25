@@ -59,7 +59,7 @@ const lire = () => js(`({
   deborde: document.documentElement.scrollWidth > innerWidth})`);
 const fiche = () => js(`({ouverte: $('fiche').open, titre: $('f-titre').textContent, nom: $('f-nom').value, adresse: $('f-adresse').value,
   cle: $('f-cle').value, cleType: $('f-cle').type, cleIndice: $('f-cle').placeholder, canaux: [...document.querySelectorAll('#f-canaux input')].map(i => i.value + (i.checked ? '*' : '')),
-  genre: document.querySelector('.option').innerText.replace(/\\n+/g, ': '), erreur: $('f-erreur').hidden ? null : $('f-erreur').textContent,
+  genre: document.querySelector('#f-genres .option').innerText.replace(/\\n+/g, ': '), erreur: $('f-erreur').hidden ? null : $('f-erreur').textContent,
   distante: $('f-distante-l').hidden ? null : $('f-distante').checked, oublier: $('f-sanscle-l').hidden ? null : $('f-sanscle').checked,
   valider: $('f-valider').textContent, large: $('fiche').getBoundingClientRect().width, deborde: $('fiche').scrollWidth > $('fiche').clientWidth})`);
 // Everything the panel has said that could carry a key.

@@ -29,7 +29,7 @@ if (window.MoaWeeAndroid) {
 
   /** The back gesture: true if something was open and is now closed. */
   window.MoaWeeBack = () => {
-    const ouvert = document.querySelector("dialog[open]");
+    const ouvert = [...document.querySelectorAll("dialog[open]")].pop();   // the last one is on top
     ouvert?.close();
     return !!ouvert;
   };

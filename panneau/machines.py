@@ -49,6 +49,18 @@ def rows(value):
     return [one for one in value if isinstance(one, dict)] if isinstance(value, list) else []
 
 
+def channels_kept(cards):
+    """The channels of a machine that is away, from the models it had: `past`, for nothing is known of their state."""
+    found = {}
+    for ident, card in cards.items():
+        for channel in card.get("channels") if isinstance(card.get("channels"), list) else []:
+            if isinstance(channel, str) and not card.get("connection"):
+                found.setdefault(channel, []).append(ident)
+    return [{"id": channel, "name": "", "model": models[0], "models": models, "own": models, "connected": False, "past": True,
+             **dict.fromkeys(("loaded", "warm", "locked", "off", "managed", "running"), False), "measured": {}}
+            for channel, models in found.items()]
+
+
 def machine_read(node):
     """A node for the page. What it says of itself comes from another machine: nothing is assumed of it."""
     said = table(node.get("capabilities"))
@@ -70,6 +82,8 @@ def machine_read(node):
                              "measured": dict({key: number(table(channel.get("measured")).get(key))
                                                for key in ("write_tps", "read_tps", "realtime_factor")},
                                               load_s=number(channel.get("load_s")))})
+    if not channels and node.get("status") != "online":  # not heard since the gateway started: its models are still known
+        channels = channels_kept(cards)
     return {"id": text(node.get("id")), "name": text(node.get("name")) or text(node.get("id")),
             "online": node.get("status") == "online", "joined": text(node.get("joined")),
             **{key: number(node.get(key)) for key in ("rtt_ms", "last_seen_s", "requests")},

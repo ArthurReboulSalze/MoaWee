@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Tests of the administration page in a real browser, with fake machines behind it.
 
-    python tests/panel/run.py [services] [connected] [access] [engines] [machines] [windows] [app]
+    python tests/panel/run.py [services] [connected] [access] [engines] [machines] [star] [windows] [app]
 
 Needs a Chromium browser (Edge, Chrome; MOAWEE_BROWSER gives another path) and Node 22 or later, so
 it is not part of `python -m unittest discover tests`: run it after any change to panneau/. Nothing
@@ -15,6 +15,8 @@ engines    a machine without systemd: the real gateway and panel, starting engin
            programs (engine.py)
 machines   two of those: one takes the other, with its password or a code, sets its channels, and gives it a
            model to serve (home.py keeps their network inside this computer)
+star       the star view and the settings behind each machine, with none, one, several and ten machines, on a wide
+           screen and a phone's (star.py)
 windows    the panel as it is on Windows, with connections added, edited, removed (Windows only)
 app        the pages of the app (interface/ui) as the Android app shows them, on a phone's screen (app.py)
 """
@@ -36,7 +38,7 @@ BROWSERS = [os.environ.get("MOAWEE_BROWSER"),
             r"C:\Program Files\Google\Chrome\Application\chrome.exe",
             *map(shutil.which, ("microsoft-edge", "google-chrome", "chromium", "chromium-browser"))]
 PANEL = str(DEPOT / "panneau" / "serveur.py")
-SUITES = ("services", "connected", "access", "engines", "windows", "machines", "app")
+SUITES = ("services", "connected", "access", "engines", "windows", "machines", "app", "star")
 
 
 def servers_of(suite, folder, ports):
@@ -54,6 +56,8 @@ def servers_of(suite, folder, ports):
             wanted += [(["home.py"], f"http://127.0.0.1:{its['BENCH_GATEWAY']}/health", env),
                        ([PANEL], f"http://127.0.0.1:{its['BENCH_PANEL']}/health", env)]
         return wanted
+    if suite == "star":
+        return [(["star.py"], gateway + "/health", {}), ([PANEL], panel + "/health", machine(folder, ports))]
     if suite == "app":
         return [(["app.py"], panel + "/health", {})]
     if suite == "windows":

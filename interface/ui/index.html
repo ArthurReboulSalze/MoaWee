@@ -5,6 +5,8 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>MoaWee</title>
 <link rel="stylesheet" href="style.css">
+<!-- machines.css and machines.js: the administration page's own (../../panneau), put beside these files in the app. -->
+<link rel="stylesheet" href="machines.css">
 </head>
 <body>
 <!-- Icons: a single stroke, in the text color; the logo's pink marks what is active. -->
@@ -53,6 +55,7 @@
     <button data-tout="on"><svg class="ic"><use href="#i-allumer"/></svg>Load all</button>
     <button data-tout="off"><svg class="ic"><use href="#i-allumer"/></svg>Unload all</button>
   </div>
+  <div id="s-machines" hidden></div>
   <div class="grille" id="services"></div>
   <div class="grille" style="margin-top:14px">
     <div class="carte">
@@ -275,6 +278,7 @@
 
 <div id="toasts"></div>
 <script src="android.js"></script>
+<script src="machines.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

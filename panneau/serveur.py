@@ -17,7 +17,8 @@ The channels are the ones the catalogue declares, and those the gateway reports.
 is locked or kept warm, and the connections to other programs' APIs, are the gateway's business
 (docs/spec-v2.md): the panel reads them there and relays the changes.
 
-No dependency: standard library only. Serves index.html, logo.svg and /api/*, on port 8890.
+No dependency: standard library only. Serves index.html (with machines.css and
+machines.js in it), logo.svg and /api/*, on port 8890.
 Over HTTPS if tls/panneau.crt and tls/panneau.key exist (see outils/certificats.py).
 
 On Linux the panel drives the machine's services (systemd, the ctl commands) and listens on
@@ -1176,6 +1177,16 @@ MACHINES = machines.Machines(passerelle, relayer, PANNES, ACCES.protected, titre
 COOKIE = "moawee_panel"
 
 
+def page():
+    """index.html, with machines.css and machines.js put in: the two files it shares with the app (interface/).
+    One answer, so a browser never holds the page of one version with the script of another."""
+    texte = (ICI / "index.html").read_text(encoding="utf-8")
+    for lien, avant, fichier, apres in (('<link rel="stylesheet" href="machines.css">', "<style>\n", "machines.css", "</style>"),
+                                        ('<script src="machines.js"></script>', "<script>\n", "machines.js", "</script>")):
+        texte = texte.replace(lien, avant + (ICI / fichier).read_text(encoding="utf-8") + apres, 1)
+    return texte.encode()
+
+
 class Handler(BaseHTTPRequestHandler):
     def envoyer(self, code, corps, mime="application/json", cache=None, entetes=()):
         if not isinstance(corps, bytes):
@@ -1255,7 +1266,7 @@ class Handler(BaseHTTPRequestHandler):
         if chemin == "/api/machines":
             return self.envoyer(200, MACHINES.read())
         if chemin in ("/", "/index.html"):
-            return self.envoyer(200, (ICI / "index.html").read_bytes(), "text/html; charset=utf-8")
+            return self.envoyer(200, page(), "text/html; charset=utf-8")
         if chemin == "/logo.svg" and (ICI / "logo.svg").is_file():  # also the page's icon
             return self.envoyer(200, (ICI / "logo.svg").read_bytes(), "image/svg+xml", cache="public, max-age=86400")
         self.envoyer(404, {"error": "unknown path"})
