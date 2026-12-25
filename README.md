@@ -116,7 +116,7 @@ MoaWee is young, and already used every day.
 
 | | |
 |---|---|
-| **In daily use** | The Orange Pi Zero 3W, and live dictation in French through [our version of Handy](https://github.com/ArthurReboulSalze/Handy) (no download with MoaWee yet: [build it](docs/connect.md#handy)) |
+| **In daily use** | The Orange Pi Zero 3W, and live dictation in French through [our version of Handy](https://github.com/ArthurReboulSalze/Handy/releases/latest) ([which systems](docs/connect.md#handy)) |
 | **Works, tried for real** | A Galaxy A70 as a second machine, and the app on it; translation on a Windows PC |
 | **Written, not tried for real yet** | Chat with LM Studio's models (their list is read); pictures, videos, music and sounds, through WanGP, FreeVideo and VoiceStudio |
 | **Next** | Dictation and voice on Windows and Linux PCs, graphics cards, a one-command installer |
