@@ -848,6 +848,32 @@ class Passerelle(unittest.TestCase):
         self.assertEqual([recu[2].get("voice") for recu in RECU], [None, None, "jessica"])
         self.assertEqual(commandes, [])
 
+    def test_a_machine_gives_only_the_voices_it_has(self):
+        commandes, chat = self.piloter()
+        self.installer(chat.parent / "piper" / "voix" / "fr_FR-upmc-medium.onnx")
+        self.assertEqual(self.liste()["piper"]["voices"], {"jessica": {"language": "fr"}, "pierre": {"language": "fr"}})
+        for asked in ({"lang": "fr"}, {"voice": "pierre"}, {}):
+            self.assertEqual(self.json("/v1/audio/speech", {"model": "tts", "input": "x", **asked})[0].status, 200)
+        RECU.clear()
+        # Work this machine cannot do, which another may: the code a host does it again after.
+        for asked in ({"model": "tts", "lang": "en"}, {"model": "piper", "lang": "en"}, {"model": "tts", "voice": "tom"}):
+            self.erreur(self.json("/v1/audio/speech", dict(asked, input="x")), 503, "service_unavailable")
+        reponse, corps = self.form("/v1/pipeline", text="Salut.", language="es", speak="1")
+        self.assertEqual((reponse.status, json.loads(corps)["text"]), (503, "Salut."))
+        self.assertEqual((RECU, commandes), ([], []))  # the engine was not even asked
+
+    def test_a_step_is_done_again_once_and_never_after_the_client_got_a_part_of_it(self):
+        def step():
+            tries.append(1)
+            raise passerelle.connections.Error(502, "node_lost", "Phone stopped answering")
+
+        for replaced, still, times in ((True, True, 2), (True, False, 1), (False, True, 1)):
+            tries = []
+            with mock.patch.object(passerelle.reseau(), "replaced", return_value=replaced), \
+                    self.assertRaises(passerelle.connections.Error):
+                passerelle.refaire(step, lambda: still)
+            self.assertEqual(len(tries), times)
+
     def test_translation_channel_unloads_the_chat_model(self):
         commandes, _ = self.piloter("discussion")
         self.assertEqual(self.demander_modele("translation:en")[0].status, 200)
@@ -1039,6 +1065,7 @@ class Passerelle(unittest.TestCase):
         commandes, chat = self.piloter(*charges, dictee=dictee)
         for dossier, fichier in (("transcription/models", "cohere-transcribe-2.0-nano-Q4_K_M.gguf"),
                                  ("piper/voix", "fr_FR-upmc-medium.onnx"),
+                                 ("piper/voix", "en_US-lessac-medium.onnx"),
                                  ("plamo/models", "plamo-3-translate-0.8b-Q4_K_M.gguf")):
             self.installer(chat.parent / dossier / fichier)
         self.addCleanup(setattr, passerelle, "memoire_totale", passerelle.memoire_totale)

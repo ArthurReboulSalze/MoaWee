@@ -1467,6 +1467,56 @@ class Gateways(Encrypted):
         self.assertEqual(json.loads(self.ask("host", "POST", session + "/close", b" ")[1])["text"],
                          "Bonjour. Il fait beau. HOST")
 
+    def test_each_step_of_a_chain_is_done_again_without_a_node_that_fails(self):
+        """The host has every engine too. On the node one engine after the other fails, as a voice server
+        without the voice of a language does. In a stream the first answers are gone already, so the request
+        cannot be done again as a whole."""
+        failing, calls = set(), []
+
+        def machine(name):
+            def make(role):
+                class Engine(faux_service(role)):
+                    def do_POST(self):
+                        calls.append((name, role))
+                        if name == "node" and role in failing:
+                            self.rfile.read(int(self.headers["Content-Length"]))
+                            return self.rendre(500, {"error": "the synthesis failed"})
+                        super().do_POST()
+                return Engine
+            return make
+
+        self.ports, self.tls_port = {}, free_port()
+        self.gateway("host", **self.engines(machine("host")))
+        self.gateway("node", **self.engines(machine("node")))
+        code = self.command("host", "code", "Phone")[1].splitlines()[0]
+        self.assertEqual(self.command("node", "join", code, f"127.0.0.1:{self.tls_port}")[0], 0)
+        until(lambda: "phone: online" in self.command("host", "status")[1])
+        put = {"assigned": [{"model": name, "node": "phone", "fallback": True}
+                            for name in ("cohere-transcribe-2.0-nano", "plamo-3-translate", "piper")]}
+        self.assertEqual(self.ask("host", "PUT", "/moawee/v1/placement", put)[0], 200)
+        steps, locked = ["transcription", "traduction", "voix"], False
+        for stream in ("1", "0"):
+            for engine in steps:
+                failing.clear()
+                # A node that failed is asked again after its next sign of life: a change makes it give one.
+                self.ask("node", "PUT", "/moawee/v1/channels/llm", {"locked": not locked})
+                locked = not locked
+                until(lambda: self.ask("host", "POST", "/v1/audio/speech", {"model": "tts", "input": "x"})
+                      and calls[-1] == ("node", "voix"))
+                failing.add(engine)
+                calls.clear()
+                body, mime = formulaire(file=b"sound", translate_to="en", speak="1", stream=stream)
+                status, said = self.ask("host", "POST", "/v1/pipeline", body, mime)
+                with self.subTest(engine=engine, stream=stream):
+                    self.assertEqual(status, 200, said)
+                    self.assertNotIn(b'"error"', said)
+                    self.assertIn(b"Nice weather.", said)
+                    self.assertIn(b"audio", said)
+                    self.assertIn(("node", engine), calls)
+                    # Only what failed is done again: the steps before it are not.
+                    self.assertEqual([one for one in calls if one[1] in steps[:steps.index(engine)]],
+                                     [("node", role) for role in steps[:steps.index(engine)]])
+
     def test_an_empty_host_says_that_its_node_is_away(self):
         """It has no model at all, everything is on the node. Both stop, and the host starts first."""
         self.ports, self.tls_port = {}, free_port()

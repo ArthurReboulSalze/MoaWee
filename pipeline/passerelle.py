@@ -535,17 +535,24 @@ def entendre_par(lie, audio, nom, langue, clean):
     return incompris(lie[0], reponse, lambda recu: str(recu["text"]))
 
 
+def refaire(etape, encore=lambda: True):
+    """Runs one step of a longer work. When a node failed it, and another machine may do its work, the step
+    alone is done again: what was done before it stays, and may be at the client's already. `encore`: can
+    it still be, or did the client receive a part of its answer?"""
+    try:
+        return etape()
+    except connections.Error as erreur:
+        if not encore() or not reseau().replaced(erreur):
+            raise
+        print(f"network: {erreur.message}: this step is done again without it", flush=True)
+        return etape()
+
+
 def oreille(modele, langue, clean):
     """What transcribes the passages of a session (live.py). Where the model runs is asked for each one: it
     may move to another machine, or come back, while the user speaks."""
     def entendre_passage(audio):
-        lie = relie(modele, "transcription")
-        try:
-            return entendre_par(lie, audio, "audio.wav", langue, clean)
-        except connections.Error as erreur:
-            if not reseau().replaced(erreur):
-                raise
-            return entendre_par(relie(modele, "transcription"), audio, "audio.wav", langue, clean)
+        return refaire(lambda: entendre_par(relie(modele, "transcription"), audio, "audio.wav", langue, clean))
     if not relie(modele, "transcription"):
         modele_de(modele, "transcription")  # a wrong name is refused when the session opens
     return entendre_passage
@@ -623,10 +630,11 @@ def video_openai(travail):
 
 
 def prononcer(texte, voix="", langue=""):
-    """The step of /v1/pipeline that speaks, in Ogg/Opus: the tts channel's active model."""
+    """The step of /v1/pipeline that speaks, in Ogg/Opus: the tts channel's active model. The voice is as
+    the client gave it: only this machine's own is looked for among the voices of the catalogue."""
     lie = servi("tts")
     if not lie:
-        return synthetiser(texte, "opus", voix, langue)
+        return synthetiser(texte, "opus", *voix_et_langue(voix, langue))
     corps = {"model": lie[1], "input": texte, "response_format": "opus",
              **({"voice": voix} if voix else {}), **({"lang": langue} if langue else {})}
     return lire(lie[0], appeler(lie[0], "/v1/audio/speech", corps))
@@ -649,6 +657,7 @@ def _transcrire(audio, langue, clean):
 
 
 def synthetiser(texte, fmt, voix="", langue="", vitesse=1.0):
+    voix_presente(voix, langue)
     with utiliser("voix"):
         return _synthetiser(texte, fmt, voix, langue, vitesse)
 
@@ -688,6 +697,18 @@ def demande_traduction(texte, langue, modele=None):
     return {"messages": reglage + [{"role": "user", "content": texte}],
             "chat_template_kwargs": {"target_lang": langue} if langue else {},
             "temperature": 0, "max_tokens": 2048, "stop": ["<|plamo:tag|>", "<|plamo:bos|>"]}
+
+
+def traducteur():
+    """The name of the model that translates when another program or machine serves it, or None."""
+    return (connecte("translation") or (None, None))[1]
+
+
+def traduire(texte, langue):
+    """demande_traduction() for the model that translates now: another may have taken over since the
+    request came, which does not have to know the same languages."""
+    modele = traducteur()
+    return demande_traduction(texte, langue_traduction(langue, modele), modele)
 
 
 def systemctl(action, unite):
@@ -865,7 +886,26 @@ def installe(nom):
     modele, ici = MODELES[nom], dossier(nom)
     if modele.get("files"):
         return all(ici.joinpath(fichier).is_file() for fichier in modele["files"])
-    return any(ici.joinpath(voix["file"] + ".onnx").is_file() for voix in modele["voices"].values())
+    return bool(voix_presentes(nom))
+
+
+def voix_presentes(nom):
+    """The voices of a model that this machine can speak with. Those of Piper are one file each, and a
+    machine may have some of them only."""
+    voix, ici = MODELES[nom]["voices"], dossier(nom)
+    if not PILOTE or MODELES[nom].get("files"):
+        return voix if installe(nom) else {}
+    return {une: v for une, v in voix.items() if ici.joinpath(v["file"] + ".onnx").is_file()}
+
+
+def voix_presente(voix, langue):
+    """Raises, before anything is loaded, when a machine has some voices but not the one a request needs.
+    For a host this is work that was not done, not a refusal: another machine may have the voice."""
+    voix = voix or next((m["default_voices"][langue] for m in MODELES.values()
+                         if langue in m.get("default_voices", {})), "")
+    nom = next((nom for nom, m in MODELES.items() if voix in m.get("voices", {})), None)
+    if nom and voix_presentes(nom) and voix not in voix_presentes(nom):
+        raise Erreur(503, "service_unavailable", f"{CANAUX['tts']['name']}: the voice « {voix} » is not on the machine")
 
 
 def modele_du_service(canal):
@@ -1740,16 +1780,14 @@ class Demande:
         self.langue = champs.get("language", "")
         self.clean = vrai(champs.get("clean"))
         self.consigne = champs.get("prompt", "")
-        self.traducteur = (connecte("translation") or (None, None))[1]  # a connected model's name, or None
-        self.cible = langue_traduction(champs["translate_to"], self.traducteur) if champs.get("translate_to") else ""
+        self.cible = langue_traduction(champs["translate_to"], traducteur()) if champs.get("translate_to") else ""
         parler = champs.get("speak", "")
         self.parler = parler.lower() not in ("", "0", "false", "non", "no")
         if self.parler:
             langue = self.cible or ("" if self.langue == "auto" else self.langue)
-            if connecte("tts"):  # the voices are the other program's: its own names, and no list of languages
-                self.voix = ("" if vrai(parler) else parler, langue)
-            else:
-                self.voix = voix_et_langue("" if vrai(parler) else parler, langue)
+            self.voix = ("" if vrai(parler) else parler, langue)
+            if not connecte("tts"):  # another program has its own names of voices, and no list of languages
+                voix_et_langue(*self.voix)
 
 
 def enchainer(demande, emettre, flux):
@@ -1765,24 +1803,25 @@ def enchainer(demande, emettre, flux):
 
     texte = demande.texte
     if demande.audio:
-        texte = entendre(demande.audio, demande.nom_audio, demande.langue, demande.clean)
+        texte = refaire(lambda: entendre(demande.audio, demande.nom_audio, demande.langue, demande.clean))
         mesurer("transcription", debut)
         emettre("transcript.text.done", text=texte)
 
     arret = threading.Event()
     lecture = ThreadPoolExecutor(max_workers=1)
-    lectures, reste = [], ""
+    lectures, reste, ecrit = [], "", False
 
     def dire(phrase):
         if arret.is_set() or not prononcable(phrase):
             return
         depuis = time.perf_counter()
-        audio = prononcer(phrase, *demande.voix)
+        audio = refaire(lambda: prononcer(phrase, *demande.voix))
         mesurer("voix", depuis)
         emettre("speech.audio.delta", audio=base64.b64encode(audio).decode())
 
     def morceau(delta):
-        nonlocal reste
+        nonlocal reste, ecrit
+        ecrit = True
         emettre("result.delta", delta=delta)
         if demande.parler:
             phrases, reste = couper(reste + delta)
@@ -1794,7 +1833,7 @@ def enchainer(demande, emettre, flux):
                        lambda t: demande_discussion(demande.consigne, t)))
     if demande.cible:
         etapes.append(("traduction", "traduction",
-                       lambda t: demande_traduction(t, demande.cible, demande.traducteur)))
+                       lambda t: traduire(t, demande.cible)))
     resultat, coupe = texte, False
     try:
         if prononcable(texte):  # un silence ne doit pas faire inventer une réponse
@@ -1802,7 +1841,7 @@ def enchainer(demande, emettre, flux):
                 depuis = time.perf_counter()
                 # Seule la dernière étape part en flux : les autres ne sont pas le résultat.
                 suivre = morceau if flux and rang == len(etapes) else None
-                resultat, tronque = generer(role, preparer(resultat), suivre)
+                resultat, tronque = refaire(lambda: generer(role, preparer(resultat), suivre), lambda: not ecrit)
                 coupe = coupe or tronque
                 mesurer(nom, depuis)
         if etapes:
@@ -1863,7 +1902,8 @@ def liste_modeles():
                 **({cle: any(etats()[c][cle] for c in actif) for cle in ("locked", "warm")} if actif else {}),
                 **({"measured": mesures().of(nom)} if mesures().of(nom) else {}),
                 **({"languages": modele["languages"]} if "languages" in modele else {}),
-                **({"voices": {voix: {"language": v["language"]} for voix, v in modele["voices"].items()}}
+                **({"voices": {voix: {"language": v["language"]} for voix, v in
+                               (voix_presentes(nom) or modele["voices"]).items()}}
                    if "voices" in modele else {})}
     # Then the models of the connections, as their programs last listed them. Their memory is the
     # other program's: MoaWee neither counts nor unloads it.
@@ -2466,7 +2506,6 @@ class Server(ThreadingHTTPServer):
 
 
 if __name__ == "__main__":
-    print(f"gateway ready on {HOTE}:{PORT}, key {'asked for' if CLE else 'not asked for'}", flush=True)
     etats()
     connexions().ask_the_stale()  # their programs are asked for their models now, without waiting for them
     if PILOTE:
@@ -2479,4 +2518,7 @@ if __name__ == "__main__":
         threading.Thread(target=veiller, daemon=True).start()
     reseau().start()
     # A node answers its host, by its lines, and its own machine: nobody else has to reach it.
-    Server(("127.0.0.1" if reseau().role == "node" else HOTE, PORT), Handler).serve_forever()
+    adresse = "127.0.0.1" if reseau().role == "node" else HOTE
+    serveur = Server((adresse, PORT), Handler)
+    print(f"gateway ready on {adresse}:{PORT}, key {'asked for' if CLE else 'not asked for'}", flush=True)
+    serveur.serve_forever()
