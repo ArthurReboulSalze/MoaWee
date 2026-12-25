@@ -45,7 +45,7 @@ wasted. What runs well on a tiny board only runs better with more.
 | | |
 |---|---|
 | **A whole voice system on a tiny board** | An Orange Pi Zero 3W, smaller than a credit card, with 4 GB of memory, runs speech-to-text, translation and text-to-speech smoothly. The three models stay loaded together, with 1.9 GB still free |
-| **Where an all-in-one model can't** | On that board, an "omni" model that listens, answers and speaks by itself took 82 s for a request that takes 19 s with separate models |
+| **Where an all-in-one model can't** | On that board, an "omni" model that listens, answers and speaks by itself took 82 s to transcribe 68 s of dictation. The small model that only listens took 19 s |
 | **3 seconds** | From a short spoken sentence to the first word of its spoken translation, on that board alone |
 | **Over 2× faster together** | Three requests at once: 1.5 s with three machines, 3.4 s or more on the board alone |
 | **Old hardware keeps up** | A sentence translated in 1.1 s by the board, 1.0 s by a 2019 phone, 0.6 s by a computer with a 2015 laptop chip |

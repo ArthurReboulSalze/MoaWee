@@ -171,7 +171,8 @@ stay accepted.
      offered, and the benchmark decides.
 6. **Models for bigger machines**
    - Multi-channel models, starting with LFM3-Omni-2B (too slow on the
-     Orange Pi: 82 s against 19 s for the same request).
+     Orange Pi: 82 s to transcribe what Cohere Nano does in 19 s; see
+     [the trial](performance.md#one-model-for-everything)).
    - New channels, kept separate: `image`, `video`, `music` and `sound`
      (written on 23/12/2026). Served through connections to programs that already do it (WanGP
      for all four, FreeVideo for video and image), each model placed in its

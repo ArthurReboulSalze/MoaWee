@@ -30,10 +30,22 @@ while the next is being written.
 MoaWee itself is small beside them: on 2026-12-25, on this board, its gateway
 held 36 MB of memory and its administration page 23 MB.
 
-A model that listens, answers and speaks by itself, LFM3-Omni-2B, was tried on
-this board before the channels were kept separate: 82 s, against 19 s for the
-same request ([the plan](standardisation.md)). How that trial was run was not
-written down.
+### One model for everything
+
+LFM3-Omni-2B listens, answers and speaks by itself. It was tried on this board on
+2026-12-21, in its Q4_K_M files, against the models above:
+
+| | LFM3-Omni-2B | One model per job |
+|---|---|---|
+| Transcribe 68 s of dictation in French | 82 s (84 to 85 s with more cores) | 19 s, nearly the same text |
+| First word of the answer to a spoken question | 2.6 to 4.0 s | 1.4 to 2.5 s |
+| Right answers to 4 spoken questions | 1 | 4 |
+| Read a sentence aloud in French | 27.7 s for 8.5 s of sound | 1.6 s for 9.2 s |
+| Memory | 1.8 to 1.9 GB | 1.8 GB to listen and answer |
+
+Dictation was ten real recordings; the questions were read by a synthetic voice,
+and four are few. llama.cpp calls its audio input experimental. On a more
+powerful machine this was not tried.
 
 ## Speed of each model
 
